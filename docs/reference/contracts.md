@@ -91,3 +91,10 @@ rate limited.
 No automatic retry is performed for arbitrary side effects. The runtime keeps
 model call correlation and idempotency state. Version conflicts require renewed
 discovery. Local environment identities are fixtures, not an OIDC verifier.
+
+
+Optional `trace_context` adds `X-Tool-Trace-ID` to authenticated responses and
+bounded correlation IDs to execution events. Incoming trust and target
+propagation are explicit; arbitrary baggage and tracestate are not forwarded.
+See [the supported privacy profile and its limits](../operations/trace-context.md).
+This is log correlation and propagation, not an SDK span exporter.

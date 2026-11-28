@@ -88,6 +88,7 @@ func (r *Remote) call(ctx context.Context, path string, input, output any, beare
 		return fmt.Errorf("invalid integration endpoint")
 	}
 	req.Header.Set(contentTypeHeader, "application/json")
+	orchestrator.InjectTraceParent(ctx, req.Header)
 	service, credentialError := r.serviceCredential()
 	if credentialError != nil || service == "" || len(service) > orchestrator.MaxServiceCredentialBytes || strings.ContainsAny(service, "\r\n\x00") {
 		return fmt.Errorf("integration service credential missing")

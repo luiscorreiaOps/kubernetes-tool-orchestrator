@@ -165,11 +165,11 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	core, e := orchestrator.New(orchestrator.Options{Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		return nil, e
 	}
-	server := &orchestrator.Server{Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry)))), Ready: catalogReady, Limits: limits}
+	server := &orchestrator.Server{TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry)))), Ready: catalogReady, Limits: limits}
 	if e = attachServerOptions(c, server); e != nil {
 		core.Close()
 		return nil, e

@@ -31,9 +31,10 @@ const (
 )
 
 type Target struct {
-	Kind        string `json:"kind"`
-	URL         string `json:"url"`
-	Concurrency int    `json:"concurrency,omitempty"`
+	PropagateTraceContext bool   `json:"propagate_trace_context,omitempty"`
+	Kind                  string `json:"kind"`
+	URL                   string `json:"url"`
+	Concurrency           int    `json:"concurrency,omitempty"`
 	// ForwardRuntimeAuthorization sends the caller's already verified runtime
 	// bearer to a private downstream Kubernetes Tool Orchestrator component, such
 	// as tool-orchestrator-cli-controller, which authenticates it independently.
@@ -193,6 +194,9 @@ func setContextHeaders(ctx context.Context, header http.Header, s orchestrator.S
 	header.Set("X-Session-ID", s.SessionID)
 	header.Set("X-Product-Agent-ID", s.AgentID)
 	header.Set("X-Chat-Session-ID", s.SessionID)
+	if t.PropagateTraceContext {
+		orchestrator.InjectTraceParent(ctx, header)
+	}
 	if id := orchestrator.InvocationID(ctx); id != "" {
 		header.Set("X-Tool-Invocation-ID", id)
 	}
@@ -395,7 +399,7 @@ var credentialHeaderName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
 
 // reservedHeaders carry verified context or transport framing and can never be
 // overwritten with a credential.
-var reservedHeaders = map[string]bool{contentTypeHeader: true, "Content-Length": true, "Accept": true, "Host": true, "Connection": true, "Transfer-Encoding": true, mcpSessionHeader: true, "Mcp-Protocol-Version": true,
+var reservedHeaders = map[string]bool{"Traceparent": true, "Tracestate": true, "Baggage": true, "X-Tool-Trace-Id": true, contentTypeHeader: true, "Content-Length": true, "Accept": true, "Host": true, "Connection": true, "Transfer-Encoding": true, mcpSessionHeader: true, "Mcp-Protocol-Version": true,
 	"X-Tenant-Id": true, "X-Actor-Id": true, "X-Agent-Id": true, "X-Session-Id": true, "X-Product-Agent-Id": true, "X-Chat-Session-Id": true, "X-Tool-Invocation-Id": true}
 
 func validCredentialHeaders(names []string) bool {

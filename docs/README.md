@@ -51,6 +51,7 @@
 - [Runbook](operations/runbook.md)
 - [Capacity and limits](operations/capacity.md)
 - [Observability](operations/observability.md)
+- [Trace correlation privacy profile](operations/trace-context.md)
 - [Execution reports](operations/reporting.md): audit event schema and Loki/Datadog report queries
 - [Alerts and image verification](operations/alerts.md)
 

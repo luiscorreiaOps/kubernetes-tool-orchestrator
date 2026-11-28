@@ -37,6 +37,7 @@ func (f AuthenticatorFunc) Authenticate(c context.Context, r *http.Request) (Sub
 }
 
 type Server struct {
+	TraceContext      *TraceContextConfig
 	Core              *Core
 	Auth              Authenticator
 	Ready             func() bool
@@ -142,6 +143,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		respondError(w, e)
 		return
+	}
+	r = r.WithContext(withRequestTraceContext(r.Context(), r.Header, s.TraceContext))
+	if traceID, _, _ := TraceContextIDs(r.Context()); traceID != "" {
+		w.Header().Set("X-Tool-Trace-ID", traceID)
 	}
 	if s.InvocationHandler != nil && s.InvocationHandler(w, r, subject) {
 		return

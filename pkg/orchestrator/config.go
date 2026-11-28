@@ -15,6 +15,7 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 
 // Configuration files contain references/metadata, never credential values.
 type ServiceConfig struct {
+	TraceContext        *TraceContextConfig `json:"trace_context,omitempty"`
 	Listen              string              `json:"listen"`
 	MetricsTokenFile    string              `json:"metrics_token_file,omitempty"`
 	Mode                string              `json:"mode"`

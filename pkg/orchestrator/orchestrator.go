@@ -99,6 +99,9 @@ type Policy interface {
 	Authorize(context.Context, Subject, Definition, json.RawMessage) error
 }
 type Event struct {
+	TraceID       string    `json:"trace_id,omitempty"`
+	SpanID        string    `json:"span_id,omitempty"`
+	ParentSpanID  string    `json:"parent_span_id,omitempty"`
 	Component     string    `json:"component"`
 	Timestamp     time.Time `json:"timestamp"`
 	InvocationID  string    `json:"invocation_id"`
@@ -141,6 +144,7 @@ type Event struct {
 // Observers receive neither credentials, arguments nor tool output.
 type Observer interface{ Observe(Event) }
 type Options struct {
+	TraceContext           bool
 	Registry               Registry
 	Credentials            Credentials
 	Executor               Executor
@@ -410,6 +414,9 @@ type Call struct {
 func (c *Core) Execute(ctx context.Context, s Subject, call Call) (output json.RawMessage, err error) {
 	started := time.Now()
 	ctx, _ = withInvocation(ctx)
+	if c.options.TraceContext {
+		ctx = withInvocationTraceContext(ctx)
+	}
 	ctx, trace := withTrace(ctx)
 	c.requests.Add(1)
 	defer func() { c.observeExecution(ctx, started, s, call, trace, output, err) }()
@@ -433,6 +440,7 @@ func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subjec
 	if c.options.Observer != nil {
 		taskID, parentTaskID := taskAuditIDs(ctx)
 		event := Event{Component: "tool-execution", Timestamp: time.Now().UTC(), InvocationID: InvocationID(ctx), TenantID: AuditID(s.TenantID), ActorID: AuditID(s.ActorID), AgentID: AuditID(s.AgentID), SessionID: AuditID(s.SessionID), ToolID: AuditID(call.ToolID), Version: AuditID(call.Version), TaskID: taskID, ParentTaskID: parentTaskID, Outcome: metricOutcomes[outcomeIndex(outcome)], DurationMS: time.Since(started).Milliseconds()}
+		event.TraceID, event.SpanID, event.ParentSpanID = TraceContextIDs(ctx)
 		trace.apply(&event, output, err)
 		c.options.Observer.Observe(event)
 	}
