@@ -68,6 +68,9 @@ func newResultCache(options CacheOptions) (*resultCache, error) {
 func (c *Core) Close() {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
+		if c.schemas != nil {
+			c.schemas.close()
+		}
 		if c.cache != nil {
 			c.cache.cancel()
 			<-c.cache.done

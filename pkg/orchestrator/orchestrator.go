@@ -144,6 +144,7 @@ type Event struct {
 // Observers receive neither credentials, arguments nor tool output.
 type Observer interface{ Observe(Event) }
 type Options struct {
+	SchemaCache            *SchemaCacheOptions
 	TraceContext           bool
 	Registry               Registry
 	Credentials            Credentials
@@ -167,6 +168,7 @@ type Options struct {
 	Pulse *pulse.Registry
 }
 type Core struct {
+	schemas            *schemaCache
 	closed             atomic.Bool
 	closeOnce          sync.Once
 	options            Options
@@ -222,6 +224,10 @@ func New(o Options) (*Core, error) {
 	if e := validateLimits(o); e != nil {
 		return nil, e
 	}
+	schemas, e := newSchemaCache(o.SchemaCache)
+	if e != nil {
+		return nil, e
+	}
 	cache, e := configuredResultCache(o)
 	if e != nil {
 		return nil, e
@@ -232,7 +238,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -361,8 +367,8 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 		if d.ID != matches[i].entry.ID || d.Version != matches[i].entry.Version {
 			return nil, fail(codeVersionConflict, "catalog changed; repeat discovery")
 		}
-		if ValidateSchema(d.Schema) != nil {
-			return nil, fail("invalid_schema", "selected schema invalid or oversized")
+		if _, e = c.compiledSchema(ctx, s, d); e != nil {
+			return nil, schemaValidationFailure(e, "selected schema invalid or oversized")
 		}
 		encoded, _ := json.Marshal(Discovered{Entry: d.Entry, Schema: d.Schema})
 		itemBytes := len(encoded) + 1
@@ -398,7 +404,7 @@ func compileSchema(schema json.RawMessage) (*gojsonschema.Schema, error) {
 	loader := gojsonschema.NewSchemaLoader()
 	loader.Draft = gojsonschema.Draft7
 	loader.AutoDetect = false
-	compiled, e := loader.Compile(gojsonschema.NewBytesLoader(schema))
+	compiled, e := loader.Compile(gojsonschema.NewRawLoader(node))
 	if e != nil {
 		return nil, fmt.Errorf("registered schema compilation failed")
 	}
@@ -484,7 +490,7 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 		return nil, staged(ctx, StageAdmission, e)
 	}
 	defer release()
-	if e = validateCallArguments(d, call.Arguments); e != nil {
+	if e = c.validateArguments(ctx, s, d, call.Arguments); e != nil {
 		return nil, staged(ctx, StageValidation, e)
 	}
 	if e = c.recheckBinding(ctx, s, d, binding, revision); e != nil {
@@ -691,12 +697,16 @@ func validateCallArguments(d Definition, argumentsJSON json.RawMessage) error {
 	if schemaError != nil {
 		return fail("invalid_schema", "tool schema unavailable")
 	}
+	return validateCompiledArguments(compiled, argumentsJSON)
+}
+
+func validateCompiledArguments(compiled *gojsonschema.Schema, argumentsJSON json.RawMessage) error {
 	arguments, decodeError := decodeDocument(argumentsJSON)
 	count := 0
 	if decodeError != nil || !boundedJSON(arguments, 0, &count, false) {
 		return fail(codeInvalidArguments, "argument structure exceeds supported envelope")
 	}
-	v, e := compiled.Validate(gojsonschema.NewBytesLoader(argumentsJSON))
+	v, e := compiled.Validate(gojsonschema.NewRawLoader(arguments))
 	if e != nil || !v.Valid() {
 		return fail(codeInvalidArguments, "arguments do not match selected schema")
 	}

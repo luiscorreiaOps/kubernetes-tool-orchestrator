@@ -24,6 +24,7 @@ itself. Unknown or out-of-range values stop startup.
 | `memory_target_mib` | `96` | Go soft memory target (32–8192); keep it below the container memory limit. |
 | `metrics_token_file` | none | File with the collector bearer for `/metrics`. Without it `/metrics` is closed. |
 | `outbound` | direct | Optional corporate proxy for outbound calls; see [corporate proxy](../deployment/corporate-proxy.md). |
+| `schema_cache` | disabled | Optional bounded compilation reuse; never caches grants or credentials. See [schema compilation](../features/schema-compilation.md). |
 | `trace_context` | disabled | Optional bounded traceparent correlation; incoming trust and per-target propagation are explicit. See [trace context](../operations/trace-context.md). |
 | `dispatch_guard` | absent | Optional final invocation-bound approval/audit gate; see [dispatch authorization](../features/dispatch-authorization.md). |
 | `result_cache` | disabled | Optional result cache for public read tools; see [cache](../reference/cache.md). |

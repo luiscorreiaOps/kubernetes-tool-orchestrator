@@ -40,6 +40,7 @@
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
 - [Final dispatch authorization](features/dispatch-authorization.md)
+- [Bounded schema compilation reuse](features/schema-compilation.md)
 - [Internet tools](features/internet-tools.md)
 - [Job execution](features/job-execution.md) and [Job dispatch library](features/job-dispatch.md)
 - [Durable invocations](features/durable-invocations.md)

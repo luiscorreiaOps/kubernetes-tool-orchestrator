@@ -15,6 +15,7 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 
 // Configuration files contain references/metadata, never credential values.
 type ServiceConfig struct {
+	SchemaCache         *SchemaCacheConfig  `json:"schema_cache,omitempty"`
 	TraceContext        *TraceContextConfig `json:"trace_context,omitempty"`
 	Listen              string              `json:"listen"`
 	MetricsTokenFile    string              `json:"metrics_token_file,omitempty"`
@@ -62,4 +63,13 @@ type CacheConfig struct {
 	Entries    int  `json:"entries"`
 	Bytes      int  `json:"bytes"`
 	TTLSeconds int  `json:"ttl_seconds"`
+}
+
+// SchemaCacheConfig enables bounded, identity-scoped compilation reuse only.
+type SchemaCacheConfig struct {
+	Enabled          bool `json:"enabled"`
+	Entries          int  `json:"entries,omitempty"`
+	SchemaBytes      int  `json:"schema_bytes,omitempty"`
+	PerTenantEntries int  `json:"per_tenant_entries,omitempty"`
+	TTLSeconds       int  `json:"ttl_seconds,omitempty"`
 }

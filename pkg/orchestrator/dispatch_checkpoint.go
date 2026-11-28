@@ -23,7 +23,7 @@ func (c *Core) CheckInvocation(ctx context.Context, s Subject, call Call) error 
 	if e != nil {
 		return e
 	}
-	if e = validateCallArguments(d, call.Arguments); e != nil {
+	if e = c.validateArguments(ctx, s, d, call.Arguments); e != nil {
 		return e
 	}
 	return c.authorizeEffect(ctx, s, d, call.Arguments)
