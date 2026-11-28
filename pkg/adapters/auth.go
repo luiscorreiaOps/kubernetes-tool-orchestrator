@@ -16,7 +16,7 @@ type Identity struct {
 }
 
 // EnvironmentAuth is a local/service credential provider. It does not validate
-// Okta tokens. Production supplies Authenticator bound to the real interceptor.
+// identity-provider tokens. Production supplies Authenticator bound to the real interceptor.
 type EnvironmentAuth struct {
 	identities []struct {
 		token   string
