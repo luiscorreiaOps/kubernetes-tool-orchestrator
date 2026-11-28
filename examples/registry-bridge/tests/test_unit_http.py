@@ -72,8 +72,12 @@ class DiscoveryTest(unittest.TestCase):
         out = discovery.tools("mcp-tickets", "3", "Bearer user")
         self.assertEqual(out["version"], "3")
         self.assertEqual(out["items"], {"search": {"tool_name": "search", "display_name": None, "description": "Search", "input_schema": {"type": "object"}, "schema_fingerprint": None}})
-        self.assertIs(discovery.tools("mcp-tickets", "3", "Bearer other"), out)  # cached per (mcp_id, version)
+        self.assertIs(discovery.tools("mcp-tickets", "3", "Bearer user"), out)
         self.assertEqual(Scripted.seen, [("/mcp/mcp-tickets/tools", "Bearer user")])
+        Scripted.routes["/mcp/mcp-tickets/tools"] = (200, {}, b'{"version":"3","items":[]}')
+        self.assertEqual(discovery.tools("mcp-tickets", "3", "Bearer other")["items"], {})
+        self.assertEqual(len(Scripted.seen), 2)
+        self.assertEqual(self.failure(discovery, bearer=""), (401, "runtime_proof_required"))
         self.assertEqual(self.failure(discovery, "mcp-other", bearer=""), (401, "runtime_proof_required"))
 
     def test_server_ids_are_quoted(self):

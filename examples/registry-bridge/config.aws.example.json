@@ -55,7 +55,7 @@
   "execution": {
     "mode": "gateway",
     "gateway": {"target": "agentcore-gateway", "secret_ref": "user-token"},
-    "lambda": {
+    "function": {
       "target": "lambda-tools",
       "auth": {"mode": "ticket", "secret_ref": "execution-ticket", "key_file": "/var/run/bridge/ticket-key", "ttl_seconds": 60},
       "timeout_seconds": 30,

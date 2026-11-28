@@ -260,7 +260,9 @@ class Identity:
 def claim_groups(claims: dict, names: list[str], limit: int = 256) -> tuple[str, ...]:
     out: list[str] = []
     for name in names:
-        for group in as_list(claims.get(name)):
+        # Prefer a literal dotted claim, but also support nested IdP claims.
+        value = claims[name] if name in claims else get_path(claims, name)
+        for group in as_list(value):
             if valid_text(group, 256) and group not in out:
                 out.append(group)
     if len(out) > limit:
@@ -789,7 +791,7 @@ DEFAULTS = {
     "runtime_proof": {"mode": "oidc", "group_claims": ["groups"], "custom_id_claim": None},
     "tables": {
         "tools": {"name": "tools", "key": "tool_id"},
-        "agents": {"name": "agents", "key": "id", "tool_ids_path": "tool_ids", "mcp_bindings_path": "mcp_bindings", "active_path": None},
+        "agents": {"name": "agents", "key": "id", "tool_ids_path": "tool_ids", "additional_tool_ids_paths": [], "mcp_bindings_path": "mcp_bindings", "active_path": None},
         # User-owned MCP servers (for example imported from OpenAPI). Disabled when name is null.
         "user_mcp": {
             "name": None,
@@ -897,6 +899,9 @@ def load_config(raw: dict) -> dict:
     if config["effects"]["default"] not in ("read", "write") or config["kto"]["write_policy"] not in ("deny", "allow_bound"):
         raise ValueError("effects.default must be read or write; kto.write_policy deny or allow_bound")
     _check_discovery(config["discovery"])
+    paths = config["tables"]["agents"]["additional_tool_ids_paths"]
+    if not isinstance(paths, list) or len(paths) > 8 or any(not valid_text(path, 128) for path in paths):
+        raise ValueError("additional_tool_ids_paths must contain at most eight field paths")
     backend.check_config(config)
     return config
 
@@ -1003,16 +1008,18 @@ class Discovery:
             raise Denied(503, "discovery_invalid_response") from None
 
     def tools(self, mcp_id: str, version: str, bearer: str) -> dict:
-        """{"version": str, "items": {tool_name: tool}} for one MCP binding,
-        cached per (mcp_id, version)."""
-        cached = self.cache.get((mcp_id, version))
+        """Schemas scoped to the discovery credential, server and version."""
+        # Authorize before consulting the cache, including rotated service tokens.
+        # Only a digest of the credential is retained, never the bearer itself.
+        authorization = self._authorization(bearer)
+        cache_key = (mcp_id, version, hashlib.sha256(authorization.encode()).digest())
+        cached = self.cache.get(cache_key)
         if cached is not None:
             return cached
-        authorization = self._authorization(bearer)
         body = self._get(self.config["path"].replace("{mcp_id}", urllib.parse.quote(mcp_id, safe="")), authorization)
         tools = self._tools(body)
         out = {"version": str(get_path(body, self.fields["version"])), "items": tools}
-        self.cache.put((mcp_id, version), out)
+        self.cache.put(cache_key, out)
         return out
 
     def _authorization(self, bearer: str) -> str:
@@ -1349,11 +1356,17 @@ class Bridge:
         return list(unique.values()), exempt
 
     def _selected_tool_ids(self, agent: dict, agent_id: str) -> list[str]:
-        selected = get_path(agent, self.config["tables"]["agents"]["tool_ids_path"]) or []
-        if not isinstance(selected, list) or len(selected) > MAX_SELECTED_TOOLS:
-            log_event("agent_bindings_invalid", agent_id=agent_id, field="tool_ids")
-            return []
-        return [t for t in selected if valid_text(t) and not t.startswith("mcp:")]
+        fields = self.config["tables"]["agents"]
+        selected = []
+        for path in [fields["tool_ids_path"], *fields["additional_tool_ids_paths"]]:
+            values = get_path(agent, path)
+            if values is None:
+                continue
+            if not isinstance(values, list) or len(values) + len(selected) > MAX_SELECTED_TOOLS:
+                log_event("agent_bindings_invalid", agent_id=agent_id, field="tool_ids")
+                return []
+            selected.extend(values)
+        return list(dict.fromkeys(t for t in selected if valid_text(t) and not t.startswith("mcp:")))
 
     def _bindings_with_servers(self, agent: dict) -> list[tuple[tuple, dict | None]]:
         """Each MCP binding with its user-owned server item (None: a shared server)."""
