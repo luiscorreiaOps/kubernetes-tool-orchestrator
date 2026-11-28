@@ -11,6 +11,12 @@ import (
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 )
 
+func TestCLIPollCancellationDoesNotWaitForAnotherTick(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	waitTick(ctx, nil)
+}
+
 func TestCLIRejectsDuplicateArgumentsBeforeCreatingResources(t *testing.T) {
 	k := fakeCLI(func(*http.Request) (int, string, error) {
 		t.Fatal("ambiguous input reached Kubernetes")

@@ -38,6 +38,7 @@
 - [Large results](features/large-results.md)
 - [Pulse: health of models, MCP servers, and tools](features/pulse.md)
 - [Warm CLI sessions](features/warm-sessions.md)
+- [Persistent command workspaces](features/workspaces.md)
 - [Internet tools](features/internet-tools.md)
 - [Job execution](features/job-execution.md) and [Job dispatch library](features/job-dispatch.md)
 - [Durable invocations](features/durable-invocations.md)

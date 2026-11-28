@@ -70,6 +70,9 @@ func (k *KubernetesCLI) reconcileRound(ctx context.Context) {
 }
 
 func (k *KubernetesCLI) ReconcileOnce(ctx context.Context) (int, error) {
+	if k.Config.Workspace != nil {
+		return k.reconcileWorkspaces(ctx)
+	}
 	count, err := k.reconcilePodsOnce(ctx)
 	if err != nil {
 		return count, err

@@ -67,4 +67,5 @@ jobs:
             bin/tool-orchestrator
             bin/tool-orchestrator-session-runtime
             bin/catalog-admin
+            bin/workspace-runtime
           if-no-files-found: error

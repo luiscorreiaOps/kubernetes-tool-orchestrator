@@ -33,6 +33,7 @@ type Skill struct {
 	Warm *WarmPool `json:"warm,omitempty"`
 }
 type CLIConfig struct {
+	Workspace        *WorkspaceConfig `json:"workspace,omitempty"`
 	Namespace        string           `json:"namespace"`
 	ServiceAccount   string           `json:"service_account"`
 	RuntimeClass     string           `json:"runtime_class,omitempty"`
@@ -59,13 +60,14 @@ type CLIEvent struct {
 	ErrorReason string `json:"error_reason,omitempty"`
 }
 type KubernetesCLI struct {
-	Config      CLIConfig
-	API         string
-	Client      *http.Client
-	Token       func() (string, error)
-	Audit       func(CLIEvent)
-	Maintenance func(MaintenanceEvent)
-	warmWake    chan struct{}
+	WorkspaceCommand func(context.Context, string, []byte) ([]byte, error)
+	Config           CLIConfig
+	API              string
+	Client           *http.Client
+	Token            func() (string, error)
+	Audit            func(CLIEvent)
+	Maintenance      func(MaintenanceEvent)
+	warmWake         chan struct{}
 }
 
 var readClusterFile = os.ReadFile
@@ -102,10 +104,15 @@ func normalizeCLIConfig(config *CLIConfig) error {
 	if len(config.Skills) > MaxCLISkills {
 		return fmt.Errorf("CLI skill catalog exceeds envelope")
 	}
-	if config.ExecutionBackend != "" && config.ExecutionBackend != "pod" && config.ExecutionBackend != "job" {
+	if config.Workspace != nil {
+		if err := validateWorkspaceConfig(*config); err != nil {
+			return err
+		}
+	}
+	if config.ExecutionBackend != "" && config.ExecutionBackend != "pod" && config.ExecutionBackend != "job" && (config.ExecutionBackend != "workspace" || config.Workspace == nil) {
 		return fmt.Errorf("invalid CLI execution backend")
 	}
-	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(config.Namespace) || config.ServiceAccount == "" || config.MaxPodsPerUser < 1 || config.MaxPodsPerUser > 8 || !regexp.MustCompile(`^[a-zA-Z0-9_-]+\.json$`).MatchString(config.SeccompProfile) {
+	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(config.Namespace) || config.ServiceAccount == "" || config.MaxPodsPerUser < 1 || config.MaxPodsPerUser > 8 || (config.Workspace == nil && !regexp.MustCompile(`^[a-zA-Z0-9_-]+\.json$`).MatchString(config.SeccompProfile)) {
 		return fmt.Errorf("invalid CLI namespace, session service account or user limit")
 	}
 	if config.ImagePullPolicy == "" {
@@ -202,6 +209,9 @@ func (k *KubernetesCLI) Execute(ctx context.Context, s orchestrator.Subject, d o
 	start := time.Now()
 	exit, stage := -1, orchestrator.StageValidation
 	defer func() { k.auditExecution(ctx, s, d, start, exit, stage, err) }()
+	if k.Config.Workspace != nil {
+		return k.executeWorkspace(ctx, s, d, args, credential, &exit, &stage)
+	}
 	skill, argv, e := k.prepareExecution(s, d, args, credential)
 	if e != nil {
 		return nil, e

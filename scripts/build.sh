@@ -9,6 +9,7 @@ export CGO_ENABLED=0
 go build -trimpath -buildvcs=false -ldflags='-s -w' -o bin/tool-orchestrator ./cmd/tool-orchestrator
 go build -trimpath -buildvcs=false -ldflags='-s -w' -o bin/tool-orchestrator-session-runtime ./cmd/session-runtime
 go build -trimpath -buildvcs=false -ldflags='-s -w' -o bin/catalog-admin ./cmd/catalog-admin
+go build -trimpath -buildvcs=false -ldflags='-s -w' -o bin/workspace-runtime ./cmd/workspace-runtime
 cp LICENSE NOTICE bin/licenses/
 cp "$(go env GOROOT)/LICENSE" bin/licenses/Go-LICENSE
 while IFS=' ' read -r module license target; do

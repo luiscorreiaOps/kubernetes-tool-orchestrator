@@ -1,0 +1,14 @@
+# Create this separately through the trusted deployment administrator.
+# Replace every placeholder after reviewing the image and actual sandbox.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workspace-approved-profile
+  namespace: tool-orchestrator-system
+data:
+  image: registry.invalid/workspace@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  runtimeClass: reviewed-sandbox
+  lifetimeSeconds: '3600'
+  proxyURL: ''
+  caFile: ''
+  userNamespaces: 'false'

@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tool-orchestrator-workspaces
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    istio-injection: disabled
+    kuma.io/sidecar-injection: disabled
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tool-orchestrator-workspace-sa
+  namespace: tool-orchestrator-workspaces
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-deny-all
+  namespace: tool-orchestrator-workspaces
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: workspace-budget
+  namespace: tool-orchestrator-workspaces
+spec:
+  hard:
+    pods: '16'
+    count/leases.coordination.k8s.io: '32'
+    requests.cpu: '4'
+    limits.cpu: '8'
+    requests.memory: 2Gi
+    limits.memory: 4Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: workspace-container-limits
+  namespace: tool-orchestrator-workspaces
+spec:
+  limits:
+    - type: Container
+      min: {cpu: 10m, memory: 32Mi}
+      max: {cpu: '2', memory: 512Mi, ephemeral-storage: 32Mi}
+      defaultRequest: {cpu: 100m, memory: 128Mi}
+      default: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: workspace-controller
+  namespace: tool-orchestrator-workspaces
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [create, get, list, patch, delete]
+  - apiGroups: ['']
+    resources: [pods/exec]
+    verbs: [get, create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create, get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: workspace-controller
+  namespace: tool-orchestrator-workspaces
+subjects:
+  - kind: ServiceAccount
+    name: tool-orchestrator-cli-controller-sa
+    namespace: tool-orchestrator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: workspace-controller
