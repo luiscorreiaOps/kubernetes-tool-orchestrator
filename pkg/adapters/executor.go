@@ -1,0 +1,477 @@
+package adapters
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+)
+
+const (
+	targetKindHTTP = "http"
+	targetKindMCP  = "mcp"
+	// targetKindToolOrchestrator is the Target.Kind of a private downstream
+	// Kubernetes Tool Orchestrator component. The same identifier is announced
+	// as the MCP client name during initialization.
+	targetKindToolOrchestrator = "toolorchestrator"
+	mcpClientName              = "kto"
+)
+
+type Target struct {
+	Kind        string `json:"kind"`
+	URL         string `json:"url"`
+	Concurrency int    `json:"concurrency,omitempty"`
+	// ForwardRuntimeAuthorization sends the caller's already verified runtime
+	// bearer to a private downstream Kubernetes Tool Orchestrator component, such
+	// as tool-orchestrator-cli-controller, which authenticates it independently.
+	// It is valid only for the toolorchestrator kind and excludes a resolved tool
+	// credential, so a shared per-user credential cannot impersonate another agent.
+	ForwardRuntimeAuthorization bool `json:"forward_runtime_authorization,omitempty"`
+	// CredentialHeaders names the headers that carry the resolved tool
+	// credential (default ["Authorization"], sent as "Bearer <credential>").
+	// Other names receive the raw credential, for example "X-User-Token" for a
+	// gateway whose request interceptor reads the user's token from it.
+	CredentialHeaders []string `json:"credential_headers,omitempty"`
+	// protocolVersion is the MCP version negotiated for one call.
+	protocolVersion string
+}
+
+// ProxyExecutor talks to HTTP workers/proxies and MCP Streamable HTTP servers
+// in JSON-response mode. SSE responses are explicitly unsupported.
+type ProxyExecutor struct {
+	targets     map[string]Target
+	slots       map[string]chan struct{}
+	client      *http.Client
+	ids         atomic.Uint64
+	resultLimit int
+}
+
+// AllowLargeResults raises the response read limit so the core can page a
+// large result instead of rejecting it. The limit stays finite.
+func (x *ProxyExecutor) AllowLargeResults(limit int) error {
+	if limit < orchestrator.MaxResultBytes || limit > orchestrator.MaxLargeResultBytes {
+		return fmt.Errorf("large result limit exceeds supported envelope")
+	}
+	x.resultLimit = limit
+	return nil
+}
+
+func (x *ProxyExecutor) readLimit() int {
+	return max(x.resultLimit, orchestrator.MaxResultBytes)
+}
+
+func NewProxyExecutor(targets map[string]Target) (*ProxyExecutor, error) {
+	return NewProxyExecutorWithEgress(targets, egress.Config{})
+}
+
+func NewProxyExecutorWithEgress(targets map[string]Target, outbound egress.Config) (*ProxyExecutor, error) {
+	if len(targets) > orchestrator.MaxTargets {
+		return nil, fmt.Errorf("target catalog exceeds envelope")
+	}
+	// Tools legitimately take longer than private control-plane providers to
+	// produce response headers (queries, reports, CLI sessions). The per-call
+	// context deadline and the client timeout bound them instead of the 2-second
+	// provider header timeout.
+	transport := boundedTransport()
+	transport.ResponseHeaderTimeout = 0
+	x := &ProxyExecutor{targets: map[string]Target{}, slots: map[string]chan struct{}{}, client: &http.Client{Timeout: time.Duration(orchestrator.MaxTimeoutSeconds) * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	for id, target := range targets {
+		t, e := normalizeTarget(id, target)
+		if e != nil {
+			return nil, e
+		}
+		x.slots[id] = make(chan struct{}, t.Concurrency)
+		x.targets[id] = t
+	}
+	policy, e := egress.New(outbound)
+	if e != nil {
+		return nil, e
+	}
+	policy.Apply(x.client.Transport.(*http.Transport))
+	return x, nil
+}
+
+// normalizeTarget validates one allowlisted target and applies the default
+// concurrency.
+func normalizeTarget(id string, t Target) (Target, error) {
+	if invalidTargetEndpoint(id, t) {
+		return t, fmt.Errorf("invalid allowlisted target")
+	}
+	if t.ForwardRuntimeAuthorization && t.Kind != targetKindToolOrchestrator {
+		return t, fmt.Errorf("runtime authorization forwarding is limited to toolorchestrator targets")
+	}
+	if !validCredentialHeaders(t.CredentialHeaders) {
+		return t, fmt.Errorf("invalid target credential headers")
+	}
+	if len(t.CredentialHeaders) == 0 {
+		t.CredentialHeaders = []string{authorizationHeader}
+	}
+	if t.Concurrency == 0 {
+		t.Concurrency = 4
+	}
+	if t.Concurrency < 1 || t.Concurrency > 16 {
+		return t, fmt.Errorf("target concurrency exceeds supported envelope")
+	}
+	return t, nil
+}
+
+func invalidTargetEndpoint(id string, t Target) bool {
+	u, e := url.Parse(t.URL)
+	return !orchestrator.ValidText(id, orchestrator.MaxIdentifierBytes) || len(t.URL) > 2048 || e != nil || u.Host == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || !knownTargetKind(t.Kind)
+}
+
+func knownTargetKind(kind string) bool {
+	return kind == targetKindHTTP || kind == targetKindMCP || kind == targetKindToolOrchestrator
+}
+
+func (x *ProxyExecutor) do(ctx context.Context, s orchestrator.Subject, t Target, credential, session, method string, payload any) ([]byte, string, error) {
+	req, e := newTargetRequest(ctx, s, t, credential, session, method, payload)
+	if e != nil {
+		return nil, "", e
+	}
+	resp, e := x.client.Do(req)
+	if e != nil {
+		return nil, "", orchestrator.DownstreamError("unavailable", "downstream connection failed")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		// The status tells pulse whether the target failed or rejected the
+		// caller's own request; the audit reason stays downstream_rejected.
+		return nil, "", orchestrator.WithDownstreamStatus(resp.StatusCode, orchestrator.DownstreamError(orchestrator.ReasonDownstreamRejected, "downstream rejected request"))
+	}
+	if method == http.MethodDelete {
+		return nil, "", nil
+	}
+	b, e := x.readResponse(t, resp)
+	if e != nil {
+		return nil, "", e
+	}
+	return b, resp.Header.Get(mcpSessionHeader), nil
+}
+
+// newTargetRequest builds one request to an allowlisted target with the
+// verified context headers and, when present, the resolved credential.
+func newTargetRequest(ctx context.Context, s orchestrator.Subject, t Target, credential, session, method string, payload any) (*http.Request, error) {
+	var body io.Reader
+	if payload != nil {
+		b, e := json.Marshal(payload)
+		if e != nil {
+			return nil, e
+		}
+		body = bytes.NewReader(b)
+	}
+	req, e := http.NewRequestWithContext(ctx, method, t.URL, body)
+	if e != nil {
+		return nil, e
+	}
+	setContextHeaders(ctx, req.Header, s, t, session)
+	if credential != "" {
+		setCredential(req.Header, t.CredentialHeaders, credential)
+	}
+	return req, nil
+}
+
+func setContextHeaders(ctx context.Context, header http.Header, s orchestrator.Subject, t Target, session string) {
+	header.Set(contentTypeHeader, "application/json")
+	header.Set("Accept", "application/json, text/event-stream")
+	header.Set("X-Tenant-ID", s.TenantID)
+	header.Set("X-Actor-ID", s.ActorID)
+	header.Set("X-Agent-ID", s.AgentID)
+	header.Set("X-Session-ID", s.SessionID)
+	header.Set("X-Product-Agent-ID", s.AgentID)
+	header.Set("X-Chat-Session-ID", s.SessionID)
+	if id := orchestrator.InvocationID(ctx); id != "" {
+		header.Set("X-Tool-Invocation-ID", id)
+	}
+	if t.Kind == targetKindMCP {
+		header.Set("MCP-Protocol-Version", cmp.Or(t.protocolVersion, orchestrator.MCPProtocolVersion))
+	}
+	if session != "" {
+		header.Set(mcpSessionHeader, session)
+	}
+}
+
+// readResponse reads a bounded JSON or, for MCP targets, event-stream body.
+func (x *ProxyExecutor) readResponse(t Target, resp *http.Response) ([]byte, error) {
+	// Only MCP Streamable HTTP defines event-stream answers.
+	if isEventStream(resp.Header.Get(contentTypeHeader)) && t.Kind != targetKindMCP {
+		return nil, orchestrator.DownstreamError(orchestrator.ReasonInvalidResult, "event-stream responses are supported only for MCP targets")
+	}
+	return readBounded(resp, x.readLimit())
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, e := c.r.Read(p)
+	c.n += n
+	return n, e
+}
+
+// errResponseTooLarge reports an answer above its read limit.
+func errResponseTooLarge() error {
+	return orchestrator.DownstreamError(orchestrator.ReasonResponseTooLarge, "downstream response too large")
+}
+
+// readBounded reads a JSON or event-stream answer of at most limit bytes. An
+// answer above the limit fails with reason response_too_large, never with a
+// partial body.
+func readBounded(resp *http.Response, limit int) ([]byte, error) {
+	counter := &countingReader{r: io.LimitReader(resp.Body, int64(limit)+1)}
+	if isEventStream(resp.Header.Get(contentTypeHeader)) {
+		b, e := readEventStreamResponse(counter, limit)
+		if e != nil && counter.n > limit {
+			return nil, errResponseTooLarge()
+		}
+		return b, e
+	}
+	b, e := io.ReadAll(counter)
+	if e != nil || len(b) > limit {
+		return nil, errResponseTooLarge()
+	}
+	return b, nil
+}
+
+// TargetKind reports the kind of an allowlisted target for audit events.
+func (x *ProxyExecutor) TargetKind(target string) string {
+	return x.targets[target].Kind
+}
+
+func (x *ProxyExecutor) Execute(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, args json.RawMessage, credential string) (json.RawMessage, error) {
+	t, ok := x.targets[d.Target]
+	if !ok {
+		return nil, fmt.Errorf("target not allowlisted")
+	}
+	select {
+	case x.slots[d.Target] <- struct{}{}:
+		defer func() { <-x.slots[d.Target] }()
+	default:
+		return nil, &orchestrator.Error{Code: "overloaded", Message: "execution target capacity reached"}
+	}
+	switch t.Kind {
+	case targetKindHTTP:
+		b, _, e := x.do(ctx, s, t, credential, "", http.MethodPost, map[string]any{"name": d.RemoteName, "arguments": args})
+		return b, e
+	case targetKindToolOrchestrator:
+		return x.executeToolOrchestrator(ctx, s, t, d, args, credential)
+	default:
+		return x.executeMCP(ctx, s, t, d, args, credential)
+	}
+}
+
+func (x *ProxyExecutor) executeToolOrchestrator(ctx context.Context, s orchestrator.Subject, t Target, d orchestrator.Definition, args json.RawMessage, credential string) (json.RawMessage, error) {
+	credential, e := forwardedCredential(ctx, t, credential)
+	if e != nil {
+		return nil, e
+	}
+	b, _, e := x.do(ctx, s, t, credential, "", http.MethodPost, orchestrator.Call{ToolID: d.RemoteName, Version: d.Version, Arguments: args})
+	if e != nil {
+		return nil, e
+	}
+	var result struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if json.Unmarshal(b, &result) != nil || len(result.Result) == 0 {
+		return nil, orchestrator.DownstreamError(orchestrator.ReasonInvalidResult, "invalid downstream execution response")
+	}
+	return result.Result, nil
+}
+
+// forwardedCredential returns the credential sent to a toolorchestrator target:
+// the caller's verified runtime bearer when forwarding is enabled, otherwise the
+// resolved tool credential unchanged.
+func forwardedCredential(ctx context.Context, t Target, credential string) (string, error) {
+	if !t.ForwardRuntimeAuthorization {
+		return credential, nil
+	}
+	if credential != "" {
+		return "", fmt.Errorf("forwarded runtime authorization excludes tool credentials")
+	}
+	credential = strings.TrimPrefix(orchestrator.RuntimeAuthorization(ctx), "Bearer ")
+	if credential == "" {
+		return "", &orchestrator.Error{Code: "unauthorized", Message: "verified runtime bearer unavailable"}
+	}
+	return credential, nil
+}
+
+func (x *ProxyExecutor) executeMCP(ctx context.Context, s orchestrator.Subject, t Target, d orchestrator.Definition, args json.RawMessage, credential string) (json.RawMessage, error) {
+	id := x.ids.Add(2)
+	b, session, e := x.do(ctx, s, t, credential, "", http.MethodPost, map[string]any{rpcVersionKey: "2.0", "id": id, rpcMethodKey: "initialize", "params": map[string]any{"protocolVersion": orchestrator.MCPProtocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": mcpClientName, "version": "0.1.0"}}})
+	if e != nil {
+		return nil, e
+	}
+	// Each call owns its downstream session; never share one user's session.
+	if session != "" {
+		defer x.closeMCPSession(ctx, s, t, credential, session)
+	}
+	version, supported := negotiatedMCPVersion(b)
+	if !supported {
+		return nil, orchestrator.DownstreamError(orchestrator.ReasonInvalidResult, "unsupported MCP initialization")
+	}
+	t.protocolVersion = version
+	_, _, e = x.do(ctx, s, t, credential, session, http.MethodPost, map[string]any{rpcVersionKey: "2.0", rpcMethodKey: "notifications/initialized"})
+	if e != nil {
+		return nil, e
+	}
+	b, _, e = x.do(ctx, s, t, credential, session, http.MethodPost, map[string]any{rpcVersionKey: "2.0", "id": id + 1, rpcMethodKey: "tools/call", "params": map[string]any{"name": d.RemoteName, "arguments": args}})
+	if e != nil {
+		return nil, e
+	}
+	return decodeMCPToolResult(b)
+}
+
+func (x *ProxyExecutor) closeMCPSession(ctx context.Context, s orchestrator.Subject, t Target, credential, session string) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 500000000)
+	defer cancel()
+	_, _, _ = x.do(cleanup, s, t, credential, session, http.MethodDelete, nil)
+}
+
+// supportedMCPVersions are the Streamable HTTP protocol revisions KTO speaks.
+// The server's initialize answer selects one of them for the rest of the call.
+var supportedMCPVersions = map[string]bool{orchestrator.MCPProtocolVersion: true, "2025-06-18": true, "2025-03-26": true}
+
+func negotiatedMCPVersion(b []byte) (string, bool) {
+	var initialized struct {
+		Result struct {
+			Version string `json:"protocolVersion"`
+		} `json:"result"`
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(b, &initialized) != nil || len(initialized.Error) > 0 || !supportedMCPVersions[initialized.Result.Version] {
+		return "", false
+	}
+	return initialized.Result.Version, true
+}
+
+func decodeMCPToolResult(b []byte) (json.RawMessage, error) {
+	var out struct {
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(b, &out) != nil {
+		return nil, orchestrator.DownstreamError(orchestrator.ReasonDownstreamRejected, "MCP call failed")
+	}
+	// A JSON-RPC error or an isError result arrives inside a successful
+	// answer: it rejects the call's arguments, not the target's health.
+	if len(out.Error) > 0 {
+		return nil, orchestrator.WithDownstreamStatus(http.StatusOK, orchestrator.DownstreamError(orchestrator.ReasonDownstreamRejected, "MCP call failed"))
+	}
+	var status struct {
+		IsError bool `json:"isError"`
+	}
+	if json.Unmarshal(out.Result, &status) != nil {
+		return nil, fmt.Errorf("MCP tool failed")
+	}
+	if status.IsError {
+		return nil, orchestrator.WithDownstreamStatus(http.StatusOK, fmt.Errorf("MCP tool failed"))
+	}
+	return out.Result, nil
+}
+
+func boundedTransport() *http.Transport {
+	return &http.Transport{MaxResponseHeaderBytes: orchestrator.MaxHeaderBytes, MaxConnsPerHost: orchestrator.MaxHTTPRequests, MaxIdleConns: orchestrator.MaxHTTPRequests, MaxIdleConnsPerHost: orchestrator.MaxHTTPRequests, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 2 * time.Second, TLSHandshakeTimeout: 2 * time.Second}
+}
+
+const authorizationHeader = "Authorization"
+
+var credentialHeaderName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
+
+// reservedHeaders carry verified context or transport framing and can never be
+// overwritten with a credential.
+var reservedHeaders = map[string]bool{contentTypeHeader: true, "Content-Length": true, "Accept": true, "Host": true, "Connection": true, "Transfer-Encoding": true, mcpSessionHeader: true, "Mcp-Protocol-Version": true,
+	"X-Tenant-Id": true, "X-Actor-Id": true, "X-Agent-Id": true, "X-Session-Id": true, "X-Product-Agent-Id": true, "X-Chat-Session-Id": true, "X-Tool-Invocation-Id": true}
+
+func validCredentialHeaders(names []string) bool {
+	if len(names) > 4 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		canonical := http.CanonicalHeaderKey(name)
+		if !credentialHeaderName.MatchString(name) || reservedHeaders[canonical] || seen[canonical] {
+			return false
+		}
+		seen[canonical] = true
+	}
+	return true
+}
+
+func setCredential(header http.Header, names []string, credential string) {
+	for _, name := range names {
+		if http.CanonicalHeaderKey(name) == authorizationHeader {
+			header.Set(authorizationHeader, "Bearer "+credential)
+			continue
+		}
+		header.Set(name, credential)
+	}
+}
+
+func isEventStream(contentType string) bool {
+	mediaType, _, e := mime.ParseMediaType(contentType)
+	return e == nil && mediaType == "text/event-stream"
+}
+
+// readEventStreamResponse reads a Streamable HTTP SSE answer and returns the
+// first JSON-RPC response (an object with result or error). Notifications and
+// requests sent before it are skipped. The whole stream is byte-bounded and the
+// request context bounds its duration.
+func readEventStreamResponse(body io.Reader, limit int) ([]byte, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64<<10), limit+1)
+	var data bytes.Buffer
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line != "" {
+			if value, ok := strings.CutPrefix(line, "data:"); ok {
+				data.WriteString(strings.TrimPrefix(value, " "))
+				data.WriteByte('\n')
+			}
+			continue
+		}
+		if response, ok := jsonRPCResponse(data.Bytes()); ok {
+			return response, nil
+		}
+		data.Reset()
+	}
+	if response, ok := jsonRPCResponse(data.Bytes()); ok && scanner.Err() == nil {
+		return response, nil
+	}
+	return nil, orchestrator.DownstreamError(orchestrator.ReasonInvalidResult, "MCP event stream ended without a bounded response")
+}
+
+func jsonRPCResponse(data []byte) ([]byte, bool) {
+	var message struct {
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || json.Unmarshal(trimmed, &message) != nil || (len(message.Result) == 0 && len(message.Error) == 0) {
+		return nil, false
+	}
+	return trimmed, true
+}
+
+// JSON-RPC field and MCP header names.
+const (
+	rpcMethodKey      = "method"
+	mcpSessionHeader  = "Mcp-Session-Id"
+	contentTypeHeader = "Content-Type"
+	rpcVersionKey     = "jsonrpc"
+)

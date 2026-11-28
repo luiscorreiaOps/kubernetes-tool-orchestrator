@@ -1,0 +1,100 @@
+# Observability
+
+Expose one small set of aggregate metrics and structured audit events. Avoid
+prompt/result collection, full request tracing, and identifiers in metric labels.
+The metrics endpoint requires a separate bearer credential read from an
+operator-mounted token file. A normal runtime bearer is not automatically a
+telemetry credential. Restrict endpoint access through networking and collector
+identity; do not expose it on a public ingress.
+
+| Metric | Purpose |
+| --- | --- |
+| `tool_orchestrator_execution_attempts_total{outcome}` | Attempts split by a fixed set of 12 outcomes |
+| `tool_orchestrator_execution_duration_seconds` | Aggregate execution-duration histogram |
+| `tool_orchestrator_active_executions` | Currently occupied execution slots |
+| `tool_orchestrator_admitted_executions` | Active plus queued work |
+| `tool_orchestrator_execution_capacity` | Configured slot capacity |
+| `tool_orchestrator_audit_events_dropped_total` | Explicitly discarded events from the bounded audit queue |
+| `tool_orchestrator_rate_limited_requests_total{limit}` | Requests rejected with 429 by a rate limit: `actor`, `source`, `identity_concurrency`, `metrics`, or `pulse_report` (no identity labels) |
+| `tool_orchestrator_large_results_total{event}` | Large results `stored`, `evicted`, `read`, and `not_found` (only when `large_results` is enabled) |
+| `tool_orchestrator_large_results_stored` | Large results currently kept on this replica |
+| `tool_orchestrator_large_results_stored_bytes` | Bytes of large results currently kept on this replica |
+| `tool_orchestrator_pulse_state{resource,state}` | 1 for the current state (`operational`, `degraded`, `offline`, `unknown`) of each Pulse resource (only when `pulse` is enabled) |
+| `tool_orchestrator_pulse_latency_p95_seconds{resource}` | p95 latency of each Pulse resource over its window |
+| `tool_orchestrator_pulse_transitions_total{resource}` | Pulse state changes since the process started |
+| `tool_orchestrator_process_heap_objects_bytes` | Heap object allocation, separate from RSS |
+| `tool_orchestrator_process_heap_goal_bytes` | Current Go GC heap goal |
+| `tool_orchestrator_process_memory_target_bytes` | Finite service memory target |
+| `tool_orchestrator_process_goroutines` | Current goroutine count |
+| `tool_orchestrator_process_gomaxprocs` | Current Go CPU execution parallelism |
+| `tool_orchestrator_inbox_records{state}` | Durable coordinator records split by seven fixed states |
+| `tool_orchestrator_inbox_retained_records` | Records retained, including payload-free expiry tombstones |
+| `tool_orchestrator_inbox_record_capacity` | Configured retained-record ceiling |
+| `tool_orchestrator_inbox_reserved_bytes` | Encrypted-record admission budget, including reserved result and metadata headroom |
+| `tool_orchestrator_inbox_byte_capacity` | Hard admission byte ceiling |
+| `tool_orchestrator_inbox_capacity_denials_total` | Admission denials caused by record, actor, pending-work, or completion-byte limits |
+| `tool_orchestrator_inbox_storage_failures_total` | Failed journal writes or deletes observed by the active service |
+| `tool_orchestrator_inbox_indeterminate_total` | Receipts this process moved into uncertainty; receipts recovered at startup, including running receipts reclassified as indeterminate, appear only in the state gauge |
+
+The inbox series exist only in `durable-coordinator` mode and use the same
+separate telemetry credential. State labels are exactly `pending`, `leased`,
+`running`, `completed`, `rejected`, `indeterminate`, and `expired`. There are 14
+inbox samples regardless of tenant or tool count. State accounting is updated
+incrementally; scraping performs atomic reads without scanning receipt payloads,
+reading the volume, or waiting for the service lock held during journal I/O.
+Individual gauges may change between reads during a concurrent transition.
+
+The reserved-byte gauge is an admission reservation, not disk utilization, RSS,
+or actual billed storage. It includes future completion headroom and can exceed
+currently written record bytes. A failed completion commit retains its
+conservative reservation until cleanup. Use node/volume metrics for actual disk
+capacity and filesystem failures. Counters are process-local and reset on
+restart; recovered current-state gauges reflect the journal. An indeterminate
+receipt requires reconciliation, never an automatic repeat because a counter
+increased. Alert on sustained storage failures, capacity pressure, and uncertain
+outcomes using workload-appropriate thresholds.
+
+The 13 duration buckets and bounded outcome labels prevent cardinality growth
+with user count, catalog size, agent count, or conversations. Do not add user,
+tenant, tool ID, URL, or chat labels. The Pulse `resource` label is the one
+exception by design: it holds operator-configured resource ids (at most 64 plus
+`orchestrator`), never request data, so keep user data out of those ids. See
+[Pulse](../features/pulse.md). These metrics cover core execution attempts;
+HTTP rejection and node resource telemetry need ingress/cluster metrics as well.
+
+Grafana can visualize these metrics from a compatible metrics backend. Datadog
+can collect them through its OpenMetrics integration; configure its collector to
+send the telemetry bearer and scrape the private service endpoint. Native
+Datadog/Prometheus Kubernetes collection should supply pod CPU, memory, restarts,
+node pressure, throttling, and pending-pod metrics instead of duplicating those
+collectors inside this application.
+
+Use a modest scrape interval, such as 30 seconds, and alerts for sustained
+overload, dependency failures, timeouts, unavailable capacity, resource pressure,
+and failed session cleanup. Establish thresholds from actual workloads. Avoid
+alerts on every isolated tool failure. Performance claims require full-turn
+measurements as well as these dispatch metrics.
+See [Alerts and image verification](alerts.md) for reference alert rules.
+
+Audit records contain opaque context identifiers, controlled outcome fields,
+target kind and alias, queue and execution time, result size, cache and large
+result flags, controlled error stage and reason, exit status, and duration. See
+[Execution reports](reporting.md) for the full event schema and ready-made usage,
+latency, error, and availability queries. Identifiers are bounded and masked for known sensitive
+patterns. Audit events omit argv, environments, prompts, workspaces, credentials,
+and full results. Session stdout/stderr enter the bounded termination result,
+not the container log. Configure cluster audit policy so pod status response
+bodies do not copy those results into another log store.
+
+The reference audit queue is best effort: one sink worker, bounded entries/bytes,
+non-blocking producer admission, and an observable drop count. A blocked sink does
+not stall tool execution. It is not an immutable or durable compliance store.
+Use an independently secured collector/sink when durable audit is required.
+Internet worker events add controlled failure stages and reasons while omitting
+queries, URLs, source references, credentials, and extracted text. Invocation IDs
+correlate them with the outer tool call. Cache behavior never creates new metric
+labels from user input.
+
+Log access, purpose, retention, and deletion remain operator responsibilities.
+Redaction is conservative defense in depth; it does not prove that arbitrary
+free text has no PII or that a target applied record-level authorization.

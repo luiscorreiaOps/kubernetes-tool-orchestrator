@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-orchestrator-api
+  namespace: tool-orchestrator-system
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  progressDeadlineSeconds: 180
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-api}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tool-orchestrator-api}
+    spec:
+      serviceAccountName: tool-orchestrator-api-sa
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: tool-orchestrator-api}
+      containers:
+        - name: api
+          # Intentionally unusable. Replace with a scanned, approved release digest.
+          image: registry.invalid/tool-orchestrator@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: Always
+          args: [/etc/tool-orchestrator/config.json]
+          env:
+            # Routable address used in large-result references (see large_results).
+            - name: TOOL_ORCHESTRATOR_POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+            limits: {cpu: '1', memory: 256Mi, ephemeral-storage: 32Mi}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 3
+          volumeMounts:
+            - {name: config, mountPath: /etc/tool-orchestrator, readOnly: true}
+            - {name: credentials, mountPath: /var/run/tool-orchestrator, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: tool-orchestrator-api-config, optional: false}
+        - name: credentials
+          secret:
+            secretName: tool-orchestrator-api-credentials
+            optional: false
+            defaultMode: 292
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-orchestrator-api
+  namespace: tool-orchestrator-system
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: tool-orchestrator-api}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}
+---
+# Headless Service used only to confirm peer replicas when a large-result read
+# reaches a replica that does not hold the result.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-orchestrator-api-peers
+  namespace: tool-orchestrator-system
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector: {app.kubernetes.io/name: tool-orchestrator-api}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}

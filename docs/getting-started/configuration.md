@@ -1,0 +1,211 @@
+# Configuration reference
+
+Every component is the same `tool-orchestrator` binary started with one JSON file:
+
+```bash
+tool-orchestrator /etc/tool-orchestrator/config.json
+```
+
+The file holds references and metadata only. Credential values come from
+mounted files or environment variables named in the file, never from the file
+itself. Unknown or out-of-range values stop startup.
+
+## Service
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `mode` | required | `tool-api` (HTTP/MCP tools), `cli-controller` (isolated CLI sessions), `internet-tools` (search and page reading), or `durable-coordinator` (optional durable invocations). |
+| `listen` | `:8080` | Listen address. |
+| `concurrency` | `8` | Executions running at once in this replica. |
+| `queue_size` | `64` | Calls admitted per replica, running or waiting (at least `concurrency`). A call waits at most 500 ms for a slot. |
+| `per_actor_concurrency` | `concurrency/4` (`max_pods_per_user` in `cli-controller`) | Running calls one tenant+actor may hold in this replica, so one user cannot occupy every slot. |
+| `batch_parallelism` | `concurrency` (capped) | Parallel calls inside one `/v1/execute-batch` request. |
+| `timeout_seconds` | `5` | Per-call deadline, at most 120 seconds. |
+| `memory_target_mib` | `96` | Go soft memory target (32–8192); keep it below the container memory limit. |
+| `metrics_token_file` | none | File with the collector bearer for `/metrics`. Without it `/metrics` is closed. |
+| `outbound` | direct | Optional corporate proxy for outbound calls; see [corporate proxy](../deployment/corporate-proxy.md). |
+| `result_cache` | disabled | Optional result cache for public read tools; see [cache](../reference/cache.md). |
+| `large_results` | disabled | Page results above a size budget instead of rejecting them; see [large results](../features/large-results.md). |
+| `pulse` | disabled | Operational health of models, providers, MCP servers, and tools, with fallback recommendations; see [Pulse](../features/pulse.md). |
+| `rate_limits` | defaults below | Request-rate and authentication-flood limits; see [rate limits](#rate-limits-rate_limits). |
+
+**Sizing.** The defaults are conservative. Tools mostly wait on the network, so
+production replicas usually run well with `"concurrency": 32`, `"queue_size": 128`
+and `"per_actor_concurrency": 8`, scaled out to more replicas (each replica adds
+its own slots). `concurrency` can go up to 64 per replica; raise the container
+CPU and memory limits with it and measure p95 latency before going higher. The
+16-call batch limit is per request: send several batches concurrently or use a
+task plan (up to 64 calls) for larger fan-out.
+
+Exact ceilings live in [`pkg/orchestrator/limits.go`](../../pkg/orchestrator/limits.go) and
+are explained in [capacity](../operations/capacity.md).
+
+## Rate limits: `rate_limits`
+
+Every authenticated route (`/v1/*`, `/mcp`, and the durable `/v1/invocations`)
+is rate limited per verified tenant+actor in each replica. Before the identity
+provider is called, each source address may fail authentication only a few
+times per minute, and the number of identity verifications running at once is
+capped. `/healthz` and `/readyz` are exempt; `/metrics` keeps its bearer check
+and has a small global rate. Every field is optional:
+
+```json
+"rate_limits": {
+  "requests_per_second": 20,
+  "burst": 60,
+  "failed_auth_per_minute": 10,
+  "identity_concurrency": 8,
+  "metrics_requests_per_second": 2,
+  "trusted_proxies": ["10.0.0.0/8"]
+}
+```
+
+| Field | Default | Range | Description |
+| --- | --- | --- | --- |
+| `requests_per_second` | `20` | 1–500 | Sustained requests per tenant+actor per replica. |
+| `burst` | `60` | 1–1000 | Requests per tenant+actor allowed at once. |
+| `failed_auth_per_minute` | `10` | 1–600 | Failed authentications per source per minute (also the burst). A source that used them up gets 429 without reaching the identity provider until one refills. |
+| `identity_concurrency` | `8` | 1–32 | Identity verifications running at once per replica; excess requests get 429 immediately. |
+| `metrics_requests_per_second` | `2` | 1–20 | `/metrics` requests per second per replica, burst twice the rate. |
+| `trusted_proxies` | none | up to 32 CIDRs | Proxies whose `X-Forwarded-For` is believed when choosing the source. Without it the source is always the TCP peer address. |
+
+A rejected request gets HTTP 429 with code `overloaded` and a `Retry-After`
+header in seconds. At most 4,096 actors and 4,096 sources are tracked per
+replica. Requests that one KTO component forwards to another (for example the
+API to the CLI controller, or a peer read) count against the same actor in the
+receiving component as well. Behind an ingress or L7 proxy, set
+`trusted_proxies`; otherwise every client shares the proxy's address for the
+failed-authentication limit. All limits are listed in
+[capacity](../operations/capacity.md#limits-and-abuse-protection).
+
+## Identity: `auth`
+
+| `kind` | Use |
+| --- | --- |
+| `oidc` | Production. Verifies the runtime's OIDC access token locally against the issuer's JWKS. Tenant is static (`tenant`) or a claim (`tenant_claim`), actor comes from `actor_claim` (default `sub`), and agent and session come from the required `X-Product-Agent-ID` and `X-Chat-Session-ID` headers. Agent access is enforced by the registry's agent bindings. See [OIDC authentication](../deployment/oidc.md). |
+| `http` | Production with a custom identity service. Calls your identity service (`/identity`) with the runtime's bearer and receives the verified tenant, actor, agent, and session. See [contracts](../reference/contracts.md). |
+| `env` | Local development only. `identities` maps a token held in an environment variable (`token_env`) to a fixed subject. |
+
+Private HTTP providers accept `endpoint` plus exactly one of `token_file`
+(preferred; rotated from a mounted Secret) or `token_env`.
+
+## Catalog: `registry`
+
+| `kind` | Use |
+| --- | --- |
+| `memory` | A `snapshot` with `tools` and `agents` in the file. Good for small, static catalogs. |
+| `http` | Production. Calls your existing tool registry (`/bindings`, `/metadata`, `/definition`). |
+| `kubernetes` | Optional ToolDefinition/ToolExecutionPolicy CRDs on top of an `upstream` registry; see [catalog administration](../features/catalog-administration.md). |
+
+A tool definition:
+
+| Field | Description |
+| --- | --- |
+| `tool_id`, `name`, `description` | Identity and the text used by search. |
+| `version` | Immutable execution version. Callers must send the version they discovered. |
+| `input_schema` | Inline JSON Schema (Draft 7 profile, no remote `$ref`). |
+| `target` | Alias of an entry in `targets` (or `cli` in the CLI controller). |
+| `remote_name` | Tool name at the target (MCP tool name, HTTP operation, or CLI skill). |
+| `effect` | `read` or `write`. Writes require a configured approval `policy`. |
+| `secret_ref` | Optional. Resolved per call through `credentials`; never shown to the model. |
+| `groups` | Optional organizational labels (memory registry). Groups never grant access. |
+
+An agent binding lists `tenant_id`, `agent_id`, `actors`, a `revision`, and
+`bindings` of `{tool_id, remote_name}`. Increase `revision` whenever bindings
+change; queued calls recheck it before dispatch.
+
+## Execution targets: `targets` (mode `tool-api`)
+
+```json
+"targets": {
+  "crm": {"kind": "http", "url": "http://crm-tools.tools.svc:8080/execute"},
+  "docs": {"kind": "mcp", "url": "http://docs-mcp.tools.svc:8080/mcp", "concurrency": 8},
+  "cli": {"kind": "toolorchestrator", "url": "http://tool-orchestrator-cli-controller.tool-orchestrator-system.svc:8080/v1/execute", "forward_runtime_authorization": true}
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `kind` | `http` (POST `{"name","arguments"}`), `mcp` (Streamable HTTP; JSON or event-stream responses; protocol 2025-11-25, 2025-06-18, or 2025-03-26, negotiated on `initialize`), or `toolorchestrator` (another orchestrator component, usually the CLI controller). |
+| `url` | Server-side URL. Models and callers can never supply or change it. |
+| `concurrency` | In-flight calls to this target per replica (1–16, default 4). A slow target cannot consume other targets' capacity. |
+| `credential_headers` | Headers that carry the tool credential resolved for the call. Default `["Authorization"]` (sent as `Bearer <credential>`); other names get the raw value, e.g. `["X-User-Token"]` for a gateway whose interceptor reads the user token there. Verified-context and transport headers cannot be used. |
+| `forward_runtime_authorization` | `toolorchestrator` targets only. Forwards the already verified runtime bearer so the downstream component authenticates the same user and agent. Tools routed this way must not set `secret_ref`. |
+
+## Tool credentials: `credentials`
+
+`http` calls your secret broker (`/credential`) for the exact subject, tool,
+version, and `secret_ref`. `env` maps `tenant/actor/tool_id/secret_ref` keys to
+environment variable names for local use. Credentials reach only the target's
+`Authorization` header.
+
+## CLI sessions: `cli` (mode `cli-controller`)
+
+```json
+"cli": {
+  "namespace": "tool-orchestrator-sessions",
+  "service_account": "tool-orchestrator-session-sa",
+  "seccomp_profile": "tool-orchestrator-session.json",
+  "max_pods_per_user": 2,
+  "skills": {
+    "report-cli": {
+      "image": "registry.example.com/report-cli@sha256:<digest>",
+      "commands": ["summarize", "convert"],
+      "timeout_seconds": 30, "memory_mi": 128, "cpu_milli": 250, "disk_mi": 16,
+      "warm": {"min_idle": 1, "max": 2, "idle_seconds": 120, "fallback": "cold"}
+    }
+  }
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `namespace`, `service_account` | Session namespace and its token-less service account. |
+| `seccomp_profile` | Localhost profile file installed on session nodes. |
+| `runtime_class` | Optional sandbox RuntimeClass (required for `user_code` skills). |
+| `execution_backend` | `pod` (default) or `job`; see [Job execution](../features/job-execution.md). |
+| `max_pods_per_user` | Concurrent sessions per tenant+actor across all replicas (1–8). |
+| `skills` | Up to 64 skills. |
+| `skills.<name>.image` | Reviewed image pinned by digest. |
+| `skills.<name>.commands` | 1–64 allowed `argv[0]` values. No shell is ever used. |
+| `skills.<name>.timeout_seconds`, `memory_mi`, `cpu_milli`, `disk_mi` | Per-session bounds. |
+| `skills.<name>.warm` | Optional warm pool; see [warm sessions](../features/warm-sessions.md). |
+
+The CLI tool definition uses `"target": "cli"` and `remote_name` equal to the
+skill name. Its input schema is `{"argv": [...]}`.
+
+## Operational health: `pulse` (all modes)
+
+```json
+"pulse": {
+  "enabled": true,
+  "auto_targets": true,
+  "resources": [
+    {"id": "chat-primary", "kind": "llm", "accept_reports": true,
+     "probe": {"type": "http", "url": "https://llm.example.com/v1/models",
+               "headers": {"Authorization": {"file": "/var/run/secrets/llm/api-key", "prefix": "Bearer "}}}},
+    {"id": "chat-fallback", "kind": "llm", "accept_reports": true}
+  ],
+  "groups": [{"id": "chat", "members": ["chat-primary", "chat-fallback"]}]
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `enabled` | Turns Pulse on; off by default. |
+| `window_seconds` | Default sample window, 30–3600 (default 300). |
+| `auto_targets` | One resource `target:<alias>` per target; tool executions record samples for it. |
+| `probe_mcp_targets`, `mcp_probe_interval_seconds` | MCP probe for automatic MCP target resources (default every 60 seconds). |
+| `targets` | Binds a target alias to a configured resource instead. |
+| `resources` | Up to 64 resources: `id`, `kind`, `name`, `groups`, `accept_reports`, optional `accept_reports_from` (tenant allow-list), `thresholds`, optional `probe` (`http`, `inference`, `tcp`, or `mcp`; MCP probes take `max_page_bytes`, `max_total_bytes`, `max_pages`, `max_tools`). |
+| `groups` | Fallback groups with `members` in preference order. |
+| `report_limits` | `per_actor_samples_per_second` (default 32, 1–128) and `per_actor_burst` (default 128, 32–512) for passive reports. |
+
+Probe credentials come only from mounted files. All fields, limits, and presets
+are in [Pulse](../features/pulse.md).
+
+## Other modes
+
+- `internet-tools`: `internet` and `internet_policy`; see [Internet tools](../features/internet-tools.md).
+- `durable-coordinator`: `durable_inbox`; see [durable invocations](../features/durable-invocations.md).
+- Task plans (`/v1/tasks/execute`) need a private `task_policy` provider; see [task plans](../reference/task-plans.md).

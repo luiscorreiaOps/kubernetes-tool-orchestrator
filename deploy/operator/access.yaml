@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tool-orchestrator-catalog
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tool-orchestrator-catalog-reader
+  namespace: tool-orchestrator-system
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tool-orchestrator-catalog-reader
+  namespace: tool-orchestrator-catalog
+rules:
+  - apiGroups: [tool-orchestrator.dev]
+    resources: [tooldefinitions, toolexecutionpolicies]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tool-orchestrator-catalog-reader
+  namespace: tool-orchestrator-catalog
+subjects:
+  - kind: ServiceAccount
+    name: tool-orchestrator-catalog-reader
+    namespace: tool-orchestrator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tool-orchestrator-catalog-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tool-orchestrator-tool-author
+  namespace: tool-orchestrator-catalog
+rules:
+  - apiGroups: [tool-orchestrator.dev]
+    resources: [tooldefinitions]
+    verbs: [get, list, create, update, patch, delete]
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tool-orchestrator-catalog-capacity
+  namespace: tool-orchestrator-catalog
+spec:
+  hard:
+    count/tooldefinitions.tool-orchestrator.dev: "2048"
+    count/toolexecutionpolicies.tool-orchestrator.dev: "128"
+    pods: "0"
+    secrets: "0"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tool-orchestrator-catalog-container-bounds
+  namespace: tool-orchestrator-catalog
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 10m
+        memory: 32Mi
+      default:
+        cpu: 100m
+        memory: 64Mi

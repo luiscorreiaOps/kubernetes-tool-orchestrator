@@ -1,0 +1,13 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-orchestrator-api-isolation
+  namespace: tool-orchestrator-system
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-api}
+  policyTypes: [Ingress, Egress]
+  # Add reviewed, environment-specific allow policies before enabling traffic.
+  # No assumed DNS, proxy, runtime, collector, or mesh identity is authorized here.
+  ingress: []
+  egress: []

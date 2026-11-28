@@ -1,0 +1,481 @@
+// Command tool-orchestrator runs a KTO component (API, CLI controller, Internet
+// tools, or durable coordinator) from one JSON configuration file.
+//
+// Project: https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/operator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	_ "golang.org/x/crypto/x509roots/fallback"
+)
+
+type providerConfig struct {
+	Kind       string              `json:"kind"`
+	Endpoint   string              `json:"endpoint"`
+	TokenEnv   string              `json:"token_env"`
+	TokenFile  string              `json:"token_file"`
+	Snapshot   adapters.Snapshot   `json:"snapshot"`
+	Identities []adapters.Identity `json:"identities"`
+	Variables  map[string]string   `json:"variables"`
+	Catalog    operator.Config     `json:"catalog"`
+	Upstream   json.RawMessage     `json:"upstream"`
+	Outbound   egress.Config       `json:"outbound,omitempty"`
+	// OIDCConfig is embedded so its fields survive the outbound re-encoding.
+	adapters.OIDCConfig
+}
+
+func parse(raw json.RawMessage) (providerConfig, error) {
+	var p providerConfig
+	e := json.Unmarshal(raw, &p)
+	return p, e
+}
+func remote(p providerConfig) (*adapters.Remote, error) {
+	if p.TokenFile != "" {
+		if p.TokenEnv != "" {
+			return nil, fmt.Errorf("choose one integration credential source")
+		}
+		return adapters.NewRemoteWithCredentialFile(p.Endpoint, p.TokenFile, p.Outbound)
+	}
+	return adapters.NewRemoteWithEgress(p.Endpoint, p.TokenEnv, p.Outbound)
+}
+
+var newCLI = adapters.NewKubernetesCLI
+
+var newCatalogSource = operator.NewInClusterSource
+
+var newCatalog = func(config operator.Config, upstream orchestrator.Registry) (*operator.Catalog, error) {
+	source, e := newCatalogSource(config.Namespace)
+	if e != nil {
+		return nil, e
+	}
+	return operator.New(config, source, upstream)
+}
+
+func baseRegistry(p providerConfig) (orchestrator.Registry, error) {
+	switch p.Kind {
+	case "memory":
+		return adapters.NewMemoryRegistry(p.Snapshot)
+	case "http":
+		return remote(p)
+	default:
+		return nil, fmt.Errorf("upstream registry kind must be memory or http")
+	}
+}
+
+func registryProvider(p providerConfig) (orchestrator.Registry, func(context.Context), func() bool, error) {
+	if p.Kind != "kubernetes" {
+		registry, e := baseRegistry(p)
+		return registry, nil, nil, e
+	}
+	upstreamConfig, e := parse(p.Upstream)
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	upstream, e := baseRegistry(upstreamConfig)
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	catalog, e := newCatalog(p.Catalog, upstream)
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	return catalog, catalog.Run, catalog.Ready, nil
+}
+
+func combineBackground(first, second func(context.Context)) func(context.Context) {
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
+	}
+	return func(ctx context.Context) {
+		var group sync.WaitGroup
+		group.Go(func() { first(ctx) })
+		group.Go(func() { second(ctx) })
+		group.Wait()
+	}
+}
+
+func build(c orchestrator.ServiceConfig) (http.Handler, error) {
+	c = inheritOutbound(c)
+	auditOutput := os.Stdout
+	audit, _ := orchestrator.NewAuditQueue(256, orchestrator.ObserverFunc(func(event orchestrator.Event) { _ = json.NewEncoder(auditOutput).Encode(event) }))
+	registry, catalogBackground, catalogReady, e := configuredRegistry(c.Registry, audit)
+	if e != nil {
+		return nil, e
+	}
+	auth, e := configuredAuth(c.Auth)
+	if e != nil {
+		return nil, e
+	}
+	credentials, e := configuredCredentials(c.Credentials)
+	if e != nil {
+		return nil, e
+	}
+	executor, background, e := configuredExecutor(&c, audit)
+	if e != nil {
+		return nil, e
+	}
+	policy, cacheAuthorizer, cacheOptions, e := configuredPolicies(c)
+	if e != nil {
+		return nil, e
+	}
+	largeOptions, e := configuredLargeResults(c, executor)
+	if e != nil {
+		return nil, e
+	}
+	pulseRegistry, e := configuredPulse(c)
+	if e != nil {
+		return nil, e
+	}
+	limits, e := orchestrator.NewRequestLimits(c.RateLimits, nil)
+	if e != nil {
+		return nil, e
+	}
+	core, e := orchestrator.New(orchestrator.Options{Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	if e != nil {
+		return nil, e
+	}
+	server := &orchestrator.Server{Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry)))), Ready: catalogReady, Limits: limits}
+	if e = attachServerOptions(c, server); e != nil {
+		core.Close()
+		return nil, e
+	}
+	return server, nil
+}
+
+// configuredRegistry resolves the registry provider and forwards catalog
+// reconciliation events to the audit queue.
+func configuredRegistry(raw json.RawMessage, audit *orchestrator.AuditQueue) (orchestrator.Registry, func(context.Context), func() bool, error) {
+	rp, e := parse(raw)
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	registry, catalogBackground, catalogReady, e := registryProvider(rp)
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	if catalog, ok := registry.(*operator.Catalog); ok {
+		catalog.Observe = func(event operator.Event) {
+			for _, e := range catalogAuditEvents(event, time.Now().UTC()) {
+				audit.Observe(e)
+			}
+		}
+	}
+	return registry, catalogBackground, catalogReady, nil
+}
+
+func configuredAuth(raw json.RawMessage) (orchestrator.Authenticator, error) {
+	ap, e := parse(raw)
+	if e != nil {
+		return nil, e
+	}
+	switch ap.Kind {
+	case "oidc":
+		return adapters.NewOIDCAuth(ap.OIDCConfig, ap.Outbound)
+	case "env":
+		return adapters.NewEnvironmentAuth(ap.Identities)
+	case "http":
+		return remote(ap)
+	default:
+		return nil, fmt.Errorf("auth kind must be oidc, env or http")
+	}
+}
+
+// configuredCredentials returns nil credentials when none are configured.
+func configuredCredentials(raw json.RawMessage) (orchestrator.Credentials, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	p, e := parse(raw)
+	if e != nil {
+		return nil, e
+	}
+	switch p.Kind {
+	case "env":
+		return adapters.EnvironmentCredentials{Variables: p.Variables}, nil
+	case "http":
+		return remote(p)
+	default:
+		return nil, fmt.Errorf("credential kind must be env or http")
+	}
+}
+
+// configuredExecutor builds the executor for the configured mode. The
+// cli-controller mode may fill in concurrency defaults on c.
+func configuredExecutor(c *orchestrator.ServiceConfig, audit *orchestrator.AuditQueue) (orchestrator.Executor, func(context.Context), error) {
+	switch c.Mode {
+	case "internet-tools":
+		worker, e := configuredInternet(*c, audit)
+		if e != nil {
+			return nil, nil, e
+		}
+		return worker, worker.Run, nil
+	case "tool-api", "durable-coordinator":
+		return proxyExecutor(*c)
+	case "cli-controller":
+		return cliExecutor(c, audit)
+	default:
+		return nil, nil, fmt.Errorf("mode must be tool-api, durable-coordinator, cli-controller, or internet-tools")
+	}
+}
+
+func proxyExecutor(c orchestrator.ServiceConfig) (orchestrator.Executor, func(context.Context), error) {
+	if c.Mode == "durable-coordinator" && len(c.DurableInbox) == 0 {
+		return nil, nil, fmt.Errorf("durable coordinator requires an explicit inbox configuration")
+	}
+	var targets map[string]adapters.Target
+	if e := json.Unmarshal(c.Targets, &targets); e != nil {
+		return nil, nil, e
+	}
+	executor, e := adapters.NewProxyExecutorWithEgress(targets, c.Outbound)
+	if e != nil {
+		return nil, nil, e
+	}
+	return executor, nil, nil
+}
+
+func cliExecutor(c *orchestrator.ServiceConfig, audit *orchestrator.AuditQueue) (orchestrator.Executor, func(context.Context), error) {
+	var config adapters.CLIConfig
+	if e := json.Unmarshal(c.CLI, &config); e != nil {
+		return nil, nil, e
+	}
+	cli, e := newCLI(config)
+	if e != nil {
+		return nil, nil, e
+	}
+	if c.BatchParallelism == 0 {
+		c.BatchParallelism = config.MaxPodsPerUser
+	}
+	// The distributed per-user session limit is max_pods_per_user; the
+	// per-replica actor share defaults to it rather than concurrency/4.
+	if c.PerActorConcurrency == 0 {
+		c.PerActorConcurrency = min(config.MaxPodsPerUser, cmp.Or(c.Concurrency, 8))
+	}
+	cli.Maintenance = func(event adapters.MaintenanceEvent) {
+		audit.Observe(orchestrator.Event{Component: event.Component, Timestamp: time.Now().UTC(), Outcome: event.Outcome, ResourceCount: event.Reclaimed, DurationMS: event.DurationMS})
+	}
+	cli.Audit = func(event adapters.CLIEvent) { audit.Observe(cliAuditEvent(event)) }
+	return cli, cli.Reconcile, nil
+}
+
+// attachServerOptions wires the optional task policy, metrics token, and
+// durable inbox onto the server. The caller closes the core on error.
+func attachServerOptions(c orchestrator.ServiceConfig, server *orchestrator.Server) error {
+	if len(c.TaskPolicy) > 0 {
+		p, err := parse(c.TaskPolicy)
+		if err != nil || p.Kind != "http" {
+			return fmt.Errorf("task policy must use a private HTTP integration")
+		}
+		policies, e := remote(p)
+		if e != nil {
+			return e
+		}
+		server.TaskPolicies = policies
+	}
+	if c.MetricsTokenFile != "" {
+		server.MetricsToken = func() string {
+			b, e := readMetricsFile(c.MetricsTokenFile)
+			if e != nil || len(b) > 256 {
+				return ""
+			}
+			return strings.TrimSpace(string(b))
+		}
+	}
+	if len(c.DurableInbox) > 0 {
+		return attachInbox(c, server)
+	}
+	return nil
+}
+
+var listenTCP = net.Listen
+
+func serve(ctx context.Context, address string, h http.Handler) error {
+	listener, e := listenTCP("tcp", address)
+	if e != nil {
+		return e
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 125 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	server.BaseContext = func(net.Listener) context.Context { return ctx }
+	defer func() { _ = server.Close() }()
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = server.Shutdown(shutdown)
+		case <-done:
+		}
+	}()
+	e = server.Serve(orchestrator.BoundListener(listener))
+	close(done)
+	<-stopped
+	if e == http.ErrServerClosed {
+		return nil
+	}
+	return e
+}
+
+var readConfig = boundedConfigFile
+var readMetricsFile = func(path string) ([]byte, error) { return boundedFile(path, 256) }
+
+func boundedConfigFile(path string) ([]byte, error) {
+	return boundedFile(path, orchestrator.MaxConfigBytes)
+}
+func boundedFile(path string, limit int) ([]byte, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, e
+	}
+	defer func() { _ = f.Close() }()
+	b, e := io.ReadAll(io.LimitReader(f, int64(limit+1)))
+	if e != nil {
+		return nil, e
+	}
+	if len(b) > limit {
+		return nil, fmt.Errorf("configuration file exceeds envelope")
+	}
+	return b, nil
+}
+
+var healthClient = &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func healthcheck(ctx context.Context) error {
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:8080/readyz", nil)
+	if e != nil {
+		return e
+	}
+	response, e := healthClient.Do(req)
+	if e != nil {
+		return e
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("service is not ready")
+	}
+	return nil
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) == 1 && args[0] == "--initialize-inbox" {
+		return prepareInbox("/var/lib/tool-orchestrator")
+	}
+	if len(args) == 1 && args[0] == "--healthcheck" {
+		return healthcheck(ctx)
+	}
+	if len(args) != 1 {
+		return fmt.Errorf("usage: tool-orchestrator CONFIG.json")
+	}
+	b, e := readConfig(args[0])
+	if e != nil {
+		return e
+	}
+	var config orchestrator.ServiceConfig
+	if e = json.Unmarshal(b, &config); e != nil {
+		return e
+	}
+	target, e := memoryTarget(config)
+	if e != nil {
+		return e
+	}
+	previousMemory := debug.SetMemoryLimit(target)
+	defer debug.SetMemoryLimit(previousMemory)
+	previousThreads := debug.SetMaxThreads(128)
+	defer debug.SetMaxThreads(previousThreads)
+	handler, e := build(config)
+	if e != nil {
+		return e
+	}
+	if config.Listen == "" {
+		config.Listen = ":8080"
+	}
+	return runService(ctx, config.Listen, handler)
+}
+
+var exitProcess = os.Exit
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	if e := run(ctx, os.Args[1:]); e != nil {
+		fmt.Fprintln(os.Stderr, "toolorchestrator startup failed:", e)
+		exitProcess(1)
+	}
+}
+
+func runService(ctx context.Context, address string, handler http.Handler) error {
+	if server, ok := handler.(*orchestrator.Server); ok && server.Core != nil {
+		defer server.Core.Close()
+	}
+	if server, ok := handler.(*orchestrator.Server); ok && server.Cleanup != nil {
+		defer server.Cleanup()
+	}
+	work, cancel := context.WithCancel(ctx)
+	var background sync.WaitGroup
+	if server, ok := handler.(*orchestrator.Server); ok && server.Background != nil {
+		background.Add(1)
+		go func() { defer background.Done(); server.Background(work) }()
+	}
+	e := serve(work, address, handler)
+	cancel()
+	background.Wait()
+	return e
+}
+
+var podIP = func() string { return os.Getenv("TOOL_ORCHESTRATOR_POD_IP") }
+
+// configuredLargeResults enables paged large results for HTTP/MCP tools. With a
+// peer service, reads that reach another replica are forwarded to the owner.
+func configuredLargeResults(c orchestrator.ServiceConfig, executor orchestrator.Executor) (*orchestrator.LargeResultOptions, error) {
+	proxy, ok := executor.(*adapters.ProxyExecutor)
+	if c.LargeResults == nil || !ok {
+		return nil, nil
+	}
+	l := c.LargeResults
+	options := &orchestrator.LargeResultOptions{InlineBytes: l.InlineBytes, MaxBytes: l.MaxBytes, PageBytes: l.PageBytes, TTL: time.Duration(l.TTLSeconds) * time.Second, TotalBytes: l.TotalBytes, ActorBytes: l.ActorBytes, Entries: l.Entries}
+	if e := proxy.AllowLargeResults(cmp.Or(l.MaxBytes, 4<<20)); e != nil {
+		return nil, e
+	}
+	if l.PeerService == "" {
+		return options, nil
+	}
+	peers, e := adapters.NewServicePeers(l.PeerService, cmp.Or(l.PeerPort, 8080))
+	if e != nil || podIP() == "" {
+		return nil, fmt.Errorf("large result peers require a valid peer service and TOOL_ORCHESTRATOR_POD_IP")
+	}
+	options.Self, options.Peers = net.JoinHostPort(podIP(), strconv.Itoa(peers.Port)), peers
+	return options, nil
+}
+
+// catalogAuditEvents reports applied definitions and, separately, definitions
+// quarantined by the catalog, so a rejected ToolDefinition is visible.
+func catalogAuditEvents(event operator.Event, now time.Time) []orchestrator.Event {
+	events := []orchestrator.Event{{Component: event.Component, Timestamp: now, Outcome: event.Outcome, ResourceCount: event.Definitions}}
+	if event.Rejected > 0 {
+		events = append(events, orchestrator.Event{Component: event.Component, Timestamp: now, Outcome: "catalog_quarantined", ResourceCount: event.Rejected})
+	}
+	return events
+}

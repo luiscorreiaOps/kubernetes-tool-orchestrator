@@ -1,0 +1,16 @@
+version: "2"
+run:
+  go: "1.26"
+linters:
+  default: standard
+  exclusions:
+    paths:
+      - bin
+    rules:
+      # ST1005 flags capitalized error strings. Ours that start with a capital
+      # letter begin with the proper nouns "Internet" (the Internet worker
+      # boundary) and "Kubernetes", which keep their capitalization.
+      - linters:
+          - staticcheck
+        text: "ST1005:"
+        source: 'fmt\.Errorf\("(Internet|Kubernetes) '

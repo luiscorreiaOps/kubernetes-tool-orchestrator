@@ -1,0 +1,68 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: toolexecutionpolicies.tool-orchestrator.dev
+spec:
+  group: tool-orchestrator.dev
+  scope: Namespaced
+  names:
+    plural: toolexecutionpolicies
+    singular: toolexecutionpolicy
+    kind: ToolExecutionPolicy
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.size() <= 63
+              message: Resource names must not exceed 63 characters.
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              required: [enabled, grants]
+              properties:
+                enabled:
+                  type: boolean
+                grants:
+                  type: array
+                  minItems: 1
+                  maxItems: 2048
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [toolId]
+                  items:
+                    type: object
+                    required: [toolId, targetRef, remoteName, allowedEffects]
+                    properties:
+                      toolId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      targetRef:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      remoteName:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      credentialRef:
+                        type: string
+                        maxLength: 256
+                      allowedEffects:
+                        type: array
+                        minItems: 1
+                        maxItems: 2
+                        x-kubernetes-list-type: set
+                        items:
+                          type: string
+                          enum: [read, write]

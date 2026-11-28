@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOLANGCI_LINT_VERSION: v2.15.0
+  GOVULNCHECK_VERSION: v1.10.0
+  GITLEAKS_VERSION: v8.30.1
+
+jobs:
+  test:
+    name: Go validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Format
+        run: make fmt-check
+
+      - name: Vet
+        run: make vet
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+
+      - name: Test with race detector
+        run: make test
+
+      - name: Coverage gate (100%)
+        run: make cover
+
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Example tests (reference provider and registry bridge, 100% line and branch coverage)
+        run: |
+          python -m pip install --quiet -r examples/registry-bridge/requirements-aws.txt coverage==7.17.5
+          cd examples/reference-provider
+          python -I -m coverage run --branch --include=provider.py -m unittest discover -s . -p test_provider.py
+          python -I -m coverage report -m --fail-under=100
+          python -I -m coverage xml -o coverage.xml
+          cd ../registry-bridge
+          python -I -m coverage run --branch --include='bridge.py,backends/*.py' -m unittest discover -s tests -p 'test_unit*.py'
+          python -I -m coverage report -m --fail-under=100
+          python -I -m coverage xml -o coverage.xml
+
+      - name: Secret scan
+        run: |
+          version="${GITLEAKS_VERSION#v}"
+          base="https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}"
+          curl -fsSLO "${base}/gitleaks_${version}_linux_x64.tar.gz"
+          curl -fsSLO "${base}/gitleaks_${version}_checksums.txt"
+          grep " gitleaks_${version}_linux_x64.tar.gz$" "gitleaks_${version}_checksums.txt" | sha256sum -c -
+          tar -xzf "gitleaks_${version}_linux_x64.tar.gz" gitleaks
+          ./gitleaks dir . --config .gitleaks.toml --redact --no-banner
+          rm -f gitleaks "gitleaks_${version}_linux_x64.tar.gz" "gitleaks_${version}_checksums.txt"
+
+  docker:
+    name: Build and Push Docker
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build static binaries
+        run: make build
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build images
+        run: |
+          docker buildx build --load -t kto:ci -f Dockerfile .
+          docker buildx build --load -t kto-session-runtime:ci -f deploy/session-runtime.Dockerfile .
+
+      - name: Login to Docker Hub
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Install cosign
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Push KTO image
+        id: push-kto
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/kto:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/kto:${{ github.sha }}
+
+      - name: Push session runtime image
+        id: push-session-runtime
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/session-runtime.Dockerfile
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/kto-session-runtime:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/kto-session-runtime:${{ github.sha }}
+
+      - name: Sign image digests (cosign keyless)
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          REGISTRY_NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
+          KTO_DIGEST: ${{ steps.push-kto.outputs.digest }}
+          SESSION_RUNTIME_DIGEST: ${{ steps.push-session-runtime.outputs.digest }}
+        run: |
+          cosign sign --yes "docker.io/${REGISTRY_NAMESPACE}/kto@${KTO_DIGEST}"
+          cosign sign --yes "docker.io/${REGISTRY_NAMESPACE}/kto-session-runtime@${SESSION_RUNTIME_DIGEST}"

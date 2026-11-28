@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "distribution": "External data only; no feed is bundled in this release.",
+  "presets": [
+    {
+      "id": "adult-domains",
+      "provider": "StevenBlack/hosts",
+      "revision": "1cdc93bfa0c5c939956ce0440f99cef4c4c40e95",
+      "url": "https://raw.githubusercontent.com/StevenBlack/hosts/1cdc93bfa0c5c939956ce0440f99cef4c4c40e95/alternates/porn-only/hosts",
+      "sha256": "40314a1d536c8728cf7d3cb3db665e19e4574a83d669db875cb04087b41836fe",
+      "project_license": "MIT",
+      "license_url": "https://github.com/StevenBlack/hosts/blob/1cdc93bfa0c5c939956ce0440f99cef4c4c40e95/license.txt",
+      "redistribution": "Review contributing sources and retain required notices before redistributing the data.",
+      "scope": "Optional adult-domain supplement, not semantic category or legal classification."
+    }
+  ]
+}

@@ -1,0 +1,146 @@
+# Reference alert rules for the Prometheus Operator. Thresholds are starting
+# points; tune them from measured workloads. See docs/operations/alerts.md.
+# Many Prometheus Operator installs only load rules whose labels match the
+# ruleSelector (for example `release: <helm-release>`); add that label here.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tool-orchestrator-alerts
+  namespace: tool-orchestrator-system
+  labels:
+    app.kubernetes.io/name: tool-orchestrator
+    app.kubernetes.io/component: alerts
+spec:
+  groups:
+    - name: tool-orchestrator.execution
+      rules:
+        - alert: ToolOrchestratorHighOverloadRate
+          expr: |
+            (
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome="overloaded"}[10m]))
+              /
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m]))
+            ) > 0.05
+            and
+            sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m])) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than 5% of tool executions are rejected as overloaded.
+            description: Execution slots and queue are full in {{ $labels.namespace }}. Check saturation and scale the API or raise capacity.
+        - alert: ToolOrchestratorHighTimeoutRate
+          expr: |
+            (
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome="timeout"}[10m]))
+              /
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m]))
+            ) > 0.05
+            and
+            sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m])) > 0.05
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than 5% of tool executions time out.
+            description: Tool executions in {{ $labels.namespace }} exceed their deadline. Check downstream dependencies, session runtime startup, and node pressure.
+        - alert: ToolOrchestratorHighExecutionFailedRate
+          expr: |
+            (
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome="execution_failed"}[10m]))
+              /
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m]))
+            ) > 0.20
+            and
+            sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m])) > 0.05
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than 20% of tool executions fail.
+            description: A sustained share of executions in {{ $labels.namespace }} ends in execution_failed. Inspect audit events for the failing tools; isolated tool failures are expected.
+        - alert: ToolOrchestratorExecutionSaturation
+          expr: |
+            sum by (namespace) (tool_orchestrator_active_executions)
+            /
+            sum by (namespace) (tool_orchestrator_execution_capacity)
+            > 0.9
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Execution slots are more than 90% occupied.
+            description: Active executions in {{ $labels.namespace }} are close to configured capacity. New work will queue and then be rejected as overloaded.
+    - name: tool-orchestrator.audit-and-results
+      rules:
+        - alert: ToolOrchestratorAuditEventsDropped
+          expr: sum by (namespace, pod) (increase(tool_orchestrator_audit_events_dropped_total[10m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Audit events are being dropped.
+            description: The bounded audit queue on {{ $labels.pod }} discarded events. Check the audit sink for latency or failures.
+        - alert: ToolOrchestratorLargeResultEvictionSpike
+          expr: |
+            sum by (namespace) (rate(tool_orchestrator_large_results_total{event="evicted"}[15m]))
+            /
+            sum by (namespace) (rate(tool_orchestrator_large_results_total{event="stored"}[15m]))
+            > 0.5
+            and
+            sum by (namespace) (increase(tool_orchestrator_large_results_total{event="evicted"}[15m])) > 20
+          for: 15m
+          labels:
+            severity: info
+          annotations:
+            summary: Large results are evicted at a high rate.
+            description: Stored large results in {{ $labels.namespace }} are evicted before agents can page through them. Expect more not_found reads; review the large-result store budget.
+    - name: tool-orchestrator.availability
+      rules:
+        - alert: ToolOrchestratorNoReadyAPIPods
+          expr: |
+            max by (namespace) (
+              kube_deployment_status_replicas_available{namespace="tool-orchestrator-system", deployment="tool-orchestrator-api"}
+            ) < 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: No available tool-orchestrator API pods.
+            description: The tool-orchestrator-api Deployment has no available replicas. All tool search and execution requests fail.
+    - name: tool-orchestrator.inbox
+      rules:
+        - alert: ToolOrchestratorInboxStorageFailures
+          expr: sum by (namespace, pod) (increase(tool_orchestrator_inbox_storage_failures_total[10m])) > 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: Durable coordinator journal writes or deletes are failing.
+            description: The durable coordinator on {{ $labels.pod }} reports storage failures. Check the volume and node filesystem metrics.
+    - name: tool-orchestrator.pulse
+      rules:
+        - alert: ToolOrchestratorPulseResourceOffline
+          expr: max by (namespace, resource) (tool_orchestrator_pulse_state{state="offline"}) == 1
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: A monitored resource is offline.
+            description: Pulse reports {{ $labels.resource }} in {{ $labels.namespace }} as offline after consecutive failed calls, reports, or probes. Runtimes asking /v1/pulse/recommend are steered to the next group member.
+        - alert: ToolOrchestratorPulseResourceDegraded
+          expr: max by (namespace, resource) (tool_orchestrator_pulse_state{state="degraded"}) == 1
+          for: 10m
+          labels:
+            severity: info
+          annotations:
+            summary: A monitored resource has been degraded for 10 minutes.
+            description: Pulse reports {{ $labels.resource }} in {{ $labels.namespace }} as degraded (error rate, rate limiting, latency, or missing MCP tools). Check GET /v1/pulse for the reason.
+        - alert: ToolOrchestratorPulseResourceFlapping
+          expr: max by (namespace, resource) (increase(tool_orchestrator_pulse_transitions_total[30m])) > 6
+          for: 5m
+          labels:
+            severity: info
+          annotations:
+            summary: A monitored resource changes state repeatedly.
+            description: "{{ $labels.resource }} in {{ $labels.namespace }} changed state more than 6 times in 30 minutes on one replica. Recommendations for its group may switch back and forth; review its thresholds and the provider's status."

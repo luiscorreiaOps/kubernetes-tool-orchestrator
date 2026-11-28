@@ -1,0 +1,122 @@
+{
+  "runtime_proof": {
+    "mode": "static",
+    "identities": [
+      {"token_env": "EXAMPLE_RUNTIME_TOKEN_ANA", "tenant_id": "acme", "actor_id": "00u1ana0000example"},
+      {"token_env": "EXAMPLE_RUNTIME_TOKEN_BRUNO", "tenant_id": "acme", "actor_id": "00u1bruno00example"}
+    ]
+  },
+  "tenants": {
+    "acme": {
+      "actor_groups": {
+        "00u1ana0000example": ["bu:sales", "department:inside-sales", "squad:crm", "okta:kto-users"],
+        "00u1bruno00example": ["bu:finance", "department:billing", "okta:kto-users"]
+      },
+      "agents": {
+        "sales-assistant": {
+          "revision": "3",
+          "actors": [],
+          "allowed_groups": ["bu:sales"],
+          "bindings": [
+            {"tool_id": "crm_find_customer", "remote_name": "find_customer"},
+            {"tool_id": "crm_add_note", "remote_name": "add_note"}
+          ]
+        },
+        "researcher": {
+          "revision": "1",
+          "actors": ["00u1ana0000example"],
+          "allowed_groups": ["okta:kto-users"],
+          "bindings": [
+            {"tool_id": "crm_find_customer", "remote_name": "find_customer"}
+          ]
+        }
+      },
+      "tools": {
+        "crm_find_customer": {
+          "name": "crm_find_customer",
+          "description": "Find a customer by name or email and return the account summary",
+          "version": "1",
+          "effect": "read",
+          "target": "crm-tools",
+          "remote_name": "find_customer",
+          "secret_ref": "crm-api",
+          "input_schema": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "maxLength": 200}},
+            "required": ["query"],
+            "additionalProperties": false
+          }
+        },
+        "crm_add_note": {
+          "name": "crm_add_note",
+          "description": "Add a note to a customer account in the CRM",
+          "version": "2",
+          "effect": "write",
+          "target": "crm-tools",
+          "remote_name": "add_note",
+          "secret_ref": "crm-api",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "customer_id": {"type": "string", "maxLength": 64},
+              "note": {"type": "string", "maxLength": 2000}
+            },
+            "required": ["customer_id", "note"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "groups": [
+        {"id": "crm", "tool_ids": ["crm_find_customer", "crm_add_note"]}
+      ],
+      "credentials": [
+        {
+          "tool_id": "crm_find_customer",
+          "secret_ref": "crm-api",
+          "agents": ["sales-assistant", "researcher"],
+          "source": {"env": "EXAMPLE_CRM_API_TOKEN"}
+        },
+        {
+          "tool_id": "crm_add_note",
+          "secret_ref": "crm-api",
+          "agents": ["sales-assistant"],
+          "groups": ["squad:crm"],
+          "source": {"env": "EXAMPLE_CRM_API_TOKEN"}
+        }
+      ],
+      "write_approvals": [
+        {"tool_id": "crm_add_note", "agents": ["sales-assistant"], "groups": ["squad:crm-admins"]}
+      ],
+      "public_cache": {},
+      "task_policies": {
+        "sales-assistant": {
+          "allowed_agents": ["researcher"],
+          "max_tasks": 4,
+          "max_depth": 1,
+          "max_calls": 8,
+          "parallelism": 2,
+          "timeout_ms": 20000
+        }
+      },
+      "internet": {
+        "default": {
+          "id": "acme-default",
+          "revision": "1",
+          "external_queries": true,
+          "allowed_providers": ["searxng"],
+          "preferred_provider": "searxng",
+          "fetch_enabled": true,
+          "public_internet": false,
+          "allowed_domains": ["docs.example.com"],
+          "result_limit": 5,
+          "output_bytes": 8192,
+          "requests_per_minute": 20
+        },
+        "agents": {}
+      },
+      "guardrail": {
+        "blocked_terms": ["internal-only", "confidential"]
+      }
+    }
+  }
+}

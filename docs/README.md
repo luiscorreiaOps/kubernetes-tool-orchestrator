@@ -1,0 +1,70 @@
+# KTO documentation
+
+## Getting started
+
+- [Quickstart: register one HTTP tool](../examples/quickstart/README.md)
+- [Register a tool](getting-started/register-a-tool.md): HTTP, MCP, and CLI; config file, your registry, or CRDs
+- [Configuration reference](getting-started/configuration.md)
+- [Runtime integration](getting-started/integration.md): verified context, meta-tools, registration and removal
+- Agent runtimes: [Amazon Bedrock AgentCore](getting-started/agentcore.md), [Microsoft Foundry hosted agents](getting-started/foundry.md) ([examples](../examples/agent-runtimes/README.md))
+- [DynamoDB tool registry bridge](../examples/registry-bridge/README.md): provider for tools, bindings and access rules kept in DynamoDB, executed through AgentCore Gateway or Lambda
+
+## Architecture
+
+- [Overview](architecture/overview.md)
+- Architecture decision records:
+  [0001 CLI images](architecture/adr/0001-constrained-cli-images.md),
+  [0002 session reservations](architecture/adr/0002-session-reservations-and-deadlines.md),
+  [0003 bounded delegation](architecture/adr/0003-bounded-delegation.md),
+  [0004 Kubernetes catalog](architecture/adr/0004-optional-kubernetes-catalog.md),
+  [0005 Internet tools](architecture/adr/0005-isolated-internet-tools.md),
+  [0006 Job boundary](architecture/adr/0006-job-execution-boundary.md),
+  [0007 corporate egress](architecture/adr/0007-explicit-corporate-egress.md),
+  [0008 mounted credentials](architecture/adr/0008-mounted-integration-credentials.md)
+
+## Deployment
+
+- [Installation](deployment/installation.md)
+- [OIDC identity (Okta and others)](deployment/oidc.md)
+- [Cluster prerequisites](deployment/cluster-prerequisites.md)
+- [Session admission](deployment/session-admission.md)
+- [CLI image security](deployment/cli-image-security.md)
+- [Job execution installation](deployment/job-execution-installation.md)
+- [Corporate proxy](deployment/corporate-proxy.md)
+- [Service meshes](deployment/meshes.md)
+
+## Features
+
+- [Large results](features/large-results.md)
+- [Pulse: health of models, MCP servers, and tools](features/pulse.md)
+- [Warm CLI sessions](features/warm-sessions.md)
+- [Internet tools](features/internet-tools.md)
+- [Job execution](features/job-execution.md) and [Job dispatch library](features/job-dispatch.md)
+- [Durable invocations](features/durable-invocations.md)
+- [Catalog administration](features/catalog-administration.md)
+- [Storage and backups](features/storage.md)
+
+## Operations
+
+- [Runbook](operations/runbook.md)
+- [Capacity and limits](operations/capacity.md)
+- [Observability](operations/observability.md)
+- [Execution reports](operations/reporting.md): audit event schema and Loki/Datadog report queries
+- [Alerts and image verification](operations/alerts.md)
+
+## Security
+
+- [Security policy](../SECURITY.md)
+- [Threat model](security/threat-model.md)
+- [OWASP assessment](security/owasp.md)
+
+## Reference
+
+- [API and integration contracts](reference/contracts.md)
+- [Task plans](reference/task-plans.md)
+- [Result cache](reference/cache.md)
+- [Prewarming profiles](reference/prewarming.md)
+- [Durable invocations](reference/durable-invocations.md)
+- [Job execution](reference/job-execution.md) and [Job admission](reference/job-execution-admission.md)
+- [Job dispatch](reference/job-dispatch.md)
+- [Catalog administration](reference/catalog-administration.md)

@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-orchestrator-internet-tools
+  namespace: tool-orchestrator-internet-workers
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  progressDeadlineSeconds: 180
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-internet-tools}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tool-orchestrator-internet-tools, kuma.io/sidecar-injection: disabled, sidecar.istio.io/inject: 'false'}
+      annotations:
+        sidecar.istio.io/inject: 'false'
+    spec:
+      serviceAccountName: tool-orchestrator-internet-worker-sa
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: tool-orchestrator-internet-tools}
+      containers:
+        - name: internet-tools
+          # Replace with the scanned release image; configuration selects internet-tools mode.
+          image: registry.invalid/tool-orchestrator@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          args: [/etc/tool-orchestrator/config.json]
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+            limits: {cpu: 500m, memory: 256Mi, ephemeral-storage: 32Mi}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 3
+          volumeMounts:
+            - {name: config, mountPath: /etc/tool-orchestrator, readOnly: true}
+            - {name: credentials, mountPath: /var/run/tool-orchestrator/credentials, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: tool-orchestrator-internet-config, optional: false}
+        - name: credentials
+          secret:
+            secretName: tool-orchestrator-internet-credentials
+            optional: false
+            defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-orchestrator-internet-tools
+  namespace: tool-orchestrator-internet-workers
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: tool-orchestrator-internet-tools}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}

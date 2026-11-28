@@ -1,0 +1,71 @@
+# Alerts and image verification
+
+## Alert rules
+
+[`deploy/observability/prometheus-rules.yaml`](../../deploy/observability/prometheus-rules.yaml)
+is a `PrometheusRule` (`monitoring.coreos.com/v1`) for the Prometheus Operator.
+It uses only the series listed in [Observability](observability.md) plus
+`kube_deployment_status_replicas_available` from kube-state-metrics.
+Thresholds are starting points; tune them from measured workloads.
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `ToolOrchestratorHighOverloadRate` | warning | Over 5% of attempts end `overloaded` for 10 minutes: slots and queue are full |
+| `ToolOrchestratorHighTimeoutRate` | warning | Over 5% of attempts end `timeout` for 15 minutes: slow dependencies, session startup, or node pressure |
+| `ToolOrchestratorHighExecutionFailedRate` | warning | Over 20% of attempts end `execution_failed` for 15 minutes; isolated tool failures do not fire it |
+| `ToolOrchestratorExecutionSaturation` | warning | `active_executions / execution_capacity` stays above 90% for 15 minutes |
+| `ToolOrchestratorAuditEventsDropped` | warning | The bounded audit queue discarded events; check the audit sink |
+| `ToolOrchestratorLargeResultEvictionSpike` | info | Over half of stored large results are evicted (and more than 20 in 15 minutes); agents get more `not_found` reads |
+| `ToolOrchestratorNoReadyAPIPods` | critical | The `tool-orchestrator-api` Deployment has no available replicas for 5 minutes |
+| `ToolOrchestratorPulseResourceOffline` | warning | A Pulse resource is offline on any replica for 2 minutes (`pulse` only) |
+| `ToolOrchestratorPulseResourceDegraded` | info | A Pulse resource is degraded on any replica for 10 minutes |
+| `ToolOrchestratorPulseResourceFlapping` | info | A Pulse resource changed state more than 6 times in 30 minutes on one replica |
+| `ToolOrchestratorInboxStorageFailures` | critical | The durable coordinator reports journal write or delete failures (`durable-coordinator` mode only) |
+
+Rate-based alerts require a minimum request rate so that idle clusters do not
+alert on single failures. Counters are process-local and reset on restart;
+`rate` and `increase` handle those resets.
+
+CLI warm-pool maintenance failures are reported only as audit events, not as
+metrics, so they have no rule here. Alert on them from the audit sink.
+
+## Scraping
+
+`/metrics` is closed unless `metrics_token_file` is configured, and it accepts
+only that collector bearer, not a runtime bearer (see
+[Observability](observability.md)). A `ServiceMonitor` or scrape job must send it,
+for example:
+
+```yaml
+endpoints:
+  - port: http
+    path: /metrics
+    interval: 30s
+    authorization:
+      type: Bearer
+      credentials:
+        name: tool-orchestrator-metrics-token
+        key: token
+```
+
+Keep the secret in the collector namespace scope you allow, and restrict the
+endpoint with network policy. Many Prometheus Operator installs load only rules
+and monitors whose labels match their selectors (for example
+`release: <helm-release>`); add that label to both objects.
+
+## Verifying image signatures
+
+Release and `main` images (`rickdevops/kto`, `rickdevops/kto-session-runtime`)
+are pushed with SBOM and `mode=max` provenance attestations and signed by digest
+with cosign keyless signing from GitHub Actions. Verify a digest before deploying:
+
+```sh
+cosign verify docker.io/rickdevops/kto@<digest> \
+  --certificate-identity-regexp 'https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator/.github/workflows/.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Use the same command for `docker.io/rickdevops/kto-session-runtime@<digest>`.
+Inspect the attestations with
+`docker buildx imagetools inspect docker.io/rickdevops/kto@<digest> --format '{{ json .SBOM }}'`
+(or `.Provenance`). Deploy by digest, not by tag.

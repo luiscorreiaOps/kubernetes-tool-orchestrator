@@ -1,0 +1,14 @@
+*
+!bin/
+!bin/tool-orchestrator
+!bin/tool-orchestrator-session-runtime
+!bin/worker
+!bin/licenses/
+!bin/licenses/LICENSE
+!bin/licenses/NOTICE
+!bin/licenses/Go-LICENSE
+!bin/licenses/gojsonschema-LICENSE
+!bin/licenses/gojsonpointer-LICENSE
+!bin/licenses/gojsonreference-LICENSE
+!bin/licenses/x-net-LICENSE
+!bin/licenses/x509roots-fallback-LICENSE

@@ -1,0 +1,63 @@
+package orchestrator
+
+import (
+	"encoding/json"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+)
+
+const MCPProtocolVersion = "2025-11-25"
+
+// ObserverFunc makes structured metadata-only auditing easy to integrate.
+type ObserverFunc func(Event)
+
+func (f ObserverFunc) Observe(e Event) { f(e) }
+
+// Configuration files contain references/metadata, never credential values.
+type ServiceConfig struct {
+	Listen              string              `json:"listen"`
+	MetricsTokenFile    string              `json:"metrics_token_file,omitempty"`
+	Mode                string              `json:"mode"`
+	Registry            json.RawMessage     `json:"registry"`
+	Auth                json.RawMessage     `json:"auth"`
+	Credentials         json.RawMessage     `json:"credentials,omitempty"`
+	Policy              json.RawMessage     `json:"policy,omitempty"`
+	ResultCache         *CacheConfig        `json:"result_cache,omitempty"`
+	Targets             json.RawMessage     `json:"targets"`
+	CLI                 json.RawMessage     `json:"cli"`
+	Internet            json.RawMessage     `json:"internet,omitempty"`
+	InternetPolicy      json.RawMessage     `json:"internet_policy,omitempty"`
+	TaskPolicy          json.RawMessage     `json:"task_policy,omitempty"`
+	Concurrency         int                 `json:"concurrency"`
+	QueueSize           int                 `json:"queue_size"`
+	PerActorConcurrency int                 `json:"per_actor_concurrency,omitempty"`
+	BatchParallelism    int                 `json:"batch_parallelism"`
+	TimeoutSeconds      int                 `json:"timeout_seconds"`
+	MemoryTargetMiB     int                 `json:"memory_target_mib,omitempty"`
+	Outbound            egress.Config       `json:"outbound,omitempty"`
+	DurableInbox        json.RawMessage     `json:"durable_inbox,omitempty"`
+	LargeResults        *LargeResultsConfig `json:"large_results,omitempty"`
+	Pulse               *pulse.Config       `json:"pulse,omitempty"`
+	RateLimits          *RateLimitConfig    `json:"rate_limits,omitempty"`
+}
+
+// LargeResultsConfig enables paged large results in tool-api mode. Zero values
+// select the defaults documented on LargeResultOptions.
+type LargeResultsConfig struct {
+	InlineBytes int    `json:"inline_bytes,omitempty"`
+	MaxBytes    int    `json:"max_bytes,omitempty"`
+	PageBytes   int    `json:"page_bytes,omitempty"`
+	TTLSeconds  int    `json:"ttl_seconds,omitempty"`
+	TotalBytes  int    `json:"total_bytes,omitempty"`
+	ActorBytes  int    `json:"actor_bytes,omitempty"`
+	Entries     int    `json:"entries,omitempty"`
+	PeerService string `json:"peer_service,omitempty"`
+	PeerPort    int    `json:"peer_port,omitempty"`
+}
+
+type CacheConfig struct {
+	Enabled    bool `json:"enabled"`
+	Entries    int  `json:"entries"`
+	Bytes      int  `json:"bytes"`
+	TTLSeconds int  `json:"ttl_seconds"`
+}

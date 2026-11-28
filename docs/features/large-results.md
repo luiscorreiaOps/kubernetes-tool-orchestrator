@@ -1,0 +1,95 @@
+# Large results
+
+Some tools return more than a model should read at once: a report, a query with
+thousands of rows, a long log. Sending it all to the model fills the context
+window, slows inference, and can stall the agent. Rejecting it loses the data.
+
+With large results enabled, KTO returns small results as usual. A bigger result
+is masked, kept for a few minutes, and the model receives a preview plus a
+reference. The model then reads the rest page by page, or searches it, through a
+third meta-tool. The agent never waits on an unbounded response and never
+receives more than one page at a time.
+
+```mermaid
+sequenceDiagram
+  participant M as Model
+  participant R as Runtime
+  participant K as KTO
+  participant T as Tool
+  M->>R: execute_tool(sales_report)
+  R->>K: POST /v1/execute
+  K->>T: Call tool
+  T-->>K: 2 MB JSON
+  K->>K: Mask and keep for 10 minutes
+  K-->>R: preview + result_ref + total_bytes
+  R->>M: Tool result (small)
+  M->>R: read_result(result_ref, query="refund")
+  R->>K: POST /v1/results/read
+  K-->>R: Matches with surrounding text
+```
+
+## Enable it
+
+```json
+"large_results": {
+  "inline_bytes": 16384,
+  "max_bytes": 4194304,
+  "ttl_seconds": 600,
+  "peer_service": "tool-orchestrator-api-peers.tool-orchestrator-system.svc.cluster.local"
+}
+```
+
+| Field | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `inline_bytes` | 16 KiB | 1 KiB – 64 KiB | Results up to this size are returned directly. |
+| `max_bytes` | 4 MiB | up to 16 MiB | Largest result KTO reads from a tool and keeps. Larger responses fail with `execution_failed`. |
+| `page_bytes` | 16 KiB | 1 KiB – 32 KiB | Largest page returned by one read. |
+| `ttl_seconds` | 600 | 30 – 1800 | How long a result can be read. |
+| `actor_bytes` | 32 MiB | | Kept bytes per user; their oldest results are dropped first. |
+| `total_bytes` | 256 MiB | up to 1 GiB | Kept bytes per replica. Count it in the container memory limit. |
+| `entries` | 1024 | up to 4096 | Kept results per replica. |
+| `peer_service` | none | | Headless Service of the API replicas; enables reads on any replica. |
+| `peer_port` | 8080 | | Port used between replicas. |
+
+It applies to HTTP, MCP, and forwarded CLI targets in `tool-api` mode. Without
+`large_results`, the previous behavior stays: results above 64 KiB are rejected.
+
+## What the model sees
+
+```json
+{"large_result": {
+  "result_ref": "kr1_...", "total_bytes": 2097152, "next_offset": 8192,
+  "preview": "{\"rows\":[{\"id\":1,...",
+  "expires_in_seconds": 600, "page_bytes": 16384,
+  "how_to_continue": "Call tool_orchestrator_read_result with this result_ref and next_offset to read more, or with query to search the full result."
+}}
+```
+
+`tool_orchestrator_read_result` (MCP) and `POST /v1/results/read` (HTTP) accept:
+
+| Field | Meaning |
+| --- | --- |
+| `result_ref` | Reference from the envelope. |
+| `offset`, `limit` | Byte offset and page size (capped at `page_bytes`). |
+| `query`, `max_matches` | Case-insensitive search; returns up to 20 matches with surrounding text. |
+
+The response has `content` (or `matches`), `offset`, `next_offset`,
+`total_bytes`, and `complete`.
+
+## Security
+
+- A reference is readable only by the same tenant, user, agent, and session, and
+  by delegation ancestors of a sub-task. Anyone else gets `404 not_found`, the
+  same answer as for an expired reference.
+- Secrets, personal data patterns, and the call's credential are masked before
+  the result is kept. Masking scans overlapping windows, so a value that crosses
+  a window boundary is still redacted.
+- Results are kept in memory only, never on disk, and expire after `ttl_seconds`.
+  They are never placed in the result cache.
+- With several replicas, a read that reaches a replica without the result is
+  forwarded once to the owner, with the caller's own credential. The owner
+  address is taken from the reference and accepted only if the headless peer
+  Service currently resolves to it, so a forged reference cannot make KTO call
+  any other address. Allow API-to-API traffic on port 8080 in your NetworkPolicy.
+- Memory is bounded by `total_bytes`, `actor_bytes`, and `entries`; a restarted
+  replica loses its results and the model is told to run the tool again.

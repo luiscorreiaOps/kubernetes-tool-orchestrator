@@ -1,0 +1,53 @@
+{
+  "mode": "tool-api",
+  "listen": "127.0.0.1:8080",
+  "concurrency": 8,
+  "queue_size": 32,
+  "timeout_seconds": 20,
+  "auth": {
+    "kind": "env",
+    "identities": [
+      {
+        "token_env": "QUICKSTART_RUNTIME_TOKEN",
+        "subject": {"tenant_id": "tenant-1", "actor_id": "user-1", "agent_id": "assistant", "session_id": "chat-1"}
+      }
+    ]
+  },
+  "targets": {
+    "weather-service": {"kind": "http", "url": "http://127.0.0.1:9090/execute"}
+  },
+  "registry": {
+    "kind": "memory",
+    "snapshot": {
+      "tools": [
+        {
+          "tenant_id": "tenant-1",
+          "definition": {
+            "tool_id": "get_weather",
+            "name": "get_weather",
+            "description": "Return the current weather for a city",
+            "version": "1",
+            "effect": "read",
+            "target": "weather-service",
+            "remote_name": "get_weather",
+            "input_schema": {
+              "type": "object",
+              "properties": {"city": {"type": "string", "maxLength": 100}},
+              "required": ["city"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "agents": [
+        {
+          "tenant_id": "tenant-1",
+          "agent_id": "assistant",
+          "actors": ["user-1"],
+          "revision": "1",
+          "bindings": [{"tool_id": "get_weather", "remote_name": "get_weather"}]
+        }
+      ]
+    }
+  }
+}

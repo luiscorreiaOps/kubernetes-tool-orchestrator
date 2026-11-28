@@ -1,0 +1,20 @@
+# Minimal overlay for tool-orchestrator-api. Replace the image digest and the
+# tool configuration, create the credentials Secret, then:
+#   kubectl apply -f ../../../deploy/resources.yaml
+#   kubectl apply -k .
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../deploy/api
+  - network-allow.yaml
+images:
+  - name: registry.invalid/tool-orchestrator
+    newName: docker.io/rickdevops/kto
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+configMapGenerator:
+  - name: tool-orchestrator-api-config
+    namespace: tool-orchestrator-system
+    files:
+      - config.json
+    options:
+      disableNameSuffixHash: true

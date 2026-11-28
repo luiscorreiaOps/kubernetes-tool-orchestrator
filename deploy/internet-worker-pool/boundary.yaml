@@ -1,0 +1,65 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tool-orchestrator-internet-workers
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    istio-injection: disabled
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tool-orchestrator-internet-worker-sa
+  namespace: tool-orchestrator-internet-workers
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tool-orchestrator-internet-worker-budget
+  namespace: tool-orchestrator-internet-workers
+spec:
+  hard:
+    pods: '4'
+    count/deployments.apps: '1'
+    count/replicasets.apps: '3'
+    count/jobs.batch: '0'
+    count/secrets: '1'
+    count/configmaps: '2'
+    count/horizontalpodautoscalers.autoscaling: '1'
+    services: '1'
+    services.nodeports: '0'
+    services.loadbalancers: '0'
+    persistentvolumeclaims: '0'
+    requests.cpu: '2'
+    limits.cpu: '2'
+    requests.memory: 1Gi
+    limits.memory: 1Gi
+    requests.ephemeral-storage: 128Mi
+    limits.ephemeral-storage: 128Mi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tool-orchestrator-internet-worker-limits
+  namespace: tool-orchestrator-internet-workers
+spec:
+  limits:
+    - type: Container
+      min: {cpu: 10m, memory: 32Mi}
+      max: {cpu: 500m, memory: 256Mi, ephemeral-storage: 32Mi}
+      defaultRequest: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+      default: {cpu: 500m, memory: 256Mi, ephemeral-storage: 32Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-orchestrator-internet-worker-isolation
+  namespace: tool-orchestrator-internet-workers
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  # Add only reviewed runtime, private policy/provider, proxy, and DNS paths.
+  ingress: []
+  egress: []

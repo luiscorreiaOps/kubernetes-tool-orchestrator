@@ -1,0 +1,26 @@
+# The base denies all traffic. Allow only what this installation needs:
+# the runtime namespace in, DNS and the tool/provider namespaces out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-orchestrator-api-allow
+  namespace: tool-orchestrator-system
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-api}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agent-runtime}}
+        # Peer replicas forwarding large-result reads.
+        - podSelector: {matchLabels: {app.kubernetes.io/name: tool-orchestrator-api}}
+      ports: [{port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: platform}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: tools}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: tool-orchestrator-api}}
+      ports: [{port: 8080}]

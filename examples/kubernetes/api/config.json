@@ -1,0 +1,21 @@
+{
+  "mode": "tool-api",
+  "listen": ":8080",
+  "concurrency": 8,
+  "timeout_seconds": 20,
+  "metrics_token_file": "/var/run/tool-orchestrator/metrics-token",
+  "auth": {"kind": "http", "endpoint": "http://identity.platform.svc:8080", "token_file": "/var/run/tool-orchestrator/identity-token"},
+  "registry": {"kind": "http", "endpoint": "http://registry-bridge.platform.svc:8080", "token_file": "/var/run/tool-orchestrator/registry-token"},
+  "credentials": {"kind": "http", "endpoint": "http://tool-credentials.platform.svc:8080", "token_file": "/var/run/tool-orchestrator/credentials-token"},
+  "large_results": {
+    "inline_bytes": 16384,
+    "max_bytes": 4194304,
+    "ttl_seconds": 600,
+    "peer_service": "tool-orchestrator-api-peers.tool-orchestrator-system.svc.cluster.local",
+    "peer_port": 8080
+  },
+  "targets": {
+    "crm": {"kind": "http", "url": "http://crm-tools.tools.svc:8080/execute"},
+    "docs": {"kind": "mcp", "url": "http://docs-mcp.tools.svc:8080/mcp"}
+  }
+}

@@ -1,0 +1,12 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-orchestrator-cli-controller-isolation
+  namespace: tool-orchestrator-system
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-cli-controller}
+  policyTypes: [Ingress, Egress]
+  # Authorize the actual Kubernetes API and private identity/runtime paths in an overlay.
+  ingress: []
+  egress: []

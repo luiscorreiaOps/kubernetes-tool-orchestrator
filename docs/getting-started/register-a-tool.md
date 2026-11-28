@@ -1,0 +1,196 @@
+# Register a tool
+
+A tool in KTO is three things:
+
+1. **Where it runs**: a target (an HTTP service, an MCP server, or a CLI image).
+2. **What it does**: a definition with an ID, version, description, and input schema.
+3. **Who may use it**: a binding from a product agent to the tool.
+
+The model only ever sees tools bound to the agent it is running as, and only
+their schemas after a search. It never sees URLs, images, or credentials.
+
+## 1. Make your tool callable
+
+| Kind | What KTO sends | What your tool returns |
+| --- | --- | --- |
+| HTTP | `POST {"name": "<remote_name>", "arguments": {...}}` | Any JSON value |
+| MCP | Streamable HTTP (JSON or event-stream responses; protocol 2025-11-25, 2025-06-18, or 2025-03-26): `initialize`, then `tools/call` with `remote_name` | A normal MCP tool result |
+| CLI | A single-use pod running your reviewed image with `argv` | stdout, stderr, exit code |
+
+HTTP and MCP calls carry the verified context in headers: `X-Tenant-ID`,
+`X-Actor-ID`, `X-Agent-ID`, `X-Session-ID`, and `X-Tool-Invocation-ID`. Your tool
+still authorizes access to its own records. If the tool needs a credential, KTO
+sends it as `Authorization: Bearer ...`, resolved per call and never shown to
+the model.
+
+Keep calls under the configured deadline (`timeout_seconds`, at most 120). For
+large responses, enable [large results](../features/large-results.md) so the
+model reads them in pages.
+
+## 2. Choose where the catalog lives
+
+| | Config file | Your registry | Kubernetes CRDs |
+| --- | --- | --- | --- |
+| `registry.kind` | `memory` | `http` | `kubernetes` |
+| Best for | Few tools, demos, tests | Production with an existing tool registry | Platform teams managing tools with GitOps |
+| Add or change a tool | Edit config and restart | Write to your registry | `kubectl apply` |
+| Agent bindings | In the config file | In your registry | In your registry or config file |
+
+### Option A: config file
+
+Everything lives in the `registry.snapshot` of the configuration
+([full example](../../examples/quickstart/config.json)):
+
+```json
+"targets": {
+  "crm": {"kind": "http", "url": "http://crm-tools.tools.svc:8080/execute"}
+},
+"registry": {
+  "kind": "memory",
+  "snapshot": {
+    "tools": [{
+      "tenant_id": "acme",
+      "definition": {
+        "tool_id": "crm_find_customer", "name": "crm_find_customer", "version": "1",
+        "description": "Find a customer by name or email and return the account summary",
+        "target": "crm", "remote_name": "find_customer", "effect": "read",
+        "secret_ref": "crm-api",
+        "input_schema": {
+          "type": "object",
+          "properties": {"query": {"type": "string", "maxLength": 200}},
+          "required": ["query"], "additionalProperties": false
+        }
+      }
+    }],
+    "agents": [{
+      "tenant_id": "acme", "agent_id": "sales-assistant", "actors": ["user-1", "user-2"],
+      "revision": "3",
+      "bindings": [{"tool_id": "crm_find_customer", "remote_name": "find_customer"}]
+    }]
+  }
+}
+```
+
+### Option B: your existing registry (recommended for production)
+
+KTO reads your catalog through a small private HTTP service, so tools stay in
+the database you already use. Configure:
+
+```json
+"registry": {"kind": "http", "endpoint": "http://registry-bridge.platform.svc:8080", "token_file": "/var/run/tool-orchestrator/registry-token"}
+```
+
+Your service implements three `POST` endpoints. Each request carries the
+verified subject (`tenant_id`, `actor_id`, `agent_id`, `session_id`) and the
+service token in `Authorization`:
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `/bindings` | the subject | `{"revision": "3", "tools": [{"tool_id": "crm_find_customer", "remote_name": "find_customer"}]}` |
+| `/metadata` | `{"subject": {...}, "tool_ids": ["crm_find_customer"]}` | `[{"tool_id": "crm_find_customer", "name": "...", "description": "...", "version": "1"}]` |
+| `/definition` | `{"subject": {...}, "tool_id": "crm_find_customer"}` | the full definition, as in option A |
+
+Targets (`targets` in the config) map the definition's `target` alias to a URL,
+so your registry never stores routable addresses. See
+[contracts](../reference/contracts.md) for every port.
+
+A runnable starting point that implements every private port is in
+[examples/reference-provider](../../examples/reference-provider/README.md).
+For tools, bindings and access rules kept in DynamoDB (executed through AgentCore Gateway or Lambda), see [examples/registry-bridge](../../examples/registry-bridge/README.md).
+
+### Option C: Kubernetes CRDs
+
+Install `deploy/operator`, then manage tools as resources in the catalog
+namespace. A `ToolExecutionPolicy` lists exactly which tool, target, remote
+name, credential, and effects are allowed; a `ToolDefinition` without a matching
+grant is not served.
+
+```yaml
+apiVersion: tool-orchestrator.dev/v1alpha1
+kind: ToolExecutionPolicy
+metadata: {name: crm-tools, namespace: tool-orchestrator-catalog}
+spec:
+  enabled: true
+  grants:
+    - {toolId: crm_find_customer, targetRef: crm, remoteName: find_customer, credentialRef: crm-api, allowedEffects: [read]}
+---
+apiVersion: tool-orchestrator.dev/v1alpha1
+kind: ToolDefinition
+metadata: {name: crm-find-customer, namespace: tool-orchestrator-catalog}
+spec:
+  toolId: crm_find_customer
+  name: crm_find_customer
+  version: "1"
+  description: Find a customer by name or email and return the account summary
+  inputSchemaJSON: '{"type":"object","properties":{"query":{"type":"string","maxLength":200}},"required":["query"],"additionalProperties":false}'
+  targetRef: crm
+  remoteName: find_customer
+  credentialRef: crm-api
+  effect: read
+  policyRef: crm-tools
+```
+
+```json
+"registry": {
+  "kind": "kubernetes",
+  "catalog": {"namespace": "tool-orchestrator-catalog", "tenant_id": "acme", "refresh_seconds": 10},
+  "upstream": {"kind": "http", "endpoint": "http://registry-bridge.platform.svc:8080", "token_file": "/var/run/tool-orchestrator/registry-token"}
+}
+```
+
+Agent bindings still come from the `upstream` registry. One catalog namespace
+serves one tenant. After `kubectl apply -k deploy/operator`, wait a second for the
+namespace ResourceQuota to report status before creating resources (`kubectl -n
+tool-orchestrator-catalog get resourcequota` shows usage); until then the API
+server rejects new objects with "status unknown for quota". A definition the
+catalog rejects is not served and appears as a `catalog_quarantined` audit event.
+
+## 3. Examples by kind
+
+**MCP server** (bind each MCP tool individually; binding a server never grants
+all of its tools):
+
+```json
+"targets": {"docs": {"kind": "mcp", "url": "http://docs-mcp.tools.svc:8080/mcp"}}
+```
+```json
+{"tool_id": "docs_search", "name": "docs_search", "version": "1", "target": "docs", "remote_name": "search",
+ "effect": "read", "description": "Search the product documentation",
+ "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}
+```
+
+**CLI** (runs in the CLI controller; see [warm sessions](../features/warm-sessions.md)
+and [CLI image security](../deployment/cli-image-security.md)):
+
+```json
+"cli": {"skills": {"report-cli": {"image": "registry.example.com/report-cli@sha256:<digest>", "commands": ["summarize"],
+  "timeout_seconds": 30, "memory_mi": 128, "cpu_milli": 250, "disk_mi": 16}}}
+```
+```json
+{"tool_id": "report_summarize", "name": "report_summarize", "version": "1", "target": "cli", "remote_name": "report-cli",
+ "effect": "read", "description": "Summarize a report file",
+ "input_schema": {"type": "object", "properties": {"argv": {"type": "array", "items": {"type": "string"}}}, "required": ["argv"]}}
+```
+
+To call CLI tools through the API, add a `toolorchestrator` target with
+`forward_runtime_authorization` (see [configuration](configuration.md#execution-targets-targets-mode-tool-api)).
+
+## 4. Change, pause, and remove
+
+- **Change behavior**: publish a new `version`; callers must discover it again.
+  CRDs reject an in-place change without a new version.
+- **Change who may use it**: update the agent's bindings and increase its
+  `revision`. Queued calls recheck the revision before running.
+- **Pause**: set `paused: true` on the ToolDefinition, or remove the binding.
+- **Remove**: remove the binding first, then the definition. A call already sent
+  to the tool is not undone; use idempotency on the tool side for writes.
+- **Writes**: tools with `effect: write` need an approval `policy`; without it
+  KTO refuses them.
+
+## Checklist
+
+- [ ] The description says when to use the tool; search ranks by it.
+- [ ] The input schema is inline (no remote `$ref`) and as strict as possible.
+- [ ] The tool checks access to its own records.
+- [ ] The tool answers within `timeout_seconds`, or large results are enabled.
+- [ ] Credentials use `secret_ref`, never a value in the definition.

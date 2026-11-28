@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-orchestrator-coordinator
+  namespace: tool-orchestrator-coordination
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  progressDeadlineSeconds: 180
+  minReadySeconds: 5
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-coordinator}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tool-orchestrator-coordinator, kuma.io/sidecar-injection: disabled, sidecar.istio.io/inject: 'false'}
+      annotations:
+        sidecar.istio.io/inject: 'false'
+    spec:
+      serviceAccountName: tool-orchestrator-coordinator-sa
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: initialize-inbox
+          # Set both containers to the same scanned release digest.
+          image: registry.invalid/tool-orchestrator@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          args: [--initialize-inbox]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi, ephemeral-storage: 1Mi}
+            limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 1Mi}
+          volumeMounts:
+            - {name: inbox, mountPath: /var/lib/tool-orchestrator}
+      containers:
+        - name: coordinator
+          image: registry.invalid/tool-orchestrator@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          args: [/etc/tool-orchestrator/config.json]
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+            limits: {cpu: '1', memory: 256Mi, ephemeral-storage: 32Mi}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 3
+          volumeMounts:
+            - {name: inbox, mountPath: /var/lib/tool-orchestrator}
+            - {name: config, mountPath: /etc/tool-orchestrator, readOnly: true}
+            - {name: inbox-key, mountPath: /var/run/tool-orchestrator/inbox, readOnly: true}
+            - {name: credentials, mountPath: /var/run/tool-orchestrator/credentials, readOnly: true}
+      volumes:
+        - name: inbox
+          persistentVolumeClaim: {claimName: tool-orchestrator-inbox, readOnly: false}
+        - name: config
+          configMap: {name: tool-orchestrator-coordinator-config, optional: false}
+        - name: inbox-key
+          secret:
+            secretName: tool-orchestrator-inbox-key
+            optional: false
+            defaultMode: 288
+            items:
+              - {key: inbox.key, path: inbox.key}
+        - name: credentials
+          secret:
+            secretName: tool-orchestrator-coordinator-credentials
+            optional: false
+            defaultMode: 288
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-orchestrator-coordinator
+  namespace: tool-orchestrator-coordination
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: tool-orchestrator-coordinator}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}

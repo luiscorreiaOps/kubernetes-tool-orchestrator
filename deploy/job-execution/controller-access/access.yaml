@@ -1,0 +1,28 @@
+# Optional additions to the existing session namespace and controller identity.
+# Install the base session boundaries before enabling this profile.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tool-orchestrator-session-job-manager
+  namespace: tool-orchestrator-sessions
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, list, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs/status]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tool-orchestrator-session-job-manager
+  namespace: tool-orchestrator-sessions
+subjects:
+  - kind: ServiceAccount
+    name: tool-orchestrator-cli-controller-sa
+    namespace: tool-orchestrator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tool-orchestrator-session-job-manager

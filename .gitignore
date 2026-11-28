@@ -1,0 +1,34 @@
+artifacts/
+bin/
+.env
+.*.env
+*.local.json
+__pycache__/
+.scannerwork/
+.venv/
+coverage.out
+.scan/
+*.out
+.coverage
+coverage.xml
+HANDOFF.md
+
+# Local environments, credentials, and editor state
+.env.*
+!.env.example
+!.env.*.example
+.venv*/
+.vscode/
+.idea/
+.aws/
+.kube/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local test and tooling caches
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.DS_Store

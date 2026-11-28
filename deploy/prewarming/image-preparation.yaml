@@ -1,0 +1,100 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tool-orchestrator-preparation
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    istio-injection: disabled
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tool-orchestrator-image-preparation-sa
+  namespace: tool-orchestrator-preparation
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tool-orchestrator-preparation-budget
+  namespace: tool-orchestrator-preparation
+spec:
+  hard:
+    count/jobs.batch: '2'
+    pods: '2'
+    requests.cpu: 200m
+    limits.cpu: 200m
+    requests.memory: 128Mi
+    limits.memory: 128Mi
+    requests.ephemeral-storage: 16Mi
+    limits.ephemeral-storage: 16Mi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: tool-orchestrator-preparation-limits
+  namespace: tool-orchestrator-preparation
+spec:
+  limits:
+    - type: Container
+      min: {cpu: 10m, memory: 32Mi}
+      max: {cpu: 100m, memory: 64Mi, ephemeral-storage: 8Mi}
+      defaultRequest: {cpu: 100m, memory: 64Mi, ephemeral-storage: 8Mi}
+      default: {cpu: 100m, memory: 64Mi, ephemeral-storage: 8Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-orchestrator-preparation-deny-all
+  namespace: tool-orchestrator-preparation
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tool-orchestrator-session-image-prepare
+  namespace: tool-orchestrator-preparation
+spec:
+  parallelism: 1
+  completions: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: 60
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tool-orchestrator-image-preparation, kuma.io/sidecar-injection: disabled, sidecar.istio.io/inject: 'false'}
+      annotations:
+        sidecar.istio.io/inject: 'false'
+    spec:
+      serviceAccountName: tool-orchestrator-image-preparation-sa
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 0
+      nodeSelector:
+        kubernetes.io/os: linux
+        tool-orchestrator.dev/session-profile-ready: 'true'
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: prepare
+          # Replace only with the reviewed reference session image digest.
+          image: registry.invalid/tool-orchestrator-session@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command: [/tool-orchestrator-session-runtime]
+          args: [--healthcheck]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi, ephemeral-storage: 8Mi}
+            limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 8Mi}

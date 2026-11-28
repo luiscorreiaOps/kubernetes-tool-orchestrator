@@ -1,0 +1,147 @@
+# The independently administered approved-image ConfigMap is shared with the
+# existing session Pod policy. Neither its absence nor a failed CEL rule permits
+# fallback to an ordinary Kubernetes-managed Job.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tool-orchestrator-session-job-boundary
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs]
+  variables:
+    - name: session
+      expression: object.spec.template
+  validations:
+    - expression: >-
+        object.metadata.labels['app'] == 'tool-orchestrator-session' &&
+        object.metadata.labels['tool-orchestrator-owner'].matches('^[a-f0-9]{32}$') &&
+        object.metadata.name.matches('^tool-orchestrator-session-[a-f0-9]{32}-[0-7]$') &&
+        object.metadata.name.startsWith('tool-orchestrator-session-' + object.metadata.labels['tool-orchestrator-owner'] + '-') &&
+        size(object.metadata.labels) <= 8 &&
+        (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0) &&
+        (!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+        (!has(object.metadata.annotations) ||
+         (size(object.metadata.annotations) <= 8 && object.metadata.annotations.all(k,
+          size(k) <= 128 && size(object.metadata.annotations[k]) <= 256)))
+      message: Job ownership, names, and metadata must stay inside the reviewed session envelope.
+    - expression: >-
+        has(object.spec.managedBy) &&
+        object.spec.managedBy == 'tool-orchestrator.dev/session-controller' &&
+        has(object.spec.suspend) &&
+        (request.operation != 'CREATE' || object.spec.suspend) &&
+        object.spec.parallelism == 1 && object.spec.completions == 1 &&
+        object.spec.backoffLimit == 0 &&
+        object.spec.activeDeadlineSeconds > 0 && object.spec.activeDeadlineSeconds <= 120 &&
+        object.spec.ttlSecondsAfterFinished == 60 &&
+        has(object.spec.manualSelector) && object.spec.manualSelector &&
+        object.spec.selector.matchLabels == {'tool-orchestrator-job-slot': object.metadata.name} &&
+        (!has(object.spec.selector.matchExpressions) || size(object.spec.selector.matchExpressions) == 0) &&
+        !has(object.spec.podFailurePolicy) && !has(object.spec.successPolicy) &&
+        !has(object.spec.backoffLimitPerIndex) && !has(object.spec.maxFailedIndexes) &&
+        (!has(object.spec.completionMode) || object.spec.completionMode == 'NonIndexed') &&
+        (!has(object.spec.podReplacementPolicy) || object.spec.podReplacementPolicy == 'TerminatingOrFailed')
+      message: Only a suspended, externally managed, single-attempt session Job is permitted.
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (oldObject != null && oldObject.spec.suspend && !object.spec.suspend &&
+         object.metadata.labels == oldObject.metadata.labels &&
+         object.spec.managedBy == oldObject.spec.managedBy &&
+         object.spec.template == oldObject.spec.template &&
+         object.spec.selector == oldObject.spec.selector &&
+         object.spec.activeDeadlineSeconds == oldObject.spec.activeDeadlineSeconds)
+      message: Only the original suspended Job can be activated; its owner and template cannot change.
+    - expression: >-
+        variables.session.metadata.labels['app'] == 'tool-orchestrator-session' &&
+        variables.session.metadata.labels['tool-orchestrator-owner'] == object.metadata.labels['tool-orchestrator-owner'] &&
+        variables.session.metadata.labels['tool-orchestrator-job-slot'] == object.metadata.name &&
+        size(variables.session.metadata.labels) <= 8 &&
+        (!has(variables.session.metadata.ownerReferences) || size(variables.session.metadata.ownerReferences) == 0) &&
+        (!has(variables.session.metadata.finalizers) || size(variables.session.metadata.finalizers) == 0) &&
+        (!has(variables.session.metadata.annotations) ||
+         (size(variables.session.metadata.annotations) <= 8 && variables.session.metadata.annotations.all(k,
+          size(k) <= 128 && size(variables.session.metadata.annotations[k]) <= 256)))
+      message: The template must retain the exact Job slot and session owner.
+    - expression: >-
+        params != null && 'image' in params.data &&
+        params.data.image.matches('^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$') &&
+        size(variables.session.spec.containers) == 1 &&
+        variables.session.spec.containers[0].image == params.data.image
+      message: Only the independently approved session image digest is allowed.
+    - expression: >-
+        variables.session.spec.serviceAccountName == 'tool-orchestrator-session-sa' &&
+        has(variables.session.spec.automountServiceAccountToken) && !variables.session.spec.automountServiceAccountToken &&
+        has(variables.session.spec.hostUsers) && !variables.session.spec.hostUsers &&
+        (!has(variables.session.spec.hostNetwork) || !variables.session.spec.hostNetwork) &&
+        (!has(variables.session.spec.hostPID) || !variables.session.spec.hostPID) &&
+        (!has(variables.session.spec.hostIPC) || !variables.session.spec.hostIPC)
+      message: Job sessions cannot acquire service-account tokens or host namespaces.
+    - expression: >-
+        (!has(variables.session.spec.initContainers) || size(variables.session.spec.initContainers) == 0) &&
+        (!has(variables.session.spec.ephemeralContainers) || size(variables.session.spec.ephemeralContainers) == 0) &&
+        (!has(variables.session.spec.imagePullSecrets) || size(variables.session.spec.imagePullSecrets) == 0) &&
+        variables.session.spec.containers.all(c,
+          c.name == 'tool-orchestrator-session-runtime' &&
+          c.command == ['/tool-orchestrator-session-runtime'] &&
+          size(c.args) >= 4 && size(c.args) <= 35 &&
+          c.args[0] == '--deadline-unix-ms' && c.args[2] == '--' &&
+          (!has(c.env) || size(c.env) == 0) &&
+          (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          !has(c.lifecycle) && !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe) &&
+          c.securityContext.allowPrivilegeEscalation == false &&
+          c.securityContext.readOnlyRootFilesystem == true &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          c.securityContext.capabilities.drop == ['ALL'] &&
+          (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser == 65532) &&
+          (!has(c.securityContext.runAsGroup) || c.securityContext.runAsGroup == 65532) &&
+          (!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot) &&
+          (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
+      message: Executable, credential, hook, and container privilege changes are forbidden.
+    - expression: >-
+        size(variables.session.spec.volumes) == 2 &&
+        variables.session.spec.volumes.all(v,
+          v.name in ['work', 'result'] && has(v.emptyDir) &&
+          v.emptyDir.medium == 'Memory') &&
+        variables.session.spec.containers.all(c,
+          size(c.volumeMounts) == 2 && c.volumeMounts.all(m,
+            (m.name == 'work' && m.mountPath == '/work' ||
+             m.name == 'result' && m.mountPath == '/result') &&
+            !has(m.subPath) && !has(m.subPathExpr) && !has(m.mountPropagation)))
+      message: Only the bounded in-memory workspace and result mounts are permitted.
+    - expression: >-
+        variables.session.spec.securityContext.runAsNonRoot == true &&
+        variables.session.spec.securityContext.runAsUser == 65532 &&
+        variables.session.spec.securityContext.runAsGroup == 65532 &&
+        (!has(variables.session.spec.securityContext.sysctls) || size(variables.session.spec.securityContext.sysctls) == 0) &&
+        variables.session.spec.securityContext.seccompProfile.type == 'Localhost' &&
+        variables.session.spec.securityContext.seccompProfile.localhostProfile == params.data.seccompProfile &&
+        variables.session.spec.containers.all(c, !has(c.securityContext.seccompProfile)) &&
+        (!has(variables.session.spec.nodeName) || variables.session.spec.nodeName == '') &&
+        (('runtimeClass' in params.data && has(variables.session.spec.runtimeClassName) &&
+          variables.session.spec.runtimeClassName == params.data.runtimeClass) ||
+         (!('runtimeClass' in params.data) && !has(variables.session.spec.runtimeClassName))) &&
+        variables.session.spec.nodeSelector['tool-orchestrator.dev/session-profile-ready'] == 'true' &&
+        variables.session.spec.activeDeadlineSeconds == object.spec.activeDeadlineSeconds &&
+        variables.session.spec.restartPolicy == 'Never'
+      message: The reviewed syscall boundary, prepared node profile, and execution deadline are mandatory.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tool-orchestrator-session-job-boundary
+spec:
+  policyName: tool-orchestrator-session-job-boundary
+  validationActions: [Deny]
+  paramRef:
+    name: tool-orchestrator-approved-session-image
+    namespace: tool-orchestrator-system
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: tool-orchestrator-sessions

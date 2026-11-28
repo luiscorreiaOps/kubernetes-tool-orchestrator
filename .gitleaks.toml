@@ -1,0 +1,15 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures with fake credentials used to verify redaction and credential handling."
+paths = [
+  '''_test\.go$''',
+  '''testdata/''',
+]
+
+[[allowlists]]
+description = "Build output must not be scanned in local worktrees."
+paths = [
+  '''^bin/''',
+]
