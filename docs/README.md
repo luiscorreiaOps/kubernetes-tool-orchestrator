@@ -7,7 +7,7 @@
 - [Configuration reference](getting-started/configuration.md)
 - [Runtime integration](getting-started/integration.md): verified context, meta-tools, registration and removal
 - Agent runtimes: [Amazon Bedrock AgentCore](getting-started/agentcore.md), [Microsoft Foundry hosted agents](getting-started/foundry.md) ([examples](../examples/agent-runtimes/README.md))
-- [DynamoDB tool registry bridge](../examples/registry-bridge/README.md): provider for tools, bindings and access rules kept in DynamoDB, executed through AgentCore Gateway or Lambda
+- [Tool registry bridge](../examples/registry-bridge/README.md): provider for tools, bindings and access rules kept in Amazon DynamoDB or Azure Cosmos DB, executed through an MCP gateway, AWS Lambda, or Azure Functions
 
 ## Architecture
 

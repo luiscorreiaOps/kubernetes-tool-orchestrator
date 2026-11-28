@@ -1,17 +1,25 @@
-# DynamoDB tool registry bridge
+# Tool registry bridge
 
 A KTO private provider for platforms that already keep their tool catalog,
-agent bindings, and access rules in Amazon DynamoDB and run the tools behind
-Amazon Bedrock AgentCore Gateway (or behind Lambda functions). KTO reads the
-existing records through this bridge; nothing is copied or migrated, and the
-bridge never writes to the tables.
+agent bindings, and access rules in a document database and run the tools
+behind an MCP gateway or serverless functions. KTO reads the existing records
+through this bridge; nothing is copied or migrated, and the bridge never writes
+to the data store.
 
-- `bridge.py`: the service (Python 3.12+, boto3)
-- `config.example.json`: every option with its default
-- `requirements-aws.txt`: pinned dependencies
-- `Dockerfile`: non-root image (uid 65532)
-- `tests/test_unit*.py`: unit tests with fakes (no network, no AWS): signature conversion, versions,
-  access rule, bindings, credentials, tickets, Lambda payloads, discovery, the HTTP layer and `main()`
+| | AWS (`backend: aws`) | Azure (`backend: azure`) |
+| --- | --- | --- |
+| Records | Amazon DynamoDB tables | Azure Cosmos DB for NoSQL containers |
+| Function execution | AWS Lambda (`lambda:InvokeFunction`) | Azure Functions (HTTPS) |
+| Bridge identity | IAM role (IRSA or EKS Pod Identity) | Microsoft Entra workload identity (`DefaultAzureCredential`) |
+| Configuration | `config.aws.example.json` | `config.azure.example.json` |
+| Dependencies | `requirements-aws.txt` | `requirements-azure.txt` |
+
+- `bridge.py`: the cloud-neutral service (Python 3.12+); `backends/aws.py` and
+  `backends/azure.py` hold the store and function invoker of each cloud. The
+  SDK of the selected backend is imported only at startup.
+- `Dockerfile`: non-root image (uid 65532); `--build-arg BACKEND=aws|azure`
+- `tests/test_unit*.py`: unit tests with fakes (no network, no cloud): signature conversion, versions,
+  access rule, bindings, credentials, tickets, function payloads, both backends, discovery, the HTTP layer and `main()`
 - `tests/test_e2e.py`: DynamoDB Local, the bridge, and the real KTO binary
 - `tests/support.py`: shared test helpers (RS256 tokens, a scripted HTTP server)
 
@@ -25,18 +33,18 @@ contracts are in [contracts](../../docs/reference/contracts.md).
  agent runtime ──bearer──▶ KTO (tool-api)
                             │  registry + credentials: kind http
                             ▼
-                     DynamoDB registry bridge ──GetItem/Query──▶ DynamoDB: tools, agents,
+                     registry bridge ──point reads/queries──▶ DynamoDB or Cosmos DB: tools, agents,
                             │                                    user-owned MCP servers, access rows
                             └──GET (user bearer)──▶ MCP discovery endpoint (schemas of shared MCP tools)
 
  Execution, option A (default)                     Execution, option B
- KTO ──MCP tools/call {target}___{tool}──▶         KTO ──POST /execute──▶ bridge ──lambda:Invoke──▶
-     AgentCore Gateway (interceptor) ──▶ targets       HTTP-tool function / MCP-tool function
+ KTO ──MCP tools/call {target}___{tool}──▶         KTO ──POST /execute──▶ bridge ──Lambda or Azure Functions──▶
+     MCP gateway (interceptor/policy) ──▶ targets      HTTP-tool function / MCP-tool function
 ```
 
 KTO asks the bridge for the agent's bindings, slim metadata, and full
-definitions; it never sees tables, URLs, or AWS credentials. The bridge needs
-an AWS role; KTO does not.
+definitions; it never sees tables, URLs, or cloud credentials. The bridge needs
+a cloud identity; KTO does not.
 
 ## Mapping to KTO
 
@@ -48,12 +56,12 @@ an AWS role; KTO does not.
 | `version` | first 16 hex of SHA-256 over the canonical item (minus `version_exclude`), the served schema, effect, target, and remote name | binding `version` + `+` + `schema_fingerprint` (first 16 chars; schema hash when absent) | hash of the operation, owner, visibility, effect, target |
 | `input_schema` | item `input_schema` when present, else converted from `function_signature` | discovery `input_schema` | operation `input_schema` (for example converted from OpenAPI), used as is |
 | `effect` | `read` unless `effects.write_tools` or `tool_fields.effect` say `write` | same rule | same rule |
-| `target` | `execution.gateway.target` (option A) or `execution.lambda.target` (option B) | same | same |
+| `target` | `execution.gateway.target` (option A) or `execution.function.target` (option B) | same | same |
 | `secret_ref` | `user-token` (option A), empty or the ticket reference (option B) | same | same |
 
 `mcp_target` is `naming.mcp_targets[mcp_id]` when set, otherwise the `mcp_id`.
-The `{target}___{tool}` name (three underscores) is the AgentCore Gateway
-tool-naming convention; the same name is the access resource.
+The `{target}___{tool}` name (three underscores) is the default gateway
+tool-naming convention (configurable in `naming`); the same name is the access resource.
 
 ### What is served
 
@@ -95,7 +103,10 @@ and logged once per hour as `tool_quarantined` with its ID and the reason.
 
 Grant rows in the access table have `PK = <principal key>` and
 `SK = RES#{target}___{tool}`. For each principal, the bridge runs one
-strongly consistent `Query` with `PK = :key AND begins_with(SK, :prefix)`:
+single-partition query, bounded in pages: on DynamoDB a strongly consistent
+`Query` with `PK = :key AND begins_with(SK, :prefix)`; on Cosmos DB
+`SELECT VALUE c[@sort] FROM c WHERE c[@partition] = @value AND STARTSWITH(c[@sort], @prefix)`
+on a container partitioned by `/PK` (parameterized, never concatenated):
 
 | Principal | Default key | Source |
 | --- | --- | --- |
@@ -144,23 +155,26 @@ conversion is a compatibility fallback.
 
 ## Execution
 
-### Option A: AgentCore Gateway as a KTO MCP target (default)
+### Option A: an MCP gateway as a KTO MCP target (default)
 
-Definitions use target `agentcore-gateway` and remote name
-`{target}___{tool}`. KTO sends JSON-RPC `initialize` and `tools/call` with
-`params.name` set to that name and the verified context headers (`X-Agent-ID`,
-`X-Actor-ID`, ...). The definitions carry `secret_ref: user-token`; the
-bridge's `/credential` returns the verified user bearer (without `Bearer `),
-`tool_bound: true`, only for that `secret_ref` and that target, and only after
-checking that every subject of a delegation chain holds the tool. KTO places
-the credential in the headers named by the target's `credential_headers`:
+Any MCP gateway that routes `{target}___{tool}` names and authorizes each call
+with a request interceptor or policy works (for example Amazon Bedrock
+AgentCore Gateway or Azure API Management exposing MCP servers). Definitions
+use target `mcp-gateway` and remote name `{target}___{tool}`. KTO sends
+JSON-RPC `initialize` and `tools/call` with `params.name` set to that name and
+the verified context headers (`X-Agent-ID`, `X-Actor-ID`, ...). The definitions
+carry `secret_ref: user-token`; the bridge's `/credential` returns the verified
+user bearer (without `Bearer `), `tool_bound: true`, only for that `secret_ref`
+and that target, and only after checking that every subject of a delegation
+chain holds the tool. KTO places the credential in the headers named by the
+target's `credential_headers`:
 
 ```json
-"credentials": {"kind": "http", "endpoint": "http://dynamodb-registry-bridge.platform.svc:8080", "token_file": "/var/run/kto/bridge-token"},
+"credentials": {"kind": "http", "endpoint": "http://registry-bridge.platform.svc:8080", "token_file": "/var/run/kto/bridge-token"},
 "targets": {
-  "agentcore-gateway": {
+  "mcp-gateway": {
     "kind": "mcp",
-    "url": "https://<gateway-id>.gateway.bedrock-agentcore.<region>.amazonaws.com/mcp",
+    "url": "https://<gateway-host>/mcp",
     "credential_headers": ["X-User-Token"]
   }
 }
@@ -168,50 +182,58 @@ the credential in the headers named by the target's `credential_headers`:
 
 | Gateway inbound auth | `credential_headers` |
 | --- | --- |
-| Interceptor reads the user token from a header, other inbound auth not bearer-based | `["X-User-Token"]` |
-| JWT inbound auth (custom JWT authorizer) and the interceptor also reads `X-User-Token` | `["Authorization", "X-User-Token"]` (`Authorization` is sent as `Bearer <token>`) |
-| IAM (SigV4) inbound auth | not supported by KTO directly; use option B |
+| Interceptor or policy reads the user token from a header, other inbound auth not bearer-based | `["X-User-Token"]` |
+| JWT inbound auth and the interceptor also reads `X-User-Token` | `["Authorization", "X-User-Token"]` (`Authorization` is sent as `Bearer <token>`) |
+| Cloud request signing (for example IAM SigV4) | not supported by KTO directly; use option B |
 
 KTO accepts JSON or `text/event-stream` answers from the gateway and negotiates
 MCP protocol versions `2025-11-25`, `2025-06-18`, and `2025-03-26`. Methods
 other than `tools/call` are passthrough for a typical interceptor.
 
-### Option B: direct Lambda invocation
+### Option B: direct function invocation
 
-Set `execution.mode: lambda`. Definitions use the `http` target
-`lambda-tools`; point it at the bridge:
+Set `execution.mode: function`. Definitions use the `http` target
+`function-tools`; point it at the bridge:
 
 ```json
-"targets": {"lambda-tools": {"kind": "http", "url": "http://dynamodb-registry-bridge.platform.svc:8080/execute"}}
+"targets": {"function-tools": {"kind": "http", "url": "http://registry-bridge.platform.svc:8080/execute"}}
 ```
 
 `POST /execute` receives `{"name": "{target}___{tool}", "arguments": {...}}`
 and the verified context headers, rechecks the binding, the access rows, and
 the record, then invokes the HTTP-tool or MCP-tool function synchronously,
-without retries, following the AgentCore Gateway Lambda-target convention:
-the event is the arguments and
-`context.client_context.custom.bedrockAgentCoreToolName` is the tool name.
-`execution.lambda.payload` and `execution.lambda.client_context` are templates
-with placeholders `{tool_id}`, `{tool_name}`, `{mcp_id}`, `{mcp_tool_name}`,
-`{gateway_tool_name}`, `{arguments}`, `{sub}`, `{tenant_id}`, `{agent_id}`,
-`{session_id}`, `{invocation_id}`. A string that is exactly one placeholder
-keeps the value's JSON type; `{{`/`}}` escape braces.
+without retries. The event (request body) is the arguments, and the client
+context carries the tool name:
 
-`execution.lambda.response` unwraps the answer: `result_path` (dot path, for
+| | AWS Lambda | Azure Functions |
+| --- | --- | --- |
+| Function | `execution.function.functions.<kind>.name` (+ optional `qualifier`) | `execution.function.functions.<kind>.url` (https) |
+| Client context | Lambda `ClientContext.custom` | JSON in the `azure.functions.context_header` header (default `X-Tool-Context`, at most 4 KiB) |
+| Authentication | the bridge's IAM role | Entra token for `azure.functions.scope` (`auth: entra`), or a function key file sent as `x-functions-key` (`auth: function_key`) |
+| Failure | `FunctionError` | non-2xx answer |
+
+`execution.function.payload` and `execution.function.client_context` are
+templates with placeholders `{tool_id}`, `{tool_name}`, `{mcp_id}`,
+`{mcp_tool_name}`, `{gateway_tool_name}`, `{arguments}`, `{sub}`,
+`{tenant_id}`, `{agent_id}`, `{session_id}`, `{invocation_id}`; the default
+client context is `{"tool_name": "{gateway_tool_name}"}`. A string that is
+exactly one placeholder keeps the value's JSON type; `{{`/`}}` escape braces.
+
+`execution.function.response` unwraps the answer: `result_path` (dot path, for
 example `body`), `parse_json_string`, optional `status_path` (non-2xx fails)
-and `error_path`. A `FunctionError` fails the call (`function_error: fail`,
+and `error_path`. A function failure fails the call (`function_error: fail`,
 default) or returns only `{"error": {"type": <errorType>}}` (`result`); error
 messages and stack traces never reach the model.
 
 KTO does not send the user bearer to tool targets. Protect `/execute` with
-`execution.lambda.auth.mode: ticket` (recommended): definitions carry
+`execution.function.auth.mode: ticket` (recommended): definitions carry
 `secret_ref: execution-ticket`, `/credential` mints an HMAC ticket bound to
 tenant, user, agent, session, tool, version, and name (lifetime
 `ttl_seconds`), and `/execute` rejects calls without a matching ticket. Mode
 `network` relies on a NetworkPolicy that admits only KTO pods.
 
-The functions have a 30-second timeout: keep KTO `timeout_seconds` at 30 or
-less.
+The functions have a 30-second timeout (`execution.function.timeout_seconds`):
+keep KTO `timeout_seconds` at that value or less.
 
 ### Per-user credentials
 
@@ -224,14 +246,17 @@ secrets.
 ## Configuration
 
 `BRIDGE_CONFIG` points to the JSON file; missing keys take the defaults shown
-in `config.example.json`.
+in `config.aws.example.json` and `config.azure.example.json`.
 
 | Key | Meaning |
 | --- | --- |
+| `backend` | `aws` (default) or `azure`. |
 | `tenant_id` | The single KTO tenant this deployment serves. |
 | `runtime_proof` | How to verify the user bearer: `oidc` (`issuer`, `audience`, `jwks_url` or `jwks_file`, `tenant_id`, `actor_claim`, `group_claims`, `custom_id_claim`) or `static` (tests only). |
 | `aws` | `region`; `endpoint_url` and `lambda_endpoint_url` for local emulators only. |
-| `tables.tools` | Table name and key of the catalog. |
+| `azure.cosmos` | `endpoint` (https), `database`, `containers` (`partition_key` per container: default `/id`, the access container must use `/<access.partition_attribute>`), `consistency_level`, `timeout_seconds`, `page_size`. |
+| `azure.functions` | `auth` (`entra` with `scope`, or `function_key` with `key_file`), `context_header`. |
+| `tables.tools` | Table (or container) name and key of the catalog. |
 | `tables.agents` | Table, key, `tool_ids_path`, `mcp_bindings_path` (dot paths for nested attributes), optional `active_path`. |
 | `tables.user_mcp` | User-owned MCP servers: table (`null` disables), key, `owner`, `visibility`, `private_value`, `operations`, `access_rule_for_private`. |
 | `tool_fields` | Attribute names of catalog items, optional `effect` attribute, `version_exclude`. |
@@ -242,8 +267,8 @@ in `config.example.json`.
 | `access` | Access table, key attributes, `resource_prefix`, `subject_templates`, `agent_template`, `public_keys`, `mode`, caches. |
 | `effects` | `default` and `write_tools` (KTO IDs or gateway names). |
 | `kto.write_policy` | `/authorize` answer for write tools: `deny` (default) or `allow_bound`. |
-| `execution` | `mode` (`gateway` or `lambda`) and the settings above. |
-| `cache.tool_seconds` | Lifetime of cached catalog items for `/bindings` and `/metadata`; `/definition` always reads strongly consistent. |
+| `execution` | `mode` (`gateway` or `function`) and the settings above. |
+| `cache.tool_seconds` | Lifetime of cached catalog items for `/bindings` and `/metadata`; `/definition` always reads strongly consistent on DynamoDB; Cosmos DB uses the account or client consistency level. |
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -257,15 +282,17 @@ in `config.example.json`.
 KTO configuration (one service for both ports):
 
 ```json
-"registry":    {"kind": "http", "endpoint": "http://dynamodb-registry-bridge.platform.svc:8080", "token_file": "/var/run/kto/bridge-token"},
-"credentials": {"kind": "http", "endpoint": "http://dynamodb-registry-bridge.platform.svc:8080", "token_file": "/var/run/kto/bridge-token"}
+"registry":    {"kind": "http", "endpoint": "http://registry-bridge.platform.svc:8080", "token_file": "/var/run/kto/bridge-token"},
+"credentials": {"kind": "http", "endpoint": "http://registry-bridge.platform.svc:8080", "token_file": "/var/run/kto/bridge-token"}
 ```
 
 Add `"auth": {"kind": "http", ...}` to let the bridge turn the bearer into the
 verified subject (`/identity` checks the token and that the agent exists), and
 `"policy": {"kind": "http", ...}` when write tools are bound.
 
-## Least-privilege IAM
+## Least privilege
+
+### AWS
 
 Attach to the bridge's role (IRSA or EKS Pod Identity). Lambda permissions are
 needed only for option B.
@@ -302,13 +329,25 @@ The bridge reads base tables only (no index permissions). Add the tables' KMS
 key with `kms:Decrypt` when they use a customer-managed key. KTO has no AWS
 role.
 
+### Azure
+
+Give the bridge's workload identity a Cosmos DB data-plane role with read
+access only (the built-in "Cosmos DB Built-in Data Reader" or a custom role
+with `Microsoft.DocumentDB/databaseAccounts/readMetadata` and
+`.../sqlDatabases/containers/items/read` plus `executeQuery`), scoped to the
+registry database. For option B, configure the function app to accept Entra
+tokens for `azure.functions.scope` from that identity only, or mount a function
+key as a file. Disable key-based (master key) access on the Cosmos DB account
+if nothing else needs it.
+
 ## Items to confirm per platform
 
-- **Gateway inbound auth**: JWT (option A with `Authorization`) or IAM (option
-  B), and the header the interceptor reads the user token from.
-- **Lambda event**: whether the functions expect the AgentCore Gateway
-  convention (event = arguments, tool name in the client context) or another
-  payload; adjust `execution.lambda.payload` and `client_context`.
+- **Gateway inbound auth**: JWT (option A with `Authorization`) or request
+  signing (option B), and the header the interceptor reads the user token from.
+- **Function event**: whether the functions expect the arguments as the event
+  and the tool name in the client context, or another payload; adjust
+  `execution.function.payload` and `client_context`.
+- **Cosmos DB partition keys** of each container (Azure).
 - **Access keys**: principal key formats, `RES#` prefix, and the
   `{target}___{tool}` target name used for catalog tools (`naming.http`) and
   MCP servers (`naming.mcp_targets`).
@@ -322,15 +361,16 @@ role.
 ## Run
 
 ```bash
-pip install -r requirements-aws.txt
-export BRIDGE_CONFIG=$PWD/config.example.json BRIDGE_TOKEN_FILE=/path/to/token
+pip install -r requirements-aws.txt   # or requirements-azure.txt
+export BRIDGE_CONFIG=$PWD/config.aws.example.json BRIDGE_TOKEN_FILE=/path/to/token
 python3 -I bridge.py
 ```
 
 Container:
 
 ```bash
-docker build -t kto-dynamodb-registry-bridge examples/registry-bridge
+docker build -t kto-registry-bridge:aws examples/registry-bridge
+docker build --build-arg BACKEND=azure -t kto-registry-bridge:azure examples/registry-bridge
 ```
 
 Pin the base image by digest before deploying. The image runs as uid 65532,
@@ -344,11 +384,11 @@ python3 -m unittest discover -s tests -p 'test_unit*.py'
 python3 -m unittest discover -s tests -p 'test_e2e.py'   # needs docker and Go (or KTO_BINARY)
 ```
 
-The unit tests alone cover every line and branch of `bridge.py`; CI enforces
-it (`pip install coverage==7.17.5`):
+The unit tests alone cover every line and branch of `bridge.py` and both
+backends, without the Azure SDKs; CI enforces it (`pip install coverage==7.17.5`):
 
 ```bash
-python3 -m coverage run --branch --include=bridge.py -m unittest discover -s tests -p 'test_unit*.py'
+python3 -m coverage run --branch --include='bridge.py,backends/*.py' -m unittest discover -s tests -p 'test_unit*.py'
 python3 -m coverage report -m --fail-under=100
 ```
 
@@ -359,7 +399,7 @@ The end-to-end test starts `amazon/dynamodb-local:3.3.2` in memory, creates
 the four tables, runs a fake discovery endpoint, a fake MCP gateway that
 requires `X-User-Token`, `X-Agent-ID`, and `{target}___{tool}` names (answering
 `initialize` with `2025-06-18` and `tools/call` as `text/event-stream`), and a
-fake Lambda invoker, then drives the real KTO binary in `tool-api` mode. It
+fake function invoker, then drives the real KTO binary in `tool-api` mode. It
 checks the catalog filtering (inactive, quarantined, non-ready, access denied,
 private, published), the converted and stored schemas, execution of every tool
 kind through both options, denial of a private tool to another user, and
@@ -376,4 +416,4 @@ kind through both options, denial of a private tool to another user, and
   tokens, arguments, or results.
 - Bounded: 256 KiB request bodies (320 KiB for `/execute`), 10-second socket
   timeout, capped concurrency, bounded caches, discovery responses up to 1 MiB,
-  results up to 16 MiB, no retries of Lambda invocations.
+  results up to 16 MiB, no retries of function invocations.
