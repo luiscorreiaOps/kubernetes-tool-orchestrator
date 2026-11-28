@@ -1,8 +1,11 @@
-# DynamoDB tool registry bridge for the KTO private HTTP provider contracts.
+# Tool registry bridge for the KTO private HTTP provider contracts.
+# BACKEND selects the cloud SDKs: aws (DynamoDB, Lambda) or azure (Cosmos DB, Azure Functions).
 # Pin the base image by digest before using this in a cluster, for example:
 #   FROM python:3.12-slim@sha256:<digest>
 # (`docker buildx imagetools inspect python:3.12-slim` prints the current digest.)
 FROM python:3.12-slim
+
+ARG BACKEND=aws
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -11,8 +14,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     BRIDGE_LISTEN=0.0.0.0:8080
 
 WORKDIR /app
-COPY requirements-aws.txt /app/requirements-aws.txt
-RUN pip install --no-compile -r /app/requirements-aws.txt
+COPY requirements-${BACKEND}.txt /app/requirements.txt
+RUN pip install --no-compile -r /app/requirements.txt
 COPY bridge.py /app/bridge.py
 COPY backends/ /app/backends/
 

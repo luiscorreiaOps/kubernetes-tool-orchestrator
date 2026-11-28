@@ -75,7 +75,7 @@ its interceptor keep routing and authorization.
   uses JWT inbound authorization. KTO does not sign IAM (SigV4) requests.
 - KTO negotiates the MCP protocol version and reads event-stream responses.
 - See [`examples/registry-bridge`](../../examples/registry-bridge/README.md)
-  for a catalog bridge over DynamoDB tables.
+  for a catalog bridge over Amazon DynamoDB or Azure Cosmos DB.
 
 ## Long or slow tools
 
