@@ -234,10 +234,17 @@ func (c *Core) cachedResult(ctx context.Context, s Subject, d Definition, bindin
 	if e := c.recheckCachedAccess(ctx, s, d, binding, revision, args); e != nil {
 		return nil, staged(ctx, StageCache, e)
 	}
+	expires, e := c.authorizeDispatch(ctx, s, d, args)
+	if e != nil {
+		return nil, e
+	}
 	traceOf(ctx).cacheHit = true
 	cleaned, e := protectResult(output, "")
 	if e != nil {
 		return nil, staged(ctx, StageProtection, e)
+	}
+	if e = checkDispatchDeadline(ctx, expires); e != nil {
+		return nil, e
 	}
 	return cleaned, nil
 }

@@ -29,16 +29,18 @@ import (
 )
 
 type providerConfig struct {
-	Kind       string              `json:"kind"`
-	Endpoint   string              `json:"endpoint"`
-	TokenEnv   string              `json:"token_env"`
-	TokenFile  string              `json:"token_file"`
-	Snapshot   adapters.Snapshot   `json:"snapshot"`
-	Identities []adapters.Identity `json:"identities"`
-	Variables  map[string]string   `json:"variables"`
-	Catalog    operator.Config     `json:"catalog"`
-	Upstream   json.RawMessage     `json:"upstream"`
-	Outbound   egress.Config       `json:"outbound,omitempty"`
+	RequireWriteApproval bool                `json:"require_write_approval,omitempty"`
+	RequireDurableAudit  bool                `json:"require_durable_audit,omitempty"`
+	Kind                 string              `json:"kind"`
+	Endpoint             string              `json:"endpoint"`
+	TokenEnv             string              `json:"token_env"`
+	TokenFile            string              `json:"token_file"`
+	Snapshot             adapters.Snapshot   `json:"snapshot"`
+	Identities           []adapters.Identity `json:"identities"`
+	Variables            map[string]string   `json:"variables"`
+	Catalog              operator.Config     `json:"catalog"`
+	Upstream             json.RawMessage     `json:"upstream"`
+	Outbound             egress.Config       `json:"outbound,omitempty"`
 	// OIDCConfig is embedded so its fields survive the outbound re-encoding.
 	adapters.OIDCConfig
 }
@@ -117,6 +119,13 @@ func combineBackground(first, second func(context.Context)) func(context.Context
 }
 
 func build(c orchestrator.ServiceConfig) (http.Handler, error) {
+	// Validate before inheritance re-encodes provider fields; unknown keys must
+	// not disappear and silently disable an approval/audit requirement.
+	if len(c.DispatchGuard) > 0 {
+		if _, e := parseDispatchGuard(c.DispatchGuard); e != nil {
+			return nil, e
+		}
+	}
 	c = inheritOutbound(c)
 	auditOutput := os.Stdout
 	audit, _ := orchestrator.NewAuditQueue(256, orchestrator.ObserverFunc(func(event orchestrator.Event) { _ = json.NewEncoder(auditOutput).Encode(event) }))
@@ -140,6 +149,10 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
+	dispatchGuard, e := configuredDispatchGuard(c.DispatchGuard)
+	if e != nil {
+		return nil, e
+	}
 	largeOptions, e := configuredLargeResults(c, executor)
 	if e != nil {
 		return nil, e
@@ -152,7 +165,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	core, e := orchestrator.New(orchestrator.Options{Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		return nil, e
 	}

@@ -9,8 +9,8 @@
   "tenants": {
     "acme": {
       "actor_groups": {
-        "00u1ana0000example": ["bu:sales", "department:inside-sales", "squad:crm", "okta:kto-users"],
-        "00u1bruno00example": ["bu:finance", "department:billing", "okta:kto-users"]
+        "00u1ana0000example": ["bu:sales", "department:inside-sales", "squad:crm", "idp:kto-users"],
+        "00u1bruno00example": ["bu:finance", "department:billing", "idp:kto-users"]
       },
       "agents": {
         "sales-assistant": {
@@ -25,7 +25,7 @@
         "researcher": {
           "revision": "1",
           "actors": ["00u1ana0000example"],
-          "allowed_groups": ["okta:kto-users"],
+          "allowed_groups": ["idp:kto-users"],
           "bindings": [
             {"tool_id": "crm_find_customer", "remote_name": "find_customer"}
           ]

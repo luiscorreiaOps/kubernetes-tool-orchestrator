@@ -90,8 +90,7 @@ bytes without control characters.
 
 ## Realm and client role mappings
 
-The same authenticator supports OIDC issuers including Keycloak and Okta by
-configuration. There is no provider-name switch in the authorization code.
+The authenticator supports compatible OIDC issuers by configuration. There is no provider-name switch in the authorization code.
 For a realm issuer, a generic profile can use:
 
 ```json
@@ -133,6 +132,15 @@ processes by this mapping.
 
 Cryptographic fixtures cover nested realm/client roles, literal precedence,
 invalid types and missing fields, and rejection of `azp` without the required
-`aud`. Fixtures do not certify a particular deployed identity server: record
-its version, TLS trust, realm/client mappers and positive/negative end-to-end
-tests separately before enabling a deployment.
+`aud`. An isolated interoperability test also exercised the native executable
+against a real OIDC server (Keycloak 26.8.2), HTTPS with an explicitly trusted
+temporary certificate, client-credentials access tokens, realm-role and audience
+mappers, and signed JWKS. The valid token executed a guarded test tool; wrong
+audience, missing role, altered signature, missing bearer, unbound agent, stale
+dispatch receipt and uncommitted required audit were rejected.
+
+That test used temporary service clients and a local policy fixture, not an
+interactive user login or the production realm, gateway, multiagent runtime or
+approval store. Record their TLS trust, mappers and end-to-end positive/negative
+tests separately before enabling a deployment. The issuer implementation is a
+compatibility target; the contract remains generic OIDC.

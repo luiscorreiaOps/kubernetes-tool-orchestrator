@@ -146,6 +146,7 @@ type Options struct {
 	Executor               Executor
 	Observer               Observer
 	Policy                 Policy
+	DispatchGuard          DispatchGuard
 	ResultCache            *CacheOptions
 	CacheAuthorizer        CacheAuthorizer
 	Concurrency, QueueSize int
@@ -534,10 +535,17 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e := authorizeTask(ctx, c, s, d.ID); e != nil {
 		return nil, staged(ctx, StageAuthorization, e)
 	}
+	expires, guardError := c.authorizeDispatch(ctx, s, d, args)
+	if guardError != nil {
+		return nil, guardError
+	}
 	if checkpoint, ok := ctx.Value(dispatchCheckpointKey{}).(func(context.Context) error); ok {
 		if e := checkpoint(ctx); e != nil {
 			return nil, staged(ctx, StageDispatch, fail(codeUnavailable, "dispatch checkpoint could not be committed"))
 		}
+	}
+	if e := checkDispatchDeadline(ctx, expires); e != nil {
+		return nil, e
 	}
 	started := time.Now()
 	output, e := c.options.Executor.Execute(ctx, s, d, args, credential)

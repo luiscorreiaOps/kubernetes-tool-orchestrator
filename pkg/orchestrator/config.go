@@ -22,6 +22,7 @@ type ServiceConfig struct {
 	Auth                json.RawMessage     `json:"auth"`
 	Credentials         json.RawMessage     `json:"credentials,omitempty"`
 	Policy              json.RawMessage     `json:"policy,omitempty"`
+	DispatchGuard       json.RawMessage     `json:"dispatch_guard,omitempty"`
 	ResultCache         *CacheConfig        `json:"result_cache,omitempty"`
 	Targets             json.RawMessage     `json:"targets"`
 	CLI                 json.RawMessage     `json:"cli"`

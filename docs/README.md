@@ -25,7 +25,7 @@
 ## Deployment
 
 - [Installation](deployment/installation.md)
-- [OIDC identity (Okta and others)](deployment/oidc.md)
+- [OIDC identity and role mappings](deployment/oidc.md)
 - [Cluster prerequisites](deployment/cluster-prerequisites.md)
 - [Session admission](deployment/session-admission.md)
 - [CLI image security](deployment/cli-image-security.md)
@@ -39,6 +39,7 @@
 - [Pulse: health of models, MCP servers, and tools](features/pulse.md)
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
+- [Final dispatch authorization](features/dispatch-authorization.md)
 - [Internet tools](features/internet-tools.md)
 - [Job execution](features/job-execution.md) and [Job dispatch library](features/job-dispatch.md)
 - [Durable invocations](features/durable-invocations.md)

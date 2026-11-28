@@ -83,10 +83,10 @@ carries two credentials:
 | `mode` | Use |
 | --- | --- |
 | `static` | Tests only. `identities` maps a token held in an environment variable (`token_env`) to a tenant and actor, like KTO's `auth.kind: env` fixtures. |
-| `oidc` | RS256 OIDC access tokens, for example from Okta. Fields: `issuer`, `audience`, `jwks_url` (https; `allow_http_jwks: true` permits `http://` for tests or an in-cluster mirror only, default `false`) or `jwks_file`, `tenant_id` (fixed) or `tenant_claim`, `actor_claim` (default `sub`), `leeway_seconds` (default 60). Checks signature, issuer, audience, `exp` and `nbf`. |
+| `oidc` | RS256 access tokens from a compatible OIDC issuer. Fields: `issuer`, `audience`, `jwks_url` (https; `allow_http_jwks: true` permits `http://` for tests or an in-cluster mirror only, default `false`) or `jwks_file`, `tenant_id` (fixed) or `tenant_claim`, `actor_claim` (default `sub`), `leeway_seconds` (default 60). Checks signature, issuer, audience, `exp` and `nbf`. |
 
-With Okta, the actor is the token's `sub` (the Okta user ID), so catalog
-entries use that ID as `actor_id`.
+By default, the actor is the verified token's `sub`, so catalog entries
+use that stable subject ID as `actor_id`.
 
 Any non-200 status is a denial for KTO. Responses use 401 (bad service token or
 user proof), 403 (forbidden), 404 (unknown or unbound tool), 409 (the tool
@@ -141,7 +141,7 @@ A rule without `actors` and `groups` admits every actor that may use the agent.
 
 An actor may use an agent when the actor ID is in `actors`, or when one of the
 actor's groups is in `allowed_groups`. The example grants `sales-assistant` to
-`bu:sales` and `researcher` to `okta:kto-users`.
+`bu:sales` and `researcher` to `idp:kto-users`.
 
 Group names are free text. A useful convention is a prefix per source, such as
 `bu:`, `department:`, `squad:`, and `idp:`. When the user's organization comes

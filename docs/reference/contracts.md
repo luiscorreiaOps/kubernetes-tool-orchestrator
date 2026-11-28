@@ -47,6 +47,7 @@ The HTTP registry provider uses authenticated POST requests:
 | `/definition` | Subject and one tool ID | Versioned tool definition |
 | `/credential` | Subject, tool ID/version/target/remote name, secret reference, delegation | Credential with `tool_bound: true`; delegated access also requires `permission_intersection: true` |
 | `/authorize` | Subject, exact tool context, arguments, delegation | Explicit `allowed` decision |
+| `/dispatch-authorize` | Subject, exact definition/arguments/delegation, invocation ID, scope hash, configured approval/audit requirements | Short-lived receipt matching invocation/scope, policy revision and required consumption/audit acknowledgments; see [dispatch authorization](../features/dispatch-authorization.md) |
 | `/cache-policy` | Subject, exact tool context, arguments, delegation | Public-data classification, authorization revision, bounded TTL |
 | `/task-policy` | Verified root Subject | Explicit delegation ceiling and allowed agent IDs |
 | `/internet-policy` | Verified Subject and delegation | Entire current scoped policy `chain`, `verified: true` |

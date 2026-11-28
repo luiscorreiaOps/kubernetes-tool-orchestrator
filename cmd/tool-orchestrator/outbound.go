@@ -10,7 +10,7 @@ func inheritOutbound(c orchestrator.ServiceConfig) orchestrator.ServiceConfig {
 	if !c.Outbound.Configured() {
 		return c
 	}
-	ports := []*json.RawMessage{&c.Registry, &c.Auth, &c.Credentials, &c.Policy, &c.InternetPolicy, &c.TaskPolicy}
+	ports := []*json.RawMessage{&c.Registry, &c.Auth, &c.Credentials, &c.Policy, &c.DispatchGuard, &c.InternetPolicy, &c.TaskPolicy}
 	for _, port := range ports {
 		*port = providerOutbound(*port, c.Outbound, true)
 	}
