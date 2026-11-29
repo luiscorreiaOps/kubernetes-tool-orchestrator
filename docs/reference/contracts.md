@@ -19,6 +19,7 @@ are private trusted integrations, not public model endpoints.
 | `POST /v1/execute-batch` | Up to 16 correlated `calls` | Independent ordered results/errors |
 | `POST /v1/tasks/execute` | Bounded request-scoped hierarchy | Correlated results; private task policy required |
 | `POST /v1/results/read` | `result_ref`, `offset`/`limit` or `query` | One page or search matches of a large result (when `large_results` is enabled) |
+| `GET /v1/budget` | none | The caller's chat usage against `session_budget`: `tokens`, `cost_micros`, limits, `exhausted`, `resets_at` (404 when not configured) |
 | `PUT`/`GET /v1/workspace/files` | `tool_id`, `version`, `path` query; raw body with `Content-Length` for `PUT` | Store, return or list files of the chat's workspace (CLI controller with `allow_files`); see [file transfer](../features/workspaces.md#file-transfer-api-attachments-and-generated-files) |
 | `GET /v1/pulse` | Optional `group` query parameter | Resource health, group and MCP aggregates (when `pulse` is enabled) |
 | `GET /v1/pulse/recommend` | `group` query parameter | Recommended member of a fallback group and member states |

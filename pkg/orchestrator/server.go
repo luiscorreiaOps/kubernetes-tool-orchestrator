@@ -309,6 +309,8 @@ func (s *Server) routeGet(w http.ResponseWriter, r *http.Request, subject Subjec
 		s.pulseStatus(w, r)
 	case "/v1/pulse/recommend":
 		s.pulseRecommend(w, r)
+	case "/v1/budget":
+		s.budgetStatus(w, subject)
 	default:
 		w.WriteHeader(405)
 	}

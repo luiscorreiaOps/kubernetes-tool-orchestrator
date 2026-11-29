@@ -161,6 +161,8 @@ type Options struct {
 	Credentials       Credentials
 	Executor          Executor
 	Observer          Observer
+	// SessionBudget caps model usage reported per chat; requires Pulse.
+	SessionBudget *SessionBudgetOptions
 	// RankByOutcomes orders search results by text relevance weighted by each
 	// tool's observed target failures on this replica.
 	RankByOutcomes bool
@@ -199,6 +201,7 @@ type Core struct {
 	actors                                   *actorAdmission
 	requests, failures                       atomic.Uint64
 	toolMetrics                              *toolMetrics
+	budget                                   *sessionBudget
 	outcomes                                 [12]atomic.Uint64
 	durations                                [13]atomic.Uint64
 	durationNS                               atomic.Uint64
@@ -241,6 +244,13 @@ func New(o Options) (*Core, error) {
 	if o.Registry == nil || o.Executor == nil {
 		return nil, fmt.Errorf("registry and executor required")
 	}
+	if o.SessionBudget != nil && o.Pulse == nil {
+		return nil, fmt.Errorf("session_budget needs pulse: usage arrives with pulse reports")
+	}
+	budget, budgetError := newSessionBudget(o.SessionBudget)
+	if budgetError != nil {
+		return nil, budgetError
+	}
 	if _, reserves := o.Observer.(AuditReserver); o.AuditRequired && !reserves {
 		return nil, fmt.Errorf("audit_required needs an audit queue that reserves capacity")
 	}
@@ -272,7 +282,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -578,6 +588,11 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 	}
 	trace := traceOf(ctx)
 	trace.bind(c, d)
+	if c.budget != nil {
+		if e = c.budget.check(s); e != nil {
+			return nil, staged(ctx, StageAdmission, e)
+		}
+	}
 	queued := time.Now()
 	release, e := c.admit(ctx, s)
 	trace.queue = elapsedSince(queued)

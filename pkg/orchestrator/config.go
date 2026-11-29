@@ -17,6 +17,8 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 type ServiceConfig struct {
 	ToolFlags          json.RawMessage `json:"tool_flags,omitempty"`
 	BatchEventsEnabled bool            `json:"batch_events_enabled,omitempty"`
+	// SessionBudget caps model usage reported per chat.
+	SessionBudget *SessionBudgetOptions `json:"session_budget,omitempty"`
 	// SearchRankByOutcomes weights search ranking by observed tool reliability.
 	SearchRankByOutcomes bool `json:"search_rank_by_outcomes,omitempty"`
 	// AuditRequired refuses executions whose audit event cannot be queued.

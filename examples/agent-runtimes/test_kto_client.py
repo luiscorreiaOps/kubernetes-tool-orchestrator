@@ -125,6 +125,10 @@ class ClientTest(unittest.TestCase):
         self.kto.report("m1", "ok", 12.7)
         self.assertEqual([s["path"] for s in Script.seen], ["/v1/pulse", "/v1/pulse?group=chat", "/v1/pulse/recommend?group=chat", "/v1/pulse/report"])
         self.assertEqual(Script.seen[3]["body"], {"samples": [{"resource_id": "m1", "outcome": "ok", "latency_ms": 12}]})
+        Script.replies.insert(0, reply({"exhausted": False}))
+        self.assertEqual(self.kto.budget(), {"exhausted": False})
+        self.assertEqual(Script.seen[4]["path"], "/v1/budget")
+        Script.seen.pop()
         self.kto.report("m1", "ok", 900, input_tokens=1200, output_tokens=300, cost_micros=4500)
         self.assertEqual(Script.seen[4]["body"], {"samples": [{"resource_id": "m1", "outcome": "ok", "latency_ms": 900, "input_tokens": 1200, "output_tokens": 300, "cost_micros": 4500}]})
 

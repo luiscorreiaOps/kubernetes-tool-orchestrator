@@ -184,6 +184,10 @@ class KTOClient:
         """Health of every monitored resource, or of one group's members."""
         return self._get("/v1/pulse", group=group)
 
+    def budget(self):
+        """This chat's reported usage against session_budget; stop calling models when exhausted is true."""
+        return self._get("/v1/budget")
+
     def recommend(self, group):
         """The member of a fallback group to use now; recommended is None if none is usable."""
         return self._get("/v1/pulse/recommend", group=group)
