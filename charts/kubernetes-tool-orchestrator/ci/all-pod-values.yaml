@@ -1,0 +1,18 @@
+# Every optional component, CLI with one-command session pods.
+credentials:
+  existingSecret: kto-files
+common:
+  config:
+    auth: {kind: oidc, issuer: "https://idp.example.test/", audience: kto, jwks_url: "https://idp.example.test/keys", tenant: default}
+    registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
+internet:
+  enabled: true
+  config:
+    internet: {enabled: true, searxng_endpoint: "http://searxng.search.svc:8080"}
+cli:
+  enabled: true
+  session:
+    image: example.test/kto-session-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+durable:
+  enabled: true
+  inboxKeySecret: kto-inbox-key

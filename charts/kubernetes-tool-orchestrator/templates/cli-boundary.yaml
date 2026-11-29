@@ -1,0 +1,169 @@
+{{- if .Values.cli.enabled }}
+{{- $controller := include "kto.componentName" (dict "root" . "component" "cli-controller") }}
+{{- $workspace := eq .Values.cli.backend "workspace" }}
+{{- $ns := ternary "tool-orchestrator-workspaces" "tool-orchestrator-sessions" $workspace }}
+{{- $sa := ternary "tool-orchestrator-workspace-sa" "tool-orchestrator-session-sa" $workspace }}
+# Pods the CLI controller creates run here, never in the release namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "kto.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    istio-injection: disabled
+    kuma.io/sidecar-injection: disabled
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $ns }}-deny-all
+  namespace: {{ $ns }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+{{- if and $workspace .Values.proxy.cidr }}
+---
+# Workspace commands may reach only the proxy and cluster DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-egress-proxy-and-dns
+  namespace: {{ $ns }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: tool-orchestrator-workspace}
+  policyTypes: [Egress]
+  egress:
+    {{- include "kto.proxyEgress" . | nindent 4 }}
+    {{- include "kto.dnsEgress" . | nindent 4 }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tool-orchestrator-cli-controller
+  namespace: {{ $ns }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, patch, delete]
+  {{- if $workspace }}
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+  {{- end }}
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create, get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tool-orchestrator-cli-controller
+  namespace: {{ $ns }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+subjects:
+  - {kind: ServiceAccount, name: {{ $controller }}, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: tool-orchestrator-cli-controller}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ $ns }}-budget
+  namespace: {{ $ns }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+spec:
+  hard:
+    {{- if $workspace }}
+    pods: '16'
+    count/leases.coordination.k8s.io: '32'
+    requests.cpu: '4'
+    limits.cpu: '8'
+    requests.memory: 2Gi
+    limits.memory: 4Gi
+    {{- else }}
+    count/pods: '16'
+    count/leases.coordination.k8s.io: '32'
+    requests.cpu: '2'
+    limits.cpu: '2'
+    requests.memory: 1Gi
+    limits.memory: 1Gi
+    requests.ephemeral-storage: 256Mi
+    limits.ephemeral-storage: 512Mi
+    {{- end }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ $ns }}-limits
+  namespace: {{ $ns }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      {{- if $workspace }}
+      {{- $disk := ternary (add (int .Values.cli.workspace.diskMi) 32) 32 (eq .Values.cli.workspace.storage "disk") }}
+      min: {cpu: 10m, memory: 32Mi}
+      max: {cpu: '2', memory: 512Mi, ephemeral-storage: {{ $disk }}Mi}
+      defaultRequest: {cpu: 100m, memory: 128Mi}
+      default: {cpu: 100m, memory: 128Mi, ephemeral-storage: 32Mi}
+      {{- else }}
+      min: {cpu: 50m, memory: 32Mi}
+      max: {cpu: 500m, memory: 128Mi, ephemeral-storage: 32Mi}
+      default: {cpu: 100m, memory: 64Mi, ephemeral-storage: 32Mi}
+      defaultRequest: {cpu: 100m, memory: 64Mi, ephemeral-storage: 16Mi}
+      {{- end }}
+---
+# The approved profile admission checks every pod against. The controller's
+# account cannot change it; only whoever upgrades this release can.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- if $workspace }}
+  name: workspace-approved-profile
+  {{- else }}
+  name: tool-orchestrator-approved-session-image
+  {{- end }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+data:
+  {{- if $workspace }}
+  {{- $w := .Values.cli.workspace }}
+  image: {{ required "cli.workspace.image is required: the reviewed workspace image by digest (image@sha256:...)" $w.image | quote }}
+  runtimeClass: {{ $w.runtimeClass | quote }}
+  lifetimeSeconds: {{ $w.lifetimeSeconds | quote }}
+  proxyURL: {{ include "kto.workspaceProxy" . | quote }}
+  caFile: {{ $w.caFile | quote }}
+  userNamespaces: {{ $w.userNamespaces | quote }}
+  workspaceStorage: {{ $w.storage | quote }}
+  {{- else }}
+  {{- $s := .Values.cli.session }}
+  image: {{ required "cli.session.image is required: the reviewed session image by digest (image@sha256:...)" $s.image | quote }}
+  seccompProfile: {{ $s.seccompProfile | quote }}
+  {{- with $s.runtimeClass }}
+  runtimeClass: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+{{- if .Values.cli.admission.install }}
+---
+{{- if $workspace }}
+{{ .Files.Get "files/workspace-admission.yaml" | replace "namespace: tool-orchestrator-system" (printf "namespace: %s" .Release.Namespace) }}
+{{- else }}
+{{ .Files.Get "files/session-admission.yaml" | replace "namespace: tool-orchestrator-system" (printf "namespace: %s" .Release.Namespace) }}
+{{- end }}
+{{- end }}
+{{- end }}

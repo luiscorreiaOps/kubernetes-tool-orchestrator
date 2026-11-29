@@ -16,12 +16,16 @@ helm install kto oci://registry-1.docker.io/rickdevops/kubernetes-tool-orchestra
   --version <release> --namespace kto -f my-values.yaml
 ```
 
-The chart mirrors `deploy/api` (security context, probes, HPA, PDB, headless
-peer Service, deny-all NetworkPolicy) and pins the released image by digest.
-`config` holds the service configuration and `credentials.existingSecret`
-names the Secret with the files it references; see the
-[chart README](../../charts/kubernetes-tool-orchestrator/README.md). The
-prerequisites below apply to both installation methods.
+The chart installs the API like `deploy/api` (security context, probes, HPA,
+PDB, headless peer Service) and pins the released image by digest. The
+Internet worker, the CLI controller (with its session or workspace namespace
+and admission policy) and the durable coordinator are optional, each behind
+`<component>.enabled`. `common.config` holds the configuration every
+component shares, `config` the API's own, `proxy` the corporate proxy, and
+`credentials.existingSecret` the Secret with the files they reference; see the
+[chart README](../../charts/kubernetes-tool-orchestrator/README.md) and
+[a complete example](../../charts/kubernetes-tool-orchestrator/examples/agent-gateway-values.yaml).
+The prerequisites below apply to both installation methods.
 
 ## Installation prerequisites
 

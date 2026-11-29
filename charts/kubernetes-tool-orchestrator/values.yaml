@@ -1,38 +1,69 @@
-# The KTO tool API (mode tool-api). Other components (cli-controller,
-# durable-coordinator, internet-tools) keep their kustomize bases in deploy/.
+# KTO — Kubernetes Tool Orchestrator.
+#
+# How to change something:
+#   - a rule that applies to every component (identity, catalog, proxy,
+#     metrics token...): common.config
+#   - a rule of the tool API only (targets, large results, Pulse, flags...): config
+#   - turn a component on or off: <component>.enabled
+#   - a rule of one component: <component>.config
+# Keys are the service configuration of docs/getting-started/configuration.md;
+# unknown keys stop the start, and the previous pods keep serving meanwhile.
+# Secret values never go here: reference files of the Secret by path
+# (/var/run/tool-orchestrator/<key>) or environment variables added with `env`.
 
 image:
   repository: docker.io/rickdevops/kto
-  # Defaults to the chart appVersion. Prefer a digest in production.
+  # Defaults to the chart appVersion. A published chart pins the digest.
   tag: ""
   digest: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
-# The service configuration (docs/getting-started/configuration.md), rendered
-# as config.json. Required. Reference secrets by path under
-# /var/run/tool-orchestrator/ (the credentials Secret below) or by environment
-# variable name; never put secret values here.
-config: {}
-#  mode: tool-api
-#  auth: {kind: oidc, issuer: "https://idp.example/", audience: "kto", jwks_url: "https://idp.example/keys", tenant: "default"}
-#  registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
-#  targets: {}
+# Corporate proxy for every outbound call of every component (outbound in
+# the service configuration) and for workspace commands. Leave url empty for
+# direct connections.
+proxy:
+  # https://proxy.example:8443, or http://... (then sent as plaintext to the proxy)
+  url: ""
+  # Proxy address and port, so the network policies allow only that path.
+  cidr: ""        # for example 10.0.0.10/32
+  port: 0         # for example 8080
+  # Files in the credentials Secret, by path.
+  caFile: ""              # CA of a TLS-inspecting proxy, e.g. /var/run/tool-orchestrator/proxy-ca.pem
+  authorizationFile: ""   # Proxy-Authorization value, e.g. /var/run/tool-orchestrator/proxy-authorization
+  # Hosts reached directly: exact names or dot-prefixed suffixes (.svc.cluster.local).
+  bypassHosts: []
 
-# Use an existing ConfigMap with a config.json key instead of `config`.
-existingConfigMap: ""
+# Shared by every component.
+common:
+  config: {}
+  #  auth: {kind: oidc, issuer: "https://idp.example/", audience: "kto", jwks_url: "https://idp.example/keys", tenant: "default"}
+  #  registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
+  #  metrics_token_file: /var/run/tool-orchestrator/metrics-token
 
 credentials:
   # Required: an existing Secret whose keys become files in
-  # /var/run/tool-orchestrator/ (mode 0440, owned by the pod's fsGroup).
+  # /var/run/tool-orchestrator/ (mode 0440) in every component. A component
+  # can use its own Secret with <component>.credentials.existingSecret.
   existingSecret: ""
+
+# ---------------------------------------------------------------- tool API
+# The API's own settings (merged over common.config), for example targets.
+# Targets of enabled components (internet, cli) are added automatically.
+config: {}
+#  targets:
+#    docs: {kind: mcp, url: "https://mcp.example/mcp"}
+
+# Use an existing ConfigMap with a config.json key instead of common.config
+# and config (no automatic targets then).
+existingConfigMap: ""
 
 replicaCount: 2
 
 serviceAccount:
   create: true
   name: ""
-  # For workload identity, for example
+  # Workload identity, for example
   #   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>   (IRSA)
   #   azure.workload.identity/client-id: <client-id>                    (Azure)
   annotations: {}
@@ -62,13 +93,135 @@ podDisruptionBudget:
   minAvailable: 1
 
 networkPolicy:
-  # Deny-all by default, like deploy/api. Add the reviewed paths your
-  # environment needs: runtime ingress, DNS, identity/registry providers,
-  # targets, proxy, collector.
+  # Each component gets a policy that denies everything except DNS (when
+  # `dns` is true) and the calls between this release's components. Add the
+  # rest your environment needs: the runtime's ingress to the API, and egress
+  # to identity/registry providers, targets, proxy and collector.
   enabled: true
+  dns: true
   ingress: []
   egress: []
 
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# ---------------------------------------------------------- internet tools
+# Web search and page reading (mode internet-tools). The API gets the
+# `internet` target automatically. Put the `internet` and `internet_policy`
+# blocks in internet.config (docs/features/internet-tools.md).
+internet:
+  enabled: false
+  # Domains no one can search or read, whatever the policy says. A domain
+  # also covers its subdomains (internet.protected_domains).
+  blockedDomains: []
+  #  - intranet.example.com
+  # Everything else that varies per tenant or agent comes from the policy
+  # service in internet.config.internet_policy: allowed_domains (only these
+  # sites), denied_domains, public_internet, blocked_terms, and
+  # blocked_categories (for example violence), which the guardrail of that
+  # service enforces. See docs/features/internet-tools.md.
+  config: {}
+  #  internet:
+  #    enabled: true
+  #    searxng_endpoint: "http://searxng.search.svc:8080"
+  #    reference_key_file: /var/run/tool-orchestrator/reference-key
+  #  internet_policy: {kind: http, endpoint: "http://policy.platform.svc:8080", token_file: /var/run/tool-orchestrator/policy-token}
+  credentials:
+    existingSecret: ""
+  replicaCount: 1
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+    limits: {cpu: 500m, memory: 256Mi, ephemeral-storage: 32Mi}
+  env: []
+  networkPolicy:
+    # Add egress to the search provider, the policy service and public HTTPS.
+    ingress: []
+    egress: []
+
+# ---------------------------------------------------------- CLI controller
+# Runs approved command-line tools in isolated pods (mode cli-controller).
+# The API gets the `cli` target automatically. Skills go in
+# cli.config.cli.skills (docs/getting-started/configuration.md).
+cli:
+  enabled: false
+  # pod: one pod per command, no network. workspace: a pod per chat that
+  # keeps files between commands (docs/features/workspaces.md).
+  backend: pod
+  config: {}
+  #  cli:
+  #    max_pods_per_user: 2
+  #    skills:
+  #      report-cli:
+  #        image: registry.example.com/report-cli@sha256:<digest>
+  #        commands: [summarize]
+  #        timeout_seconds: 30
+  #        memory_mi: 128
+  #        cpu_milli: 250
+  #        disk_mi: 16
+  # Approved profile for backend pod. Admission admits only this image, on
+  # nodes labeled tool-orchestrator.dev/session-profile-ready=true that have
+  # this seccomp profile installed (deploy/seccomp).
+  session:
+    image: ""
+    seccompProfile: tool-orchestrator-session.json
+    runtimeClass: ""
+  # Approved profile for backend workspace. Skill images must equal `image`.
+  workspace:
+    image: ""
+    runtimeClass: ""
+    idleSeconds: 900
+    lifetimeSeconds: 3600
+    # Defaults to proxy.url. caFile is a CA bundle path inside the workspace image.
+    proxyURL: ""
+    caFile: ""
+    userNamespaces: false
+    # memory or disk; with disk, diskMi sizes the namespace's ephemeral-storage limit.
+    storage: memory
+    diskMi: 64
+  admission:
+    # Install the ValidatingAdmissionPolicy for the pods this controller
+    # creates. Keep true unless a cluster administrator installs it.
+    install: true
+  credentials:
+    existingSecret: ""
+  replicaCount: 1
+  resources:
+    requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+    limits: {cpu: 500m, memory: 256Mi, ephemeral-storage: 32Mi}
+  env: []
+  networkPolicy:
+    # Add egress to the Kubernetes API server and identity/registry providers.
+    ingress: []
+    egress: []
+
+# ----------------------------------------------------- durable coordinator
+# Receipts with idempotency keys, so a call resent after a lost connection
+# never runs twice (docs/features/durable-invocations.md). The runtime calls
+# it directly; it executes on the same targets as the API. One replica.
+durable:
+  enabled: false
+  # Required: Secret with an `inbox.key` entry (the inbox encryption key).
+  inboxKeySecret: ""
+  storage:
+    size: 64Mi
+    storageClassName: ""
+    # ReadWriteOncePod guarantees a single writer. Use ReadWriteOnce only when
+    # the storage class lacks it; the single Recreate replica then keeps one writer.
+    accessMode: ReadWriteOncePod
+  config: {}
+  credentials:
+    existingSecret: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+    limits: {cpu: "1", memory: 256Mi, ephemeral-storage: 32Mi}
+  env: []
+  networkPolicy:
+    # Add the runtime's ingress and egress to identity/registry and targets.
+    ingress: []
+    egress: []

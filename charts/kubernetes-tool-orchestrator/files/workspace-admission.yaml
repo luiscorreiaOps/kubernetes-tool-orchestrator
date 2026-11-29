@@ -1,0 +1,88 @@
+# A separate deployment administrator supplies workspace-approved-profile in
+# tool-orchestrator-system. Missing approval denies creation. The controller
+# must have no permission to change that ConfigMap or this policy.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tool-orchestrator-workspace-boundary
+spec:
+  failurePolicy: Fail
+  paramKind: {apiVersion: v1, kind: ConfigMap}
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        params != null && ['image', 'runtimeClass', 'lifetimeSeconds', 'proxyURL', 'caFile', 'userNamespaces'].all(k, k in params.data) &&
+        params.data.image.matches('^[^\\s]+@sha256:[a-f0-9]{64}$') &&
+        size(object.spec.containers) == 1 &&
+        object.spec.containers[0].image == params.data.image &&
+        object.spec.runtimeClassName == params.data.runtimeClass &&
+        size(params.data.runtimeClass) > 0 &&
+        params.data.userNamespaces in ['true', 'false'] &&
+        (params.data.userNamespaces == 'true' ?
+          (has(object.spec.hostUsers) && !object.spec.hostUsers) :
+          (!has(object.spec.hostUsers) || object.spec.hostUsers))
+      message: An independently approved image and sandbox runtime are required.
+    - expression: >-
+        object.spec.serviceAccountName == 'tool-orchestrator-workspace-sa' &&
+        has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken &&
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
+        (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) &&
+        (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0) &&
+        (!has(object.spec.imagePullSecrets) || size(object.spec.imagePullSecrets) == 0) &&
+        object.spec.securityContext.runAsNonRoot &&
+        object.spec.securityContext.runAsUser == 65532 && object.spec.securityContext.runAsGroup == 65532 &&
+        object.spec.securityContext.seccompProfile.type == 'RuntimeDefault'
+      message: Workspaces cannot inherit host privileges, service tokens or injected containers.
+    - expression: >-
+        object.spec.containers.all(c,
+          c.name == 'workspace' && c.command == ['/workspace-runtime'] &&
+          c.args == ['--serve', string(params.data.lifetimeSeconds)] && c.workingDir == '/workspace' &&
+          c.securityContext.readOnlyRootFilesystem && !c.securityContext.allowPrivilegeEscalation &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          !has(c.securityContext.runAsUser) && !has(c.securityContext.runAsGroup) &&
+          !has(c.securityContext.runAsNonRoot) && !has(c.securityContext.seccompProfile) &&
+          c.securityContext.capabilities.drop == ['ALL'] &&
+          (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) &&
+          (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          (!has(c.lifecycle)) &&
+          c.env.all(e, !has(e.valueFrom) &&
+            ((e.name == 'HOME' && e.value == '/workspace') ||
+             (e.name == 'TMPDIR' && e.value == '/tmp') ||
+             (e.name in ['HTTP_PROXY', 'HTTPS_PROXY'] && e.value == params.data.proxyURL) ||
+             (e.name == 'NO_PROXY' && e.value == '') ||
+             (e.name in ['SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE', 'GIT_SSL_CAINFO'] && e.value == params.data.caFile))) &&
+          size(c.volumeMounts) == 2 && c.volumeMounts.all(v,
+            (v.name == 'workspace' && v.mountPath == '/workspace') || (v.name == 'tmp' && v.mountPath == '/tmp')))
+      message: Workspace entrypoint, environment and writable paths must match the approved profile.
+    - expression: >-
+        size(object.spec.volumes) == 2 && object.spec.volumes.all(v,
+          v.name in ['workspace', 'tmp'] && has(v.emptyDir) && has(v.emptyDir.sizeLimit) &&
+          ((has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory') ||
+           (v.name == 'workspace' && 'workspaceStorage' in params.data && params.data.workspaceStorage == 'disk' &&
+            (!has(v.emptyDir.medium) || v.emptyDir.medium == '')))) &&
+        object.spec.activeDeadlineSeconds >= 60 && object.spec.activeDeadlineSeconds <= 3600 &&
+        object.spec.restartPolicy == 'Never'
+      message: Only bounded memory workspaces (or approved disk workspaces) and finite session lifetimes are allowed.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tool-orchestrator-workspace-boundary
+spec:
+  policyName: tool-orchestrator-workspace-boundary
+  validationActions: [Deny]
+  paramRef:
+    name: workspace-approved-profile
+    namespace: tool-orchestrator-system
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: tool-orchestrator-workspaces
