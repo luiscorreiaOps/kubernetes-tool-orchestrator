@@ -75,6 +75,8 @@ class HelperTest(unittest.TestCase):
         self.assertNotIn("a", cache._data)
 
     def test_claim_groups(self):
+        self.assertEqual(bridge.claim_groups({"identity": {"groups": ["nested"]}}, ["identity.groups"]), ("nested",))
+        self.assertEqual(bridge.claim_groups({"identity.groups": ["literal"], "identity": {"groups": ["nested"]}}, ["identity.groups"]), ("literal",))
         claims = {"groups": ["a", "b", "a", "", 5], "roles": "c"}
         self.assertEqual(bridge.claim_groups(claims, ["groups", "roles", "missing"]), ("a", "b", "5", "c"))
         with contextlib.redirect_stderr(io.StringIO()) as err:

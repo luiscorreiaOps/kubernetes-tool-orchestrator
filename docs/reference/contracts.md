@@ -15,12 +15,15 @@ are private trusted integrations, not public model endpoints.
 | `GET /v1/groups` | Runtime bearer | Optional groups filtered to individual authorized bindings |
 | `POST /v1/search` | `query`, optional `limit` 1–5 | Selected entries with `input_schema` |
 | `POST /v1/execute` | `tool_id`, `version`, `arguments` | `result`: bounded redacted JSON |
+| `POST /v1/execute-batch/events` | Optional, same bounded correlated `calls` | [NDJSON start/results/end](../features/batch-events.md), in completion order; incomplete delivery requires reconciliation |
 | `POST /v1/execute-batch` | Up to 16 correlated `calls` | Independent ordered results/errors |
 | `POST /v1/tasks/execute` | Bounded request-scoped hierarchy | Correlated results; private task policy required |
 | `POST /v1/results/read` | `result_ref`, `offset`/`limit` or `query` | One page or search matches of a large result (when `large_results` is enabled) |
+| `GET /v1/budget` | none | The caller's chat usage against `session_budget`: `tokens`, `cost_micros`, limits, `exhausted`, `resets_at` (404 when not configured) |
+| `PUT`/`GET /v1/workspace/files` | `tool_id`, `version`, `path` query; raw body with `Content-Length` for `PUT` | Store, return or list files of the chat's workspace (CLI controller with `allow_files`); see [file transfer](../features/workspaces.md#file-transfer-api-attachments-and-generated-files) |
 | `GET /v1/pulse` | Optional `group` query parameter | Resource health, group and MCP aggregates (when `pulse` is enabled) |
 | `GET /v1/pulse/recommend` | `group` query parameter | Recommended member of a fallback group and member states |
-| `POST /v1/pulse/report` | 1–32 `samples` of `resource_id`, `outcome`, `latency_ms`, optional `observed_at` | `accepted` count |
+| `POST /v1/pulse/report` | 1–32 `samples` of `resource_id`, `outcome`, `latency_ms`, optional `observed_at`, `input_tokens`, `output_tokens`, `cost_micros` | `accepted` count |
 | `POST /mcp` | JSON-RPC 2.0 | JSON-response MCP meta-tool facade |
 
 Tool-call bodies cannot contain tenant, actor, agent, session ownership, routes,
@@ -44,14 +47,16 @@ The HTTP registry provider uses authenticated POST requests:
 | `/bindings` | Subject | Revision and individual tool bindings |
 | `/metadata` | Subject and authorized tool IDs | Entry list |
 | `/groups` | Verified Subject | Optional groups projected to current individual bindings |
-| `/definition` | Subject and one tool ID | Versioned tool definition |
+| `/definition` | Subject and one tool ID | Versioned tool definition; optional `injected_arguments` (at most 16 names, 4 KiB each) that KTO writes into the validated arguments for this subject |
 | `/credential` | Subject, tool ID/version/target/remote name, secret reference, delegation | Credential with `tool_bound: true`; delegated access also requires `permission_intersection: true` |
 | `/authorize` | Subject, exact tool context, arguments, delegation | Explicit `allowed` decision |
+| `/dispatch-authorize` | Subject, exact definition/arguments/delegation, invocation ID, scope hash, configured approval/audit requirements | Short-lived receipt matching invocation/scope, policy revision and required consumption/audit acknowledgments; see [dispatch authorization](../features/dispatch-authorization.md) |
 | `/cache-policy` | Subject, exact tool context, arguments, delegation | Public-data classification, authorization revision, bounded TTL |
 | `/task-policy` | Verified root Subject | Explicit delegation ceiling and allowed agent IDs |
 | `/internet-policy` | Verified Subject and delegation | Entire current scoped policy `chain`, `verified: true` |
 | `/internet-guardrail` | Current policy chain, stage, bounded text | `allowed`, `public_data`, `external_disclosure_approved` |
 | `/storage-capability` | Verified administrative proof, exact scope/key/method and ceilings | Bound expiring S3-compatible/Azure/GCS GET/PUT capability |
+| `/workspace-snapshot-capability` | Service credential only (no runtime proof); `scope`, `key` (`ws-*`/`wsx-*`), `method` `GET` or `PUT`, `maximum_bytes` | Same capability, for [durable workspace](../features/workspaces.md#durable-workspaces-optional) snapshots |
 
 The integrating services must implement these contracts; pointing the adapter
 directly at an unrelated cloud API will not work. Protect service credentials and
@@ -90,3 +95,11 @@ rate limited.
 No automatic retry is performed for arbitrary side effects. The runtime keeps
 model call correlation and idempotency state. Version conflicts require renewed
 discovery. Local environment identities are fixtures, not an OIDC verifier.
+
+
+Optional `trace_context` adds `X-Tool-Trace-ID` to authenticated responses and
+bounded correlation IDs to execution events. Incoming trust and target
+propagation are explicit; arbitrary baggage and tracestate are not forwarded.
+See [the supported privacy profile and its limits](../operations/trace-context.md).
+This is log correlation and propagation without a tracing SDK; optional span
+export is described in [observability](../operations/observability.md#span-export-otlp).

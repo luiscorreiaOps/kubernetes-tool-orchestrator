@@ -34,7 +34,7 @@ flowchart LR
 ```
 
 Every monitored **resource** keeps a fixed ring of its latest 512 samples. A
-sample is an outcome (`ok`, `error`, `timeout`, `rate_limited`, `unavailable`)
+sample is an outcome (`ok`, `error`, `timeout`, `rate_limited`, `unavailable`, `tool_error`)
 and a latency. From the samples inside the resource window (default 300
 seconds) Pulse computes the state, p50/p95 latency, error and rate-limit rates,
 consecutive failures, last success, last failure, and the time of the last state
@@ -51,7 +51,7 @@ transition is also an audit event.
 | HTTP probe | `GET`, `HEAD`, or `POST` without a body to a fixed URL, for example a model list. | One small request per interval per replica. Model-list endpoints are normally free. |
 | Inference probe | `POST` with a tiny fixed JSON body, for example one output token. | **Billed by the provider** on every probe and every replica. Minimum interval 300 seconds. Use only when nothing cheaper proves the model answers. |
 | TCP probe | Connects to `host:port` and closes. | Negligible. Proves reachability only. |
-| MCP probe | `initialize`, `notifications/initialized`, and up to 4 `tools/list` pages, then closes the session. Never `tools/call`. | A few small requests per interval per replica. |
+| MCP probe | `initialize`, `notifications/initialized`, and up to `max_pages` (default 8) `tools/list` pages, then closes the session. Never `tools/call`. | A few small requests per interval per replica. |
 
 ### State rules
 
@@ -62,7 +62,17 @@ Thresholds are per resource. Zero values select the defaults.
 | `degraded_latency_ms` | 5000 | 1–600000 |
 | `offline_after_failures` | 3 | 1–100 |
 | `error_rate_degraded` | 0.2 | (0, 1] |
+| `functional_error_rate_degraded` | 0 (off: rate reported only) | [0, 1] |
 | `window_seconds` | `pulse.window_seconds` (300) | 30–3600 |
+
+A `tool_error` sample is a functional failure answered by a reachable target:
+an MCP `isError` result, a JSON-RPC `error`, or a report with that outcome. It
+resets `consecutive_failures` (the target answered) and is not part of
+`error_rate`; it appears as `functional_error_rate`. Because a caller can cause
+tool errors with bad input, it only changes the state when
+`functional_error_rate_degraded` is set (reason `functional_errors`); enable it
+only for resources whose callers are trusted, since otherwise one user's bad
+calls could mark a tool degraded for everyone.
 
 The state is decided in this order:
 
@@ -72,8 +82,10 @@ The state is decided in this order:
 2. `unknown` (`no_recent_samples`) when the window holds no sample.
 3. `degraded` with reason `missing_tools` (MCP probe found expected tools
    missing), `tools_list_too_large` (the MCP tool list exceeded a probe
-   limit), `error_rate` (failure share ≥ threshold), `rate_limited`
-   (`rate_limited` share ≥ threshold), or `latency` (p95 ≥ threshold).
+   limit), `error_rate` (failure share ≥ `error_rate_degraded`), `rate_limited`
+   (`rate_limited` share ≥ `error_rate_degraded`), `functional_errors`
+   (`tool_error` share ≥ `functional_error_rate_degraded`, when set), or
+   `latency` (p95 ≥ `degraded_latency_ms`), checked in that order.
 4. Otherwise `operational` (`healthy`).
 
 `rate_limited` samples neither count as nor reset consecutive failures: a
@@ -88,8 +100,8 @@ HTTP 502/503/504 → `unavailable`; any other downstream failure → `error`.
 Failures a caller can cause on purpose are not health signals and record
 nothing: policy denials, envelope violations, missing runtime credentials, a
 cancelled request, an HTTP 4xx answer other than 408 and 429 (for example a
-rejected argument or credential), and a tool-level error inside a successful
-answer (a JSON-RPC error or an `isError` tool result is such an answer). A
+rejected argument or credential). A tool-level error inside a successful answer
+(a JSON-RPC error or an `isError` result) is recorded as `tool_error`, above. A
 timeout that fires before the resource's `degraded_latency_ms` is
 also ignored, because the deadline came from the caller (a short task budget,
 for example) rather than from a slow target. Lower `degraded_latency_ms` for a
@@ -224,8 +236,8 @@ similar):
            "headers": {"Authorization": {"file": "/var/run/secrets/llm/api-key", "prefix": "Bearer "}}}}
 ```
 
-**Amazon Bedrock**: KTO does not sign AWS SigV4 requests, so it cannot probe
-Bedrock directly. Configure the model as a resource with `accept_reports: true`
+**Amazon Bedrock**: Pulse probes are not signed (only execution targets
+support `aws_sigv4`), so Pulse does not probe Bedrock directly. Configure the model as a resource with `accept_reports: true`
 and report the outcome of every Converse or InvokeModel call from the runtime
 (throttling as `rate_limited`, service errors as `unavailable`). That passive
 signal reflects the real quota and Region of your calls. If you also need an
@@ -271,10 +283,14 @@ return 404 `not_found`.
 | --- | --- | --- |
 | `GET /v1/pulse` | optional `?group=<id>` | `resources` with state, metrics, last change and history; `groups`; `mcp`; `replicas`; `partial` |
 | `GET /v1/pulse/recommend` | `?group=<id>` | `recommended` (id or `null`), `reason`, `members` |
-| `POST /v1/pulse/report` | `{"samples": [{"resource_id", "outcome", "latency_ms", "observed_at"?}]}` | `{"accepted": n}` |
+| `POST /v1/pulse/report` | `{"samples": [{"resource_id", "outcome", "latency_ms", "observed_at"?, "input_tokens"?, "output_tokens"?, "cost_micros"?}]}` | `{"accepted": n}` |
 
 Views never include URLs, headers, file paths, or report contents. A report
-holds 1–32 samples and is all-or-nothing. `latency_ms` is 0–600000;
+holds 1–32 samples and is all-or-nothing. `outcome` is `ok`, `error`,
+`timeout`, `rate_limited`, `unavailable`, or `tool_error`. Optional usage:
+`input_tokens` and `output_tokens` 0–10,000,000 and `cost_micros` (millionths
+of the deployment's currency unit) 0–1,000,000,000; KTO sums them per resource
+(`usage` in the view) and never reads a provider account. `latency_ms` is 0–600000;
 `observed_at` (RFC 3339, optional) must lie inside the resource window and at
 most 30 seconds in the future. Each tenant+actor may report 32 samples per
 second with bursts of 128 per replica (`report_limits`), and every caller
@@ -354,8 +370,11 @@ N times. A passive report lands on the replica that receives it. When
 replica resolved by that headless Service (at most 16, 2-second timeout, with
 the caller's credentials and a forwarding header that prevents loops) and merge
 them: the state is the most severe known state of any replica (`unknown` only
-when every replica is unknown), rates are weighted by samples, latency is the
-maximum, and history is the newest transitions across replicas. A peer that does
+when every replica is unknown), rates are weighted by samples, p50/p95 come from
+the summed `latency_buckets` histograms of all replicas (the upper bound of the
+bucket holding the percentile; bounds 10 ms to 600 s), and history is the newest
+transitions across replicas. A peer that sends no histogram falls back to the
+worst replica's value. A peer that does
 not answer marks the view `"partial": true`. Peer answers are validated: only
 resources the local configuration defines are merged, each once per peer, names
 and kinds always come from the local configuration, unknown states and reason
@@ -372,6 +391,14 @@ answers from its own view.
 | `tool_orchestrator_pulse_state{resource,state}` | 1 for the current state of each resource, 0 for the other three states |
 | `tool_orchestrator_pulse_latency_p95_seconds{resource}` | p95 latency over the resource window |
 | `tool_orchestrator_pulse_transitions_total{resource}` | State changes since the process started |
+| `tool_orchestrator_pulse_functional_error_rate{resource}` | Share of `tool_error` samples in the window |
+| `tool_orchestrator_pulse_reported_tokens_total{resource,direction}` | Reported `input` and `output` tokens since the process started |
+| `tool_orchestrator_pulse_reported_cost_micros_total{resource}` | Reported cost since the process started |
+
+A failed probe also sets `last_failure_cause` in the view: `timeout`,
+`connection`, `tls`, `proxy`, `egress_denied`, `credential_file`,
+`request_invalid`, or `http_<status>`. The cause is a fixed code, never error
+text, so an offline alert can say whether the proxy, a 403, or a timeout failed.
 
 Resource labels are operator-configured ids, at most 64 plus `orchestrator`, so
 cardinality is bounded. The reference rules in

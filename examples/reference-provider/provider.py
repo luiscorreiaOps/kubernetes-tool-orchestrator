@@ -171,10 +171,10 @@ def b64url(data: str) -> bytes:
 
 
 class OIDCProof:
-    """Verifies an RS256 OIDC access token (for example from Okta).
+    """Verifies an RS256 access token from a compatible OIDC issuer.
 
     Checks signature (JWKS), issuer, audience, expiry and not-before. The actor is
-    the `actor_claim` (Okta: `sub`, the user ID). The tenant is fixed per
+    the `actor_claim` (`sub` by default, the stable subject ID). The tenant is fixed per
     deployment or read from `tenant_claim`.
     """
 
@@ -341,7 +341,7 @@ class Catalog:
         return tenant
 
     def actor_groups(self, tenant_id: str, actor_id: str) -> set[str]:
-        """Organization of a user, e.g. {"bu:sales", "department:ops", "okta:crm-users"}.
+        """Organization of a user, e.g. {"bu:sales", "department:ops", "idp:app-users"}.
 
         Example only. The actor is usually the identity provider's `sub`, and
         the organization often comes from an application profile endpoint.

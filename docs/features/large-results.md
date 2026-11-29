@@ -42,11 +42,11 @@ sequenceDiagram
 | Field | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `inline_bytes` | 16 KiB | 1 KiB – 64 KiB | Results up to this size are returned directly. |
-| `max_bytes` | 4 MiB | up to 16 MiB | Largest result KTO reads from a tool and keeps. Larger responses fail with `execution_failed`. |
+| `max_bytes` | 4 MiB | above `inline_bytes`, up to 16 MiB | Largest result KTO reads from a tool and keeps. Larger responses fail with `execution_failed`. |
 | `page_bytes` | 16 KiB | 1 KiB – 32 KiB | Largest page returned by one read. |
 | `ttl_seconds` | 600 | 30 – 1800 | How long a result can be read. |
-| `actor_bytes` | 32 MiB | | Kept bytes per user; their oldest results are dropped first. |
-| `total_bytes` | 256 MiB | up to 1 GiB | Kept bytes per replica. Count it in the container memory limit. |
+| `actor_bytes` | 32 MiB | at least `max_bytes` | Kept bytes per user; their oldest results are dropped first. |
+| `total_bytes` | 256 MiB | at least `actor_bytes`, up to 1 GiB | Kept bytes per replica. Count it in the container memory limit. |
 | `entries` | 1024 | up to 4096 | Kept results per replica. |
 | `peer_service` | none | | Headless Service of the API replicas; enables reads on any replica. |
 | `peer_port` | 8080 | | Port used between replicas. |
@@ -76,6 +76,43 @@ It applies to HTTP, MCP, and forwarded CLI targets in `tool-api` mode. Without
 The response has `content` (or `matches`), `offset`, `next_offset`,
 `total_bytes`, and `complete`.
 
+## Streamed results (optional)
+
+For an `http` target with `"stream_results": true`, KTO reads the result body
+as it arrives instead of waiting for all of it. A result that ends within the
+inline budget, or before its first redaction window, is answered exactly as
+above. A longer one returns its first page as soon as that text is redacted:
+
+```json
+{"large_result": {"result_ref": "kr1_...", "total_bytes": 32768, "pending": true,
+  "preview": "...", "next_offset": 8192, "...": "..."}}
+```
+
+While `pending` is true, `total_bytes` is the text redacted so far and grows;
+pages and searches cover only that text and report `complete: false`. Read
+again from `next_offset` until a page reports `complete: true`.
+
+- Only redacted text is published. The stream is redacted with the same
+  windows and overlap as a whole result (byte-for-byte the same output), so a
+  value that crosses a network chunk or window boundary is still redacted.
+  A window is published only once its overlap has arrived.
+- The body must still be one JSON document of at most `max_bytes`; this is
+  checked as it arrives without keeping a second copy. Storage for `max_bytes`
+  is reserved against the quotas when streaming starts and released to the real
+  size at the end.
+- The stream ends at the call's deadline, on revocation (`revocation_check_seconds`)
+  or when the stored result is evicted. Leaving before the first page cancels it.
+  The target's concurrency slot is held until the body is read.
+- A stream that fails after its first page (invalid or oversized document,
+  connection loss, deadline, revocation) keeps no content: reads
+  return `execution_failed` ("the rest of this result failed after its first
+  page; run the tool again"). Each stream ends with a `large-result-stream`
+  audit event (`outcome`, `error_reason`, `result_bytes`). A stored result
+  that is evicted or expires while streaming ends the stream; reads then get
+  `404 not_found`, as for any expired reference.
+- At most 32 streams run in the background per replica; beyond that a result
+  is read whole before the call returns, as without streaming.
+
 ## Security
 
 - A reference is readable only by the same tenant, user, agent, and session, and
@@ -84,6 +121,10 @@ The response has `content` (or `matches`), `offset`, `next_offset`,
 - Secrets, personal data patterns, and the call's credential are masked before
   the result is kept. Masking scans overlapping windows, so a value that crosses
   a window boundary is still redacted.
+- Masking uses the RE2 engine (same syntax and match semantics as Go's
+  `regexp`) and runs at about 30 MB/s per core: about 0.15 s for 4 MiB and
+  0.6 s for 16 MiB. At most 4 results are masked at once per replica; a call
+  that waits past its deadline fails with `timeout` instead of piling up CPU work.
 - Results are kept in memory only, never on disk, and expire after `ttl_seconds`.
   They are never placed in the result cache.
 - With several replicas, a read that reaches a replica without the result is

@@ -406,3 +406,13 @@ func requireInjectionAndSaturationRejected(t *testing.T, store *Object) {
 	<-store.slots
 	<-store.slots
 }
+
+func TestObjectReadOfAMissingObjectIsDistinct(t *testing.T) {
+	store, _ := newObjectFixture(t, "s3")
+	store.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	if _, e := store.Get(t.Context(), "catalog.enc"); !errors.Is(e, ErrObjectNotFound) {
+		t.Fatal("missing object not distinct", e)
+	}
+}

@@ -3,6 +3,8 @@ package pulse
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"math/rand/v2"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,18 +178,40 @@ func (p *prober) dispatch(ctx context.Context, slots chan struct{}, running *syn
 	}
 }
 
+// Probe failure causes are a fixed vocabulary plus http_<status>; they never
+// carry error text, URLs or response bodies.
+const (
+	CauseTimeout        = "timeout"
+	CauseConnection     = "connection"
+	CauseTLS            = "tls"
+	CauseProxy          = "proxy"
+	CauseEgressDenied   = "egress_denied"
+	CauseCredentialFile = "credential_file"
+	CauseRequest        = "request_invalid"
+)
+
+var probeCauses = []string{CauseTimeout, CauseConnection, CauseTLS, CauseProxy, CauseEgressDenied, CauseCredentialFile, CauseRequest}
+
+// probeResult is an outcome and, for a failure, its cause.
+type probeResult struct {
+	outcome Outcome
+	cause   string
+}
+
+var probeOK = probeResult{outcome: OutcomeOK}
+
 func (p *prober) probe(ctx context.Context, job *probeJob) {
 	work, cancel := context.WithTimeout(ctx, job.timeout)
 	defer cancel()
 	started := time.Now()
-	outcome := p.execute(work, job)
+	result := p.execute(work, job)
 	if ctx.Err() != nil {
 		return
 	}
-	p.registry.record(job.res, sample{at: p.registry.now(), latency: time.Since(started), outcome: outcome})
+	p.registry.record(job.res, sample{at: p.registry.now(), latency: time.Since(started), outcome: result.outcome, cause: result.cause})
 }
 
-func (p *prober) execute(ctx context.Context, job *probeJob) Outcome {
+func (p *prober) execute(ctx context.Context, job *probeJob) probeResult {
 	switch job.cfg.Type {
 	case ProbeTCP:
 		return p.tcp(ctx, job.cfg.Address)
@@ -196,32 +221,35 @@ func (p *prober) execute(ctx context.Context, job *probeJob) Outcome {
 	return p.http(ctx, job.cfg)
 }
 
-func (p *prober) tcp(ctx context.Context, address string) Outcome {
+func (p *prober) tcp(ctx context.Context, address string) probeResult {
 	connection, e := p.dial(ctx, "tcp", address)
 	if e != nil {
 		return classify(ctx, e)
 	}
 	_ = connection.Close()
-	return OutcomeOK
+	return probeOK
 }
 
-func (p *prober) listTools(ctx context.Context, job *probeJob) Outcome {
+func (p *prober) listTools(ctx context.Context, job *probeJob) probeResult {
 	header, e := p.headers(job.cfg.Headers)
 	if e != nil {
-		return OutcomeError
+		return probeResult{OutcomeError, CauseCredentialFile}
 	}
 	list, e := p.mcp.ListTools(ctx, job.cfg.URL, header, mcpLimits(job.cfg))
 	if e != nil {
 		return classify(ctx, e)
 	}
 	p.registry.setTools(job.res, list)
-	return OutcomeOK
+	return probeOK
 }
 
-func (p *prober) http(ctx context.Context, cfg ProbeConfig) Outcome {
+func (p *prober) http(ctx context.Context, cfg ProbeConfig) probeResult {
 	request, e := p.request(ctx, cfg)
 	if e != nil {
-		return OutcomeError
+		if errors.Is(e, errHeaderFile) {
+			return probeResult{OutcomeError, CauseCredentialFile}
+		}
+		return probeResult{OutcomeError, CauseRequest}
 	}
 	response, e := p.client.Do(request)
 	if e != nil {
@@ -276,33 +304,42 @@ func (p *prober) headers(values map[string]HeaderValue) (http.Header, error) {
 	return header, nil
 }
 
-func statusOutcome(status int, expected []int) Outcome {
+func statusOutcome(status int, expected []int) probeResult {
 	if slices.Contains(expected, status) || (len(expected) == 0 && status >= 200 && status <= 299) {
-		return OutcomeOK
+		return probeOK
 	}
+	cause := "http_" + strconv.Itoa(status)
 	switch status {
 	case http.StatusTooManyRequests:
-		return OutcomeRateLimited
+		return probeResult{OutcomeRateLimited, cause}
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return OutcomeUnavailable
+		return probeResult{OutcomeUnavailable, cause}
 	}
-	return OutcomeError
+	return probeResult{OutcomeError, cause}
 }
 
-// classify maps a transport failure to an outcome without keeping its text.
-func classify(ctx context.Context, e error) Outcome {
+// classify maps a transport failure to an outcome and cause without keeping
+// its text.
+func classify(ctx context.Context, e error) probeResult {
 	var status interface{ HTTPStatus() int }
-	var denied *egress.Error
+	var egressError *egress.Error
 	var network net.Error
+	var verification *tls.CertificateVerificationError
+	var authority x509.UnknownAuthorityError
+	var record tls.RecordHeaderError
 	switch {
 	case ctx.Err() != nil || errors.Is(e, context.DeadlineExceeded):
-		return OutcomeTimeout
+		return probeResult{OutcomeTimeout, CauseTimeout}
 	case errors.As(e, &status):
 		return statusOutcome(status.HTTPStatus(), nil)
-	case errors.As(e, &denied) && denied.Denied:
-		return OutcomeError
+	case errors.As(e, &egressError) && egressError.Denied:
+		return probeResult{OutcomeError, CauseEgressDenied}
+	case errors.As(e, &egressError):
+		return probeResult{OutcomeUnavailable, CauseProxy}
+	case errors.As(e, &verification) || errors.As(e, &authority) || errors.As(e, &record):
+		return probeResult{OutcomeUnavailable, CauseTLS}
 	case errors.As(e, &network) && network.Timeout():
-		return OutcomeTimeout
+		return probeResult{OutcomeTimeout, CauseTimeout}
 	}
-	return OutcomeUnavailable
+	return probeResult{OutcomeUnavailable, CauseConnection}
 }

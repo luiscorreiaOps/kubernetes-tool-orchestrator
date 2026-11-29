@@ -37,17 +37,19 @@ func (f AuthenticatorFunc) Authenticate(c context.Context, r *http.Request) (Sub
 }
 
 type Server struct {
-	Core              *Core
-	Auth              Authenticator
-	Ready             func() bool
-	once              sync.Once
-	requests          chan struct{}
-	MetricsToken      func() string
-	ExtraMetrics      func(io.Writer)
-	Background        func(context.Context)
-	TaskPolicies      TaskPolicySource
-	InvocationHandler func(http.ResponseWriter, *http.Request, Subject) bool
-	Cleanup           func()
+	BatchEventsEnabled bool
+	TraceContext       *TraceContextConfig
+	Core               *Core
+	Auth               Authenticator
+	Ready              func() bool
+	once               sync.Once
+	requests           chan struct{}
+	MetricsToken       func() string
+	ExtraMetrics       func(io.Writer)
+	Background         func(context.Context)
+	TaskPolicies       TaskPolicySource
+	InvocationHandler  func(http.ResponseWriter, *http.Request, Subject) bool
+	Cleanup            func()
 	// Limits holds the request-rate limits; nil selects the defaults.
 	Limits *RequestLimits
 }
@@ -82,6 +84,8 @@ func respondError(w http.ResponseWriter, e error) {
 	switch Code(e) {
 	case codeLimitExceeded:
 		status = 413
+	case "length_required":
+		status = 411
 	case codeUnauthorized:
 		status = 401
 	case codeForbidden:
@@ -142,6 +146,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		respondError(w, e)
 		return
+	}
+	r = r.WithContext(withRequestTraceContext(r.Context(), r.Header, s.TraceContext))
+	if traceID, _, _ := TraceContextIDs(r.Context()); traceID != "" {
+		w.Header().Set("X-Tool-Trace-ID", traceID)
 	}
 	if s.InvocationHandler != nil && s.InvocationHandler(w, r, subject) {
 		return
@@ -239,6 +247,10 @@ func matchesRequestedContext(s Subject, r *http.Request) bool {
 	return true
 }
 func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) {
+	if r.URL.Path == workspaceFilesPath && (r.Method == http.MethodGet || r.Method == http.MethodPut) {
+		s.workspaceFiles(w, r, subject)
+		return
+	}
 	if r.Method == http.MethodGet {
 		s.routeGet(w, r, subject)
 		return
@@ -256,6 +268,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.search(w, r, subject)
 	case "/v1/execute":
 		e = s.execute(w, r, subject)
+	case "/v1/execute-batch/events":
+		s.executeBatchEvents(w, r, subject)
+		return
 	case "/v1/execute-batch":
 		e = s.executeBatch(w, r, subject)
 	case "/v1/results/read":
@@ -294,6 +309,8 @@ func (s *Server) routeGet(w http.ResponseWriter, r *http.Request, subject Subjec
 		s.pulseStatus(w, r)
 	case "/v1/pulse/recommend":
 		s.pulseRecommend(w, r)
+	case "/v1/budget":
+		s.budgetStatus(w, subject)
 	default:
 		w.WriteHeader(405)
 	}

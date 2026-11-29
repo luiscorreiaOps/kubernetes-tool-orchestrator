@@ -4,25 +4,33 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
 // Status is the public view of one resource. It never contains URLs, headers,
 // file paths, or report contents.
 type Status struct {
-	ID                  string       `json:"id"`
-	Kind                string       `json:"kind"`
-	Name                string       `json:"name"`
-	Groups              []string     `json:"groups,omitempty"`
-	Probe               string       `json:"probe,omitempty"`
-	State               State        `json:"state"`
-	Reason              string       `json:"reason"`
-	StateSince          time.Time    `json:"state_since"`
-	Samples             int          `json:"samples"`
-	ErrorRate           float64      `json:"error_rate"`
-	RateLimitRate       float64      `json:"rate_limit_rate"`
-	P50MS               int64        `json:"p50_ms"`
-	P95MS               int64        `json:"p95_ms"`
+	ID                  string    `json:"id"`
+	Kind                string    `json:"kind"`
+	Name                string    `json:"name"`
+	Groups              []string  `json:"groups,omitempty"`
+	Probe               string    `json:"probe,omitempty"`
+	State               State     `json:"state"`
+	Reason              string    `json:"reason"`
+	StateSince          time.Time `json:"state_since"`
+	Samples             int       `json:"samples"`
+	ErrorRate           float64   `json:"error_rate"`
+	RateLimitRate       float64   `json:"rate_limit_rate"`
+	FunctionalErrorRate float64   `json:"functional_error_rate"`
+	LastFailureCause    string    `json:"last_failure_cause,omitempty"`
+	Usage               *Usage    `json:"usage,omitempty"`
+	P50MS               int64     `json:"p50_ms"`
+	P95MS               int64     `json:"p95_ms"`
+	// LatencyBuckets counts window samples per LatencyBuckets bound (the last
+	// entry is above every bound); merged views compute percentiles from it.
+	LatencyBuckets      []int        `json:"latency_buckets,omitempty"`
 	ConsecutiveFailures int          `json:"consecutive_failures"`
 	LastOK              *time.Time   `json:"last_ok,omitempty"`
 	LastFailure         *time.Time   `json:"last_failure,omitempty"`
@@ -103,8 +111,12 @@ func (r *Registry) status(res *resource, now time.Time) Status {
 	transition, changed := res.evaluateLocked(now)
 	st := res.stats(now)
 	out := Status{ID: res.id, Kind: res.kind, Name: res.name, Groups: slices.Clone(res.groups), Probe: res.probeType, State: res.state, Reason: res.reason, StateSince: res.since.UTC(),
-		Samples: st.samples, ErrorRate: rate(st.failures, st.samples), RateLimitRate: rate(st.limited, st.samples), P50MS: st.p50.Milliseconds(), P95MS: st.p95.Milliseconds(),
-		ConsecutiveFailures: res.consecutive, LastOK: timePointer(res.lastOK), LastFailure: timePointer(res.lastFailure), History: res.historyLocked(), Transitions: res.transitions, Replicas: 1}
+		Samples: st.samples, ErrorRate: rate(st.failures, st.samples), RateLimitRate: rate(st.limited, st.samples), FunctionalErrorRate: rate(st.functional, st.samples), P50MS: st.p50.Milliseconds(), P95MS: st.p95.Milliseconds(), LatencyBuckets: st.buckets[:],
+		ConsecutiveFailures: res.consecutive, LastOK: timePointer(res.lastOK), LastFailure: timePointer(res.lastFailure), LastFailureCause: res.failureCause, History: res.historyLocked(), Transitions: res.transitions, Replicas: 1}
+	if res.usage != (Usage{}) {
+		usage := res.usage
+		out.Usage = &usage
+	}
 	if res.toolsKnown {
 		count := res.toolsCount
 		out.ToolsAvailable, out.MissingTools, out.ListTruncated = &count, slices.Clone(res.missingTools), res.truncated
@@ -163,10 +175,30 @@ func (r *Registry) Merge(local View, peers []View) View {
 	return local
 }
 
-var reasons = []string{ReasonHealthy, ReasonNoRecentSamples, ReasonConsecutiveFailures, ReasonErrorRate, ReasonRateLimited, ReasonLatency, ReasonMissingTools, ReasonToolsListTooLarge,
+var reasons = []string{ReasonHealthy, ReasonNoRecentSamples, ReasonConsecutiveFailures, ReasonErrorRate, ReasonFunctionalErrors, ReasonRateLimited, ReasonLatency, ReasonMissingTools, ReasonToolsListTooLarge,
 	ReasonCapacityAvailable, ReasonSaturated, ReasonQueuePressure, ReasonClosed, ReasonNotAttached}
 
 func validState(s State) bool { return slices.Contains(States, s) }
+
+// validCause accepts only the controlled probe cause vocabulary.
+func validCause(cause string) bool {
+	if slices.Contains(probeCauses, cause) {
+		return true
+	}
+	code, e := strconv.Atoi(strings.TrimPrefix(cause, "http_"))
+	return strings.HasPrefix(cause, "http_") && e == nil && code >= 100 && code <= 599
+}
+
+// addUsage sums usage across replicas; nil means nothing was reported.
+func addUsage(a, b *Usage) *Usage {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return &Usage{InputTokens: a.InputTokens + b.InputTokens, OutputTokens: a.OutputTokens + b.OutputTokens, CostMicros: a.CostMicros + b.CostMicros}
+}
 
 func validTransition(t Transition) bool {
 	return validState(t.From) && validState(t.To) && slices.Contains(reasons, t.Reason)
@@ -183,7 +215,18 @@ func clampRate(value float64) float64 {
 func (r *Registry) peerStatus(own, peer Status) Status {
 	out := Status{ID: own.ID, Kind: own.Kind, Name: own.Name, Groups: own.Groups, Probe: own.Probe, State: StateUnknown, Reason: ReasonNoRecentSamples, StateSince: peer.StateSince,
 		Samples: min(max(peer.Samples, 0), MaxSamples), ErrorRate: clampRate(peer.ErrorRate), RateLimitRate: clampRate(peer.RateLimitRate), P50MS: max(peer.P50MS, 0), P95MS: max(peer.P95MS, 0),
-		ConsecutiveFailures: max(peer.ConsecutiveFailures, 0), LastOK: peer.LastOK, LastFailure: peer.LastFailure, Transitions: peer.Transitions, Replicas: 1}
+		ConsecutiveFailures: max(peer.ConsecutiveFailures, 0), LastOK: peer.LastOK, LastFailure: peer.LastFailure, Transitions: peer.Transitions, Replicas: 1,
+		FunctionalErrorRate: clampRate(peer.FunctionalErrorRate)}
+	if len(peer.LatencyBuckets) == len(LatencyBuckets)+1 && !slices.ContainsFunc(peer.LatencyBuckets, func(n int) bool { return n < 0 || n > MaxSamples }) {
+		out.LatencyBuckets = slices.Clone(peer.LatencyBuckets)
+	}
+	if validCause(peer.LastFailureCause) {
+		out.LastFailureCause = peer.LastFailureCause
+	}
+	if peer.Usage != nil {
+		usage := *peer.Usage
+		out.Usage = &usage
+	}
 	if validState(peer.State) && slices.Contains(reasons, peer.Reason) {
 		out.State, out.Reason = peer.State, peer.Reason
 	}
@@ -225,8 +268,23 @@ func mergeStatus(a, b Status) Status {
 	samples := a.Samples + b.Samples
 	base.ErrorRate = weighted(a.ErrorRate, a.Samples, b.ErrorRate, b.Samples)
 	base.RateLimitRate = weighted(a.RateLimitRate, a.Samples, b.RateLimitRate, b.Samples)
+	base.FunctionalErrorRate = weighted(a.FunctionalErrorRate, a.Samples, b.FunctionalErrorRate, b.Samples)
+	base.Usage = addUsage(a.Usage, b.Usage)
+	if latest(a.LastFailure, b.LastFailure) == b.LastFailure && b.LastFailureCause != "" {
+		base.LastFailureCause = b.LastFailureCause
+	} else {
+		base.LastFailureCause = a.LastFailureCause
+	}
 	base.Samples = samples
-	base.P50MS, base.P95MS = max(a.P50MS, b.P50MS), max(a.P95MS, b.P95MS)
+	base.P50MS, base.P95MS, base.LatencyBuckets = max(a.P50MS, b.P50MS), max(a.P95MS, b.P95MS), nil
+	if len(a.LatencyBuckets) == len(LatencyBuckets)+1 && len(b.LatencyBuckets) == len(a.LatencyBuckets) {
+		merged := make([]int, len(a.LatencyBuckets))
+		for i := range merged {
+			merged[i] = a.LatencyBuckets[i] + b.LatencyBuckets[i]
+		}
+		base.LatencyBuckets = merged
+		base.P50MS, base.P95MS = bucketPercentile(merged, 50), bucketPercentile(merged, 95)
+	}
 	base.ConsecutiveFailures = max(a.ConsecutiveFailures, b.ConsecutiveFailures)
 	base.LastOK, base.LastFailure = latest(a.LastOK, b.LastOK), latest(a.LastFailure, b.LastFailure)
 	base.History = mergeHistory(a.History, b.History)
@@ -410,6 +468,7 @@ type BriefStatus struct {
 	State          State     `json:"state"`
 	Since          time.Time `json:"since"`
 	ErrorRate      float64   `json:"error_rate"`
+	FunctionalRate float64   `json:"functional_error_rate,omitempty"`
 	P95MS          int64     `json:"p95_ms"`
 	ToolsAvailable *int      `json:"tools_available,omitempty"`
 	MissingTools   []string  `json:"missing_tools,omitempty"`
@@ -417,7 +476,7 @@ type BriefStatus struct {
 }
 
 func brief(s Status) BriefStatus {
-	return BriefStatus{ID: s.ID, Kind: s.Kind, State: s.State, Since: s.StateSince, ErrorRate: s.ErrorRate, P95MS: s.P95MS, ToolsAvailable: s.ToolsAvailable, MissingTools: s.MissingTools, ListTruncated: s.ListTruncated}
+	return BriefStatus{ID: s.ID, Kind: s.Kind, State: s.State, Since: s.StateSince, ErrorRate: s.ErrorRate, FunctionalRate: s.FunctionalErrorRate, P95MS: s.P95MS, ToolsAvailable: s.ToolsAvailable, MissingTools: s.MissingTools, ListTruncated: s.ListTruncated}
 }
 
 // Brief returns a compact summary of a summarized view: one resource, one

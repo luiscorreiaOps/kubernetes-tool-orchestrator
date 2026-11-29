@@ -68,6 +68,12 @@ func newResultCache(options CacheOptions) (*resultCache, error) {
 func (c *Core) Close() {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
+		if closer, ok := c.options.ToolFlags.(interface{ Close() }); ok {
+			closer.Close()
+		}
+		if c.schemas != nil {
+			c.schemas.close()
+		}
 		if c.cache != nil {
 			c.cache.cancel()
 			<-c.cache.done
@@ -234,10 +240,23 @@ func (c *Core) cachedResult(ctx context.Context, s Subject, d Definition, bindin
 	if e := c.recheckCachedAccess(ctx, s, d, binding, revision, args); e != nil {
 		return nil, staged(ctx, StageCache, e)
 	}
+	if e := c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return nil, e
+	}
+	expires, e := c.authorizeDispatch(ctx, s, d, args)
+	if e != nil {
+		return nil, e
+	}
 	traceOf(ctx).cacheHit = true
 	cleaned, e := protectResult(output, "")
 	if e != nil {
 		return nil, staged(ctx, StageProtection, e)
+	}
+	if e = checkDispatchDeadline(ctx, expires); e != nil {
+		return nil, e
+	}
+	if e = c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return nil, e
 	}
 	return cleaned, nil
 }

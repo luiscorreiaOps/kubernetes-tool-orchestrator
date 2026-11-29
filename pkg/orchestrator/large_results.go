@@ -33,7 +33,11 @@ const (
 	largeResultMaskChunkBytes = 32 << 10
 	largeResultMaskOverlap    = 16 << 10
 	largeResultMatchContext   = 200
-	largeResultNotFound       = "result reference not found or expired; run the tool again"
+	// Redaction of a large result is CPU work in the API process (about 30 MB/s
+	// per core); a fixed number of concurrent redactions per replica keeps a
+	// burst of large results from starving every other request.
+	largeResultMaskConcurrency = 4
+	largeResultNotFound        = "result reference not found or expired; run the tool again"
 )
 
 // LargeResultOptions enables paged large results. Zero values select defaults.
@@ -66,6 +70,9 @@ type ResultPage struct {
 	Complete   bool          `json:"complete"`
 	Content    string        `json:"content,omitempty"`
 	Matches    []ResultMatch `json:"matches,omitempty"`
+	// Pending marks a result still arriving: total_bytes is what has been
+	// redacted so far and grows until complete is true.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // ResultMatch is a search hit with surrounding text.
@@ -87,8 +94,21 @@ type largeEntry struct {
 	subject Subject
 	readers []Subject // the subject and its delegation ancestors
 	body    string
+	size    int // bytes counted against the quotas
 	expires time.Time
+	// A streamed entry grows in partial until it ends complete (body) or
+	// failed (nothing readable). ready closes once the preview is published or
+	// the stream ended; cancel stops the stream when the entry is dropped.
+	streaming bool
+	ending    bool
+	partial   []byte
+	failure   string
+	ready     chan struct{}
+	readyOnce sync.Once
+	cancel    func()
 }
+
+func (e *largeEntry) markReady() { e.readyOnce.Do(func() { close(e.ready) }) }
 
 type largeResults struct {
 	options LargeResultOptions
@@ -102,6 +122,8 @@ type largeResults struct {
 	reads   atomic.Uint64
 	missing atomic.Uint64
 	now     func() time.Time
+	masking chan struct{}
+	streams chan struct{}
 }
 
 func newLargeResults(o LargeResultOptions) (*largeResults, error) {
@@ -109,7 +131,7 @@ func newLargeResults(o LargeResultOptions) (*largeResults, error) {
 	if !validLargeResultOptions(o) {
 		return nil, fail(codeLimitExceeded, "large result options exceed supported envelope")
 	}
-	return &largeResults{options: o, entries: map[string]*largeEntry{}, actors: map[actorKey]int{}, now: time.Now}, nil
+	return &largeResults{options: o, entries: map[string]*largeEntry{}, actors: map[actorKey]int{}, now: time.Now, masking: make(chan struct{}, largeResultMaskConcurrency), streams: make(chan struct{}, maxResultStreams)}, nil
 }
 
 func largeResultDefaults(o LargeResultOptions) LargeResultOptions {
@@ -151,21 +173,40 @@ func validPeerAddress(address string) bool {
 // Delegation ancestors may read a sub-task's result; nobody else can.
 func (l *largeResults) keep(s Subject, ancestors []Subject, raw []byte, credential string) (string, string) {
 	body := maskLargeResult(raw, credential)
+	ref := l.newRef()
+	l.insert(ref, &largeEntry{subject: s, readers: append([]Subject{s}, ancestors...), body: body, size: len(body)})
+	l.stored.Add(1)
+	return ref, body
+}
+
+func (l *largeResults) newRef() string {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
 	// "." separates the parts: it is outside the base64url alphabet, "_" is not.
-	ref := largeResultRefPrefix + base64.RawURLEncoding.EncodeToString([]byte(l.options.Self)) + "." + base64.RawURLEncoding.EncodeToString(id)
+	return largeResultRefPrefix + base64.RawURLEncoding.EncodeToString([]byte(l.options.Self)) + "." + base64.RawURLEncoding.EncodeToString(id)
+}
+
+func (l *largeResults) insert(ref string, entry *largeEntry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.expire()
-	key := actorKey{s.TenantID, s.ActorID}
-	l.makeRoom(key, len(body))
-	l.entries[ref] = &largeEntry{subject: s, readers: append([]Subject{s}, ancestors...), body: body, expires: l.now().Add(l.options.TTL)}
+	key := actorKey{entry.subject.TenantID, entry.subject.ActorID}
+	l.makeRoom(key, entry.size)
+	entry.expires = l.now().Add(l.options.TTL)
+	l.entries[ref] = entry
 	l.order = append(l.order, ref)
-	l.bytes += len(body)
-	l.actors[key] += len(body)
-	l.stored.Add(1)
-	return ref, body
+	l.bytes += entry.size
+	l.actors[key] += entry.size
+}
+
+// resize changes the bytes an entry counts against the quotas. Callers hold mu.
+func (l *largeResults) resize(entry *largeEntry, size int) {
+	key := actorKey{entry.subject.TenantID, entry.subject.ActorID}
+	l.bytes += size - entry.size
+	if l.actors[key] += size - entry.size; l.actors[key] <= 0 {
+		delete(l.actors, key)
+	}
+	entry.size = size
 }
 
 func (l *largeResults) makeRoom(key actorKey, size int) {
@@ -195,10 +236,9 @@ func (l *largeResults) expire() {
 func (l *largeResults) drop(index int) {
 	ref := l.order[index]
 	entry := l.entries[ref]
-	key := actorKey{entry.subject.TenantID, entry.subject.ActorID}
-	l.bytes -= len(entry.body)
-	if l.actors[key] -= len(entry.body); l.actors[key] <= 0 {
-		delete(l.actors, key)
+	l.resize(entry, 0)
+	if entry.streaming {
+		entry.cancel()
 	}
 	delete(l.entries, ref)
 	l.order = append(l.order[:index], l.order[index+1:]...)
@@ -211,11 +251,16 @@ func (l *largeResults) read(s Subject, in ResultRead) (ResultPage, error) {
 	l.mu.Lock()
 	l.expire()
 	entry, ok := l.entries[in.ResultRef]
-	l.mu.Unlock()
 	if !ok || !entry.readableBy(s) {
+		l.mu.Unlock()
 		l.missing.Add(1)
 		return ResultPage{}, largeResultMissing()
 	}
+	if entry.failure != "" || entry.streaming {
+		defer l.mu.Unlock()
+		return l.readPartial(entry, in)
+	}
+	l.mu.Unlock()
 	l.reads.Add(1)
 	if in.Query != "" {
 		return l.search(entry.body, in), nil
@@ -267,7 +312,7 @@ func (l *largeResults) search(body string, in ResultRead) ResultPage {
 	return out
 }
 
-func runeStart(text string, index int) int {
+func runeStart[T string | []byte](text T, index int) int {
 	for index > 0 && index < len(text) && !utf8.RuneStart(text[index]) {
 		index--
 	}

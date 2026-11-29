@@ -88,6 +88,11 @@ MAX_BINDINGS = 128  # KTO MaxBindingsPerAgent
 MAX_SELECTED_TOOLS = 512
 MAX_MCP_BINDINGS = 128
 MAX_DISCOVERY_RESPONSE_BYTES = 1024 * 1024
+MAX_ATTRIBUTE_RESPONSE_BYTES = 64 * 1024
+MAX_ATTRIBUTE_FIELDS = 16
+MAX_ATTRIBUTE_VALUES = 64
+MAX_INJECTED_TOOLS = 64
+MAX_INJECTED_ARGUMENTS = 16
 MAX_RESULT_BYTES = 16 * 1024 * 1024  # KTO MaxLargeResultBytes
 MAX_SIGNATURE_CHARS = 4096
 MAX_SIGNATURE_PARAMS = 64
@@ -260,7 +265,9 @@ class Identity:
 def claim_groups(claims: dict, names: list[str], limit: int = 256) -> tuple[str, ...]:
     out: list[str] = []
     for name in names:
-        for group in as_list(claims.get(name)):
+        # Prefer a literal dotted claim, but also support nested IdP claims.
+        value = claims[name] if name in claims else get_path(claims, name)
+        for group in as_list(value):
             if valid_text(group, 256) and group not in out:
                 out.append(group)
     if len(out) > limit:
@@ -789,7 +796,7 @@ DEFAULTS = {
     "runtime_proof": {"mode": "oidc", "group_claims": ["groups"], "custom_id_claim": None},
     "tables": {
         "tools": {"name": "tools", "key": "tool_id"},
-        "agents": {"name": "agents", "key": "id", "tool_ids_path": "tool_ids", "mcp_bindings_path": "mcp_bindings", "active_path": None},
+        "agents": {"name": "agents", "key": "id", "tool_ids_path": "tool_ids", "additional_tool_ids_paths": [], "mcp_bindings_path": "mcp_bindings", "active_path": None},
         # User-owned MCP servers (for example imported from OpenAPI). Disabled when name is null.
         "user_mcp": {
             "name": None,
@@ -856,6 +863,14 @@ DEFAULTS = {
             "response": {"result_path": "", "parse_json_string": True, "status_path": None, "error_path": None, "function_error": "fail"},
         },
     },
+    # Organizational attributes of the user (for example business unit, squad
+    # or allowed knowledge bases) from an endpoint that accepts the user bearer.
+    # `fields` maps an attribute name to a dot path in its JSON answer; names
+    # can be used in access.subject_templates and injected_arguments.
+    "attributes": {"url": None, "allow_http": False, "timeout_seconds": 2, "cache_seconds": 60, "fields": {}},
+    # KTO tool ID -> {argument: attribute}: values KTO writes into the tool's
+    # arguments for this user, removed from the schema the model sees.
+    "injected_arguments": {},
     "cache": {"tool_seconds": 2},
     "workers": 16,
 }
@@ -892,11 +907,15 @@ def load_config(raw: dict) -> dict:
     for kind, allowed in NAME_PLACEHOLDERS.items():
         if not valid_text(config["naming"][kind]) or not template_names(config["naming"][kind]) <= allowed:
             raise ValueError(f"naming.{kind} must be a template over {sorted(allowed)}")
-    _check_access(config["access"])
+    _check_attributes(config)
+    _check_access(config["access"], set(config["attributes"]["fields"]))
     _check_execution(config["execution"])
     if config["effects"]["default"] not in ("read", "write") or config["kto"]["write_policy"] not in ("deny", "allow_bound"):
         raise ValueError("effects.default must be read or write; kto.write_policy deny or allow_bound")
     _check_discovery(config["discovery"])
+    paths = config["tables"]["agents"]["additional_tool_ids_paths"]
+    if not isinstance(paths, list) or len(paths) > 8 or any(not valid_text(path, 128) for path in paths):
+        raise ValueError("additional_tool_ids_paths must contain at most eight field paths")
     backend.check_config(config)
     return config
 
@@ -908,15 +927,41 @@ def check_url(url, allow_http, label: str) -> None:
         raise ValueError(f"{label} must be an https URL (http only with allow_http: true)")
 
 
-def _check_access(access: dict) -> None:
+def _check_access(access: dict, attributes: set[str]) -> None:
     if access["mode"] not in ("enforce", "agent_only"):
         raise ValueError("access.mode must be enforce or agent_only")
-    subject_vars = {"sub", "group", "custom_id"}
+    subject_vars = {"sub", "group", "custom_id"} | attributes
     for template in access["subject_templates"]:
         if not template_names(template) <= subject_vars:
             raise ValueError(f"unknown placeholder in access.subject_templates {template!r}")
     if template_names(access["agent_template"]) != {"agent_id"}:
         raise ValueError("access.agent_template must use {agent_id}")
+
+
+ATTRIBUTE_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+ARGUMENT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def _check_attributes(config: dict) -> None:
+    attributes, injected = config["attributes"], config["injected_arguments"]
+    fields = attributes["fields"]
+    if not isinstance(fields, dict) or len(fields) > MAX_ATTRIBUTE_FIELDS or any(
+        not ATTRIBUTE_NAME.match(str(name)) or name in ("sub", "group", "custom_id", "agent_id") or not valid_text(path, 128) for name, path in fields.items()
+    ):
+        raise ValueError("attributes.fields maps at most 16 lowercase names (not sub, group, custom_id, agent_id) to field paths")
+    if attributes["url"] is not None:
+        check_url(attributes["url"], attributes["allow_http"], "attributes.url")
+    if not 1 <= int(attributes["timeout_seconds"]) <= 10 or not 0 <= int(attributes["cache_seconds"]) <= 600:
+        raise ValueError("attributes.timeout_seconds must be 1..10 and cache_seconds 0..600")
+    if fields and attributes["url"] is None:
+        raise ValueError("attributes.fields requires attributes.url")
+    if not isinstance(injected, dict) or len(injected) > MAX_INJECTED_TOOLS:
+        raise ValueError("injected_arguments maps at most 64 tool IDs")
+    for tool_id, mapping in injected.items():
+        if not valid_text(tool_id) or not isinstance(mapping, dict) or not 1 <= len(mapping) <= MAX_INJECTED_ARGUMENTS or any(
+            not ARGUMENT_NAME.match(str(argument)) or attribute not in fields for argument, attribute in mapping.items()
+        ):
+            raise ValueError(f"injected_arguments.{tool_id} maps 1..16 argument names to configured attributes")
 
 
 def _check_execution(execution: dict) -> None:
@@ -970,6 +1015,71 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def attribute_values(value) -> list[str]:
+    """A string, number or list of them, as at most 64 bounded strings."""
+    items = value if isinstance(value, list) else [value]
+    out = []
+    for item in items[:MAX_ATTRIBUTE_VALUES]:
+        if isinstance(item, (str, int)) and not isinstance(item, bool) and valid_text(str(item)):
+            out.append(str(item))
+    return out
+
+
+class Attributes:
+    """The user's organizational attributes from `GET attributes.url` with the
+    user bearer, cached per bearer digest and remembered per user for calls
+    that carry no bearer."""
+
+    def __init__(self, config: dict):
+        settings = config["attributes"]
+        self.url, self.fields = settings["url"], settings["fields"]
+        self.timeout = float(settings["timeout_seconds"])
+        self.by_token = TTLCache(settings["cache_seconds"], 1024)
+        self.by_actor = TTLCache(settings["cache_seconds"], 4096)
+        self._opener = urllib.request.build_opener(NoRedirect())
+
+    def get(self, actor_id: str, bearer: str) -> dict | None:
+        if not bearer:
+            return self.by_actor.get(actor_id)
+        key = hashlib.sha256(bearer.encode()).digest()
+        values = self.by_token.get(key)
+        if values is None:
+            values = self._fetch(bearer)
+            self.by_token.put(key, values)
+        self.by_actor.put(actor_id, values)
+        return values
+
+    def _fetch(self, bearer: str) -> dict:
+        request = urllib.request.Request(self.url, headers={"Authorization": bearer, "Accept": JSON_CONTENT_TYPE})
+        try:
+            with self._opener.open(request, timeout=self.timeout) as response:  # scheme checked in load_config
+                if response.status != 200:
+                    raise Denied(503, "attributes_unavailable")
+                raw = response.read(MAX_ATTRIBUTE_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            denied = error.code in (401, 403)
+            raise Denied(403 if denied else 503, "attributes_denied" if denied else "attributes_unavailable") from None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise Denied(503, "attributes_unavailable") from None
+        if len(raw) > MAX_ATTRIBUTE_RESPONSE_BYTES:
+            raise Denied(503, "attributes_response_too_large")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise Denied(503, "attributes_invalid_response") from None
+        return {name: attribute_values(get_path(body, path)) for name, path in self.fields.items()}
+
+
+def without_properties(schema: dict, names) -> dict:
+    """The schema without the given top-level properties (and their required entries)."""
+    out = dict(schema)
+    if isinstance(out.get("properties"), dict):
+        out["properties"] = {k: v for k, v in out["properties"].items() if k not in names}
+    if isinstance(out.get("required"), list):
+        out["required"] = [k for k in out["required"] if k not in names]
+    return out
+
+
 class Discovery:
     """MCP tool discovery over HTTP: `GET {base_url}{path}` per MCP server."""
 
@@ -1003,16 +1113,18 @@ class Discovery:
             raise Denied(503, "discovery_invalid_response") from None
 
     def tools(self, mcp_id: str, version: str, bearer: str) -> dict:
-        """{"version": str, "items": {tool_name: tool}} for one MCP binding,
-        cached per (mcp_id, version)."""
-        cached = self.cache.get((mcp_id, version))
+        """Schemas scoped to the discovery credential, server and version."""
+        # Authorize before consulting the cache, including rotated service tokens.
+        # Only a digest of the credential is retained, never the bearer itself.
+        authorization = self._authorization(bearer)
+        cache_key = (mcp_id, version, hashlib.sha256(authorization.encode()).digest())
+        cached = self.cache.get(cache_key)
         if cached is not None:
             return cached
-        authorization = self._authorization(bearer)
         body = self._get(self.config["path"].replace("{mcp_id}", urllib.parse.quote(mcp_id, safe="")), authorization)
         tools = self._tools(body)
         out = {"version": str(get_path(body, self.fields["version"])), "items": tools}
-        self.cache.put((mcp_id, version), out)
+        self.cache.put(cache_key, out)
         return out
 
     def _authorization(self, bearer: str) -> str:
@@ -1078,6 +1190,10 @@ class Bridge:
         self.access_cache = TTLCache(config["access"]["cache_seconds"], 1024)
         self.identities = TTLCache(config["access"]["identity_cache_seconds"], 4096)
         self._quarantined = TTLCache(3600, 4096)  # log each quarantine once per hour
+        self.attributes = Attributes(config) if config["attributes"]["url"] else None
+        fields = set(config["attributes"]["fields"])
+        # Attributes are fetched only when the access rule uses them.
+        self.access_attributes = set().union(*(template_names(t) for t in config["access"]["subject_templates"])) & fields
         execution = config["execution"]
         self.mode = execution["mode"]
         function = execution["function"]
@@ -1349,11 +1465,17 @@ class Bridge:
         return list(unique.values()), exempt
 
     def _selected_tool_ids(self, agent: dict, agent_id: str) -> list[str]:
-        selected = get_path(agent, self.config["tables"]["agents"]["tool_ids_path"]) or []
-        if not isinstance(selected, list) or len(selected) > MAX_SELECTED_TOOLS:
-            log_event("agent_bindings_invalid", agent_id=agent_id, field="tool_ids")
-            return []
-        return [t for t in selected if valid_text(t) and not t.startswith("mcp:")]
+        fields = self.config["tables"]["agents"]
+        selected = []
+        for path in [fields["tool_ids_path"], *fields["additional_tool_ids_paths"]]:
+            values = get_path(agent, path)
+            if values is None:
+                continue
+            if not isinstance(values, list) or len(values) + len(selected) > MAX_SELECTED_TOOLS:
+                log_event("agent_bindings_invalid", agent_id=agent_id, field="tool_ids")
+                return []
+            selected.extend(values)
+        return list(dict.fromkeys(t for t in selected if valid_text(t) and not t.startswith("mcp:")))
 
     def _bindings_with_servers(self, agent: dict) -> list[tuple[tuple, dict | None]]:
         """Each MCP binding with its user-owned server item (None: a shared server)."""
@@ -1425,6 +1547,8 @@ class Bridge:
         user and agent: ((user | roles | custom) & agent) | public."""
         access = self.config["access"]
         values = {"sub": [identity.actor_id], "group": list(identity.groups), "custom_id": [identity.custom_id] if identity.custom_id else []}
+        if self.access_attributes:
+            values.update(self.user_attributes(identity, bearer))
         subjects = expand_key_templates(access["subject_templates"], values, int(access["max_principals"]))
         agent_key = render_text(access["agent_template"], {"agent_id": agent_id})
         keys = subjects + [agent_key] + list(access["public_keys"])
@@ -1466,7 +1590,26 @@ class Bridge:
         definition = self.definitions([candidate], bearer, consistent=True).get(tool_id)
         if definition is None:
             raise Denied(404, "tool_not_served")
-        return definition
+        return self.inject(definition, identity, bearer)
+
+    def user_attributes(self, identity: Identity, bearer: str) -> dict:
+        """Attribute name -> values for this user; empty when none are configured or known."""
+        if self.attributes is None:
+            return {}
+        return self.attributes.get(identity.actor_id, bearer) or {}
+
+    def inject(self, definition: dict, identity: Identity, bearer: str) -> dict:
+        """Adds injected_arguments for this user and hides them from the schema.
+        A tool whose attributes are unknown is not served, so it can never run
+        without its restriction (for example on every knowledge base)."""
+        mapping = self.config["injected_arguments"].get(definition["tool_id"])
+        if not mapping:
+            return definition
+        attributes = self.user_attributes(identity, bearer)
+        if any(attribute not in attributes for attribute in mapping.values()):
+            raise Denied(503, "attributes_unavailable")
+        injected = {argument: attributes[attribute] for argument, attribute in mapping.items()}
+        return dict(definition, injected_arguments=injected, input_schema=without_properties(definition["input_schema"], mapping))
 
     def check_tool_context(self, subject: dict, identity: Identity, body: dict, bearer: str, effect: bool = False) -> dict:
         definition = self.definition(subject, identity, body.get("tool_id"), bearer)

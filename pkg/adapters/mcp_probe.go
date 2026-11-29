@@ -63,23 +63,69 @@ type mcpProbeSession struct {
 // ListTools returns the tool names the server lists. The context bounds the
 // whole exchange.
 func (l *MCPToolLister) ListTools(ctx context.Context, endpoint string, header http.Header, limits pulse.MCPListLimits) (pulse.MCPToolList, error) {
-	s := &mcpProbeSession{lister: l, endpoint: endpoint, header: header}
-	b, e := s.post(ctx, rpcMessage(1, "initialize", map[string]any{"protocolVersion": orchestrator.MCPProtocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": mcpClientName, "version": "0.1.0"}}), mcpProbeControlBytes)
+	s, done, e := l.open(ctx, endpoint, header)
 	if e != nil {
 		return pulse.MCPToolList{}, e
 	}
-	if s.session != "" {
-		defer s.close(ctx)
+	defer done()
+	return s.tools(ctx, limits)
+}
+
+// ToolSchema returns the inputSchema the server lists for name, reading at
+// most limits pages and bytes. It fails when the tool is not listed within
+// them.
+func (l *MCPToolLister) ToolSchema(ctx context.Context, endpoint string, header http.Header, name string, limits pulse.MCPListLimits) (json.RawMessage, error) {
+	s, done, e := l.open(ctx, endpoint, header)
+	if e != nil {
+		return nil, e
+	}
+	defer done()
+	cursor, budget := "", limits.TotalBytes
+	for page := range limits.Pages {
+		b, e := s.post(ctx, rpcMessage(page+2, "tools/list", listParams(cursor)), min(limits.PageBytes, budget))
+		if e != nil {
+			return nil, e
+		}
+		budget -= len(b)
+		listed, next, e := decodeToolList(b)
+		if e != nil {
+			return nil, e
+		}
+		for _, tool := range listed {
+			if tool.Name == name {
+				return tool.Schema, nil
+			}
+		}
+		if cursor = next; cursor == "" || budget <= 0 {
+			break
+		}
+	}
+	return nil, fmt.Errorf("MCP tool %q not listed within the list limits", name)
+}
+
+// open initializes an MCP session; done closes it.
+func (l *MCPToolLister) open(ctx context.Context, endpoint string, header http.Header) (*mcpProbeSession, func(), error) {
+	s := &mcpProbeSession{lister: l, endpoint: endpoint, header: header}
+	b, e := s.post(ctx, rpcMessage(1, "initialize", map[string]any{"protocolVersion": orchestrator.MCPProtocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": mcpClientName, "version": "0.1.0"}}), mcpProbeControlBytes)
+	if e != nil {
+		return nil, nil, e
+	}
+	done := func() {
+		if s.session != "" {
+			s.close(ctx)
+		}
 	}
 	version, supported := negotiatedMCPVersion(b)
 	if !supported {
-		return pulse.MCPToolList{}, fmt.Errorf("unsupported MCP initialization")
+		done()
+		return nil, nil, fmt.Errorf("unsupported MCP initialization")
 	}
 	s.version = version
 	if _, e = s.post(ctx, rpcMessage(0, "notifications/initialized", nil), 0); e != nil {
-		return pulse.MCPToolList{}, e
+		done()
+		return nil, nil, e
 	}
-	return s.tools(ctx, limits)
+	return s, done, nil
 }
 
 // tools reads tools/list pages within limits. A page above the remaining byte
@@ -103,7 +149,9 @@ func (s *mcpProbeSession) tools(ctx context.Context, limits pulse.MCPListLimits)
 			return pulse.MCPToolList{}, e
 		}
 		room := limits.Tools - len(list.Names)
-		list.Names = append(list.Names, listed[:min(len(listed), room)]...)
+		for _, tool := range listed[:min(len(listed), room)] {
+			list.Names = append(list.Names, tool.Name)
+		}
 		if cursor = next; len(listed) > room || budget <= 0 || (cursor != "" && len(list.Names) == limits.Tools) {
 			break
 		}
@@ -134,27 +182,29 @@ func rpcMessage(id int, method string, params any) map[string]any {
 	return message
 }
 
-func decodeToolList(b []byte) ([]string, string, error) {
+// listedTool is one tools/list entry: its name and input schema.
+type listedTool struct {
+	Name   string          `json:"name"`
+	Schema json.RawMessage `json:"inputSchema"`
+}
+
+func decodeToolList(b []byte) ([]listedTool, string, error) {
 	var out struct {
 		Result struct {
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-			NextCursor string `json:"nextCursor"`
+			Tools      []listedTool `json:"tools"`
+			NextCursor string       `json:"nextCursor"`
 		} `json:"result"`
 		Error json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(b, &out) != nil || len(out.Error) > 0 {
 		return nil, "", fmt.Errorf("MCP tools/list failed")
 	}
-	names := make([]string, 0, len(out.Result.Tools))
 	for _, tool := range out.Result.Tools {
 		if !orchestrator.ValidText(tool.Name, mcpProbeToolNameSize) {
 			return nil, "", fmt.Errorf("MCP tool name invalid")
 		}
-		names = append(names, tool.Name)
 	}
-	return names, out.Result.NextCursor, nil
+	return out.Result.Tools, out.Result.NextCursor, nil
 }
 
 func (s *mcpProbeSession) request(ctx context.Context, method string, body io.Reader) (*http.Request, error) {

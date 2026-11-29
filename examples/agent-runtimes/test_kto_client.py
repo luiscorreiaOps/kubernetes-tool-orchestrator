@@ -26,6 +26,8 @@ class Script(BaseHTTPRequestHandler):
         Script.seen.append({"method": self.command, "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
         status, raw = Script.replies.pop(0)
         self.send_response(status)
+        if self.path == "/v1/execute-batch/events":
+            self.send_header("Content-Type", "application/x-ndjson")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -116,13 +118,19 @@ class ClientTest(unittest.TestCase):
                 self.kto.call("tool_orchestrator_execute_tool", {})
 
     def test_pulse_helpers(self):
-        Script.replies = [reply({"resources": []}), reply({"resources": []}), reply({"recommended": "m1"}), reply({"accepted": 1})]
+        Script.replies = [reply({"resources": []}), reply({"resources": []}), reply({"recommended": "m1"}), reply({"accepted": 1}), reply({"accepted": 1})]
         self.kto.pulse()
         self.kto.pulse(group="chat")
         self.assertEqual(self.kto.recommend("chat"), {"recommended": "m1"})
         self.kto.report("m1", "ok", 12.7)
         self.assertEqual([s["path"] for s in Script.seen], ["/v1/pulse", "/v1/pulse?group=chat", "/v1/pulse/recommend?group=chat", "/v1/pulse/report"])
         self.assertEqual(Script.seen[3]["body"], {"samples": [{"resource_id": "m1", "outcome": "ok", "latency_ms": 12}]})
+        Script.replies.insert(0, reply({"exhausted": False}))
+        self.assertEqual(self.kto.budget(), {"exhausted": False})
+        self.assertEqual(Script.seen[4]["path"], "/v1/budget")
+        Script.seen.pop()
+        self.kto.report("m1", "ok", 900, input_tokens=1200, output_tokens=300, cost_micros=4500)
+        self.assertEqual(Script.seen[4]["body"], {"samples": [{"resource_id": "m1", "outcome": "ok", "latency_ms": 900, "input_tokens": 1200, "output_tokens": 300, "cost_micros": 4500}]})
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ their schemas after a search. It never sees URLs, images, or credentials.
 | Kind | What KTO sends | What your tool returns |
 | --- | --- | --- |
 | HTTP | `POST {"name": "<remote_name>", "arguments": {...}}` | Any JSON value |
-| MCP | Streamable HTTP (JSON or event-stream responses; protocol 2025-11-25, 2025-06-18, or 2025-03-26): `initialize`, then `tools/call` with `remote_name` | A normal MCP tool result |
+| MCP | Streamable HTTP (JSON or event-stream responses; protocol 2025-11-25, 2025-06-18, or 2025-03-26): `initialize`, then `tools/call` with `remote_name` (sessions reused per context with the target's optional `session_pool`) | A normal MCP tool result |
 | CLI | A single-use pod running your reviewed image with `argv` | stdout, stderr, exit code |
 
 HTTP and MCP calls carry the verified context in headers: `X-Tenant-ID`,
@@ -89,6 +89,13 @@ service token in `Authorization`:
 | `/bindings` | the subject | `{"revision": "3", "tools": [{"tool_id": "crm_find_customer", "remote_name": "find_customer"}]}` |
 | `/metadata` | `{"subject": {...}, "tool_ids": ["crm_find_customer"]}` | `[{"tool_id": "crm_find_customer", "name": "...", "description": "...", "version": "1"}]` |
 | `/definition` | `{"subject": {...}, "tool_id": "crm_find_customer"}` | the full definition, as in option A |
+
+A definition may include `injected_arguments`, values your registry computes
+for the verified subject, for example `{"allowed_kb_ids": ["kb-1"]}` for a
+retrieval tool. KTO validates the model's arguments against the schema, then
+writes these values into them, replacing anything the model sent under the same
+name, and the policy and dispatch guard see the final arguments. Leave these
+properties out of the `input_schema` shown to the model.
 
 Targets (`targets` in the config) map the definition's `target` alias to a URL,
 so your registry never stores routable addresses. See
@@ -190,7 +197,8 @@ To call CLI tools through the API, add a `toolorchestrator` target with
 ## Checklist
 
 - [ ] The description says when to use the tool; search ranks by it.
-- [ ] The input schema is inline (no remote `$ref`) and as strict as possible.
+- [ ] The input schema is inline (no `$ref`, `$defs` or `$id`) and as strict as possible.
 - [ ] The tool checks access to its own records.
 - [ ] The tool answers within `timeout_seconds`, or large results are enabled.
 - [ ] Credentials use `secret_ref`, never a value in the definition.
+- [ ] For MCP tools, `catalog-admin contract-check` passes in the publication pipeline ([contract check](../features/catalog-administration.md#contract-check-before-publishing-a-tool)).

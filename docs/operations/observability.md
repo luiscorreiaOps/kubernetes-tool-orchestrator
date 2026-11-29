@@ -1,7 +1,8 @@
 # Observability
 
 Expose one small set of aggregate metrics and structured audit events. Avoid
-prompt/result collection, full request tracing, and identifiers in metric labels.
+prompt/result collection and request identifiers in metric labels; optional
+span export (below) carries one span per execution, never payloads.
 The metrics endpoint requires a separate bearer credential read from an
 operator-mounted token file. A normal runtime bearer is not automatically a
 telemetry credential. Restrict endpoint access through networking and collector
@@ -11,6 +12,14 @@ identity; do not expose it on a public ingress.
 | --- | --- |
 | `tool_orchestrator_execution_attempts_total{outcome}` | Attempts split by a fixed set of 12 outcomes |
 | `tool_orchestrator_execution_duration_seconds` | Aggregate execution-duration histogram |
+| `tool_orchestrator_tool_executions_total{tool,target,version,outcome}` | Executions per authorized tool, target alias and version. Only tools that passed authorization become labels; beyond 256 tools the rest share `tool="other"`, and beyond 4 versions of a tool the rest share `version="other"` |
+| `tool_orchestrator_tool_execution_duration_seconds{tool,target,version}` | Duration histogram per authorized tool and version, same bounds |
+| `tool_orchestrator_catalog_tools{state}`, `tool_orchestrator_catalog_ready`, `tool_orchestrator_catalog_revision_changes_total`, `tool_orchestrator_catalog_unavailable_total` | Kubernetes catalog: served and quarantined definitions, readiness, revision changes and failed reconciliations |
+| `tool_orchestrator_workspace_sessions_total{event}`, `tool_orchestrator_workspace_cleanup_failures_total`, `tool_orchestrator_workspace_transfer_bytes_total{direction}` | CLI controller workspaces: sessions `created`, `reused`, `reclaimed`, `discarded`; cleanup failures; uploaded and downloaded bytes |
+| `tool_orchestrator_workspace_snapshots_total{event}` | Durable workspaces: snapshots `saved`, `save_failed`, `restored`, `handoff`, `restore_failed` |
+| `tool_orchestrator_mcp_sessions_total{target,event}`, `tool_orchestrator_mcp_sessions_idle{target}` | MCP targets with `session_pool`: sessions `opened`, `reused`, `expired`, `evicted`, `not_found` (server forgot the session; reopened once); idle sessions kept |
+| `tool_orchestrator_tool_flag_checks_total{outcome}` | Fixed `allowed`, `denied`, `unavailable` checks; no tool/cohort labels. See [tool flags](../features/tool-flags.md). |
+| `tool_orchestrator_schema_cache_*` | Ten unlabelled series for hits, misses, compilation, eviction, expiry, bypass and resident occupancy; enabled only with [schema cache](../features/schema-compilation.md#aggregate-cache-metrics) |
 | `tool_orchestrator_active_executions` | Currently occupied execution slots |
 | `tool_orchestrator_admitted_executions` | Active plus queued work |
 | `tool_orchestrator_execution_capacity` | Configured slot capacity |
@@ -55,10 +64,12 @@ increased. Alert on sustained storage failures, capacity pressure, and uncertain
 outcomes using workload-appropriate thresholds.
 
 The 13 duration buckets and bounded outcome labels prevent cardinality growth
-with user count, catalog size, agent count, or conversations. Do not add user,
-tenant, tool ID, URL, or chat labels. The Pulse `resource` label is the one
-exception by design: it holds operator-configured resource ids (at most 64 plus
-`orchestrator`), never request data, so keep user data out of those ids. See
+with user count, agent count, or conversations. Do not add user, tenant, URL, or
+chat labels. A few labels hold catalog or operator identifiers, each bounded:
+`tool` (at most 256 tool IDs, then `other`), `version` (at most 4 per tool),
+`target` (operator target aliases) and the Pulse `resource` (operator-configured
+ids, at most 64 plus `orchestrator`). They never hold request data, so keep user
+data out of tool IDs, target aliases and resource ids. See
 [Pulse](../features/pulse.md). These metrics cover core execution attempts;
 HTTP rejection and node resource telemetry need ingress/cluster metrics as well.
 
@@ -98,3 +109,21 @@ labels from user input.
 Log access, purpose, retention, and deletion remain operator responsibilities.
 Redaction is conservative defense in depth; it does not prove that arbitrary
 free text has no PII or that a target applied record-level authorization.
+
+## Span export (OTLP)
+
+With `"otlp": {"endpoint": "https://<collector>/v1/traces"}` (for example a
+Datadog Agent with OTLP ingestion on port 4318; `allow_http: true` for a
+node-local agent), KTO sends one span per tool execution (`kto.tool.execute`)
+and workspace transfer (`kto.workspace.<operation>`) as OTLP/HTTP JSON through
+the outbound policy. Spans use the execution's `trace_id`, `span_id` and
+`parent_span_id` when [trace context](trace-context.md) is enabled (fresh IDs
+otherwise) and carry `kto.tool_id`, `kto.outcome`, `kto.invocation_id`,
+`kto.agent_id`, `kto.session_id` (the same bounded, masked values as audit
+events), `kto.target`, `kto.target_kind`, `kto.error_stage`, `kto.error_reason`,
+`kto.version` and `kto.result_bytes`; never arguments, results, prompts or credentials.
+`headers_file` holds `Name: value` lines (for example an API key), read on each
+export. Spans are batched (up to 64, every 2 seconds) from a 1,024-span queue;
+a full queue drops spans instead of slowing executions, and failed exports are
+not retried. `tool_orchestrator_otlp_spans_total{result="exported|dropped|failed"}`
+counts them.

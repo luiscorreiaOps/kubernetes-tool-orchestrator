@@ -33,6 +33,7 @@ const TargetKindCache = "cache"
 
 // auditReasons is the closed set of error_reason values.
 var auditReasons = map[string]bool{
+	"feature_flag_denied": true, "feature_flag_unavailable": true,
 	codeTimeout: true, codeOverloaded: true, codeForbidden: true, codeUnauthorized: true, codeVersionConflict: true,
 	codeInvalidArguments: true, "invalid_schema": true, codeLimitExceeded: true, codeUnavailable: true,
 	"execution_failed": true, ReasonDownstreamRejected: true, ReasonResponseTooLarge: true, ReasonInvalidResult: true, reasonInternal: true,
@@ -73,6 +74,7 @@ func AuditReason(err error) string {
 // executionTrace collects payload-free facts about one execution for its
 // audit event. Each Execute owns one trace; it is never shared across calls.
 type executionTrace struct {
+	flagRevision       string
 	targetKind, target string
 	queue, execution   *time.Duration
 	resultBytes        int

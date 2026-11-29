@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 	"time"
 )
@@ -45,4 +49,35 @@ func configuredCache(config *orchestrator.CacheConfig) (*orchestrator.CacheOptio
 		seconds = 5
 	}
 	return &orchestrator.CacheOptions{Entries: entries, Bytes: bytes, TTL: time.Duration(seconds) * time.Second}, nil
+}
+
+func configuredDispatchGuard(raw json.RawMessage) (orchestrator.DispatchGuard, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	p, err := parseDispatchGuard(raw)
+	if err != nil {
+		return nil, err
+	}
+	if p.Kind != "http" {
+		return nil, fmt.Errorf("dispatch guard kind must be http")
+	}
+	service, err := remote(p)
+	if err != nil {
+		return nil, err
+	}
+	return &adapters.DispatchGuard{Remote: service, RequireWriteApproval: p.RequireWriteApproval, RequireDurableAudit: p.RequireDurableAudit}, nil
+}
+
+func parseDispatchGuard(raw json.RawMessage) (providerConfig, error) {
+	var p providerConfig
+	if _, err := jsonlimit.Decode(raw, jsonlimit.Limits{Bytes: 64 << 10, Depth: 16, Nodes: 4096, Collection: 512, NumberBytes: 32, Exponent: 0}); err != nil {
+		return p, fmt.Errorf("invalid dispatch guard configuration")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&p) != nil {
+		return p, fmt.Errorf("invalid dispatch guard fields")
+	}
+	return p, nil
 }

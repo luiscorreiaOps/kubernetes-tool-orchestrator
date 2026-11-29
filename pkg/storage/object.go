@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"io"
@@ -14,6 +15,10 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrObjectNotFound is a read of an object the bucket does not hold, as
+// opposed to a denied or failed read.
+var ErrObjectNotFound = errors.New("object not found")
 
 // Capability is an expiring, exact-object presigned operation. The private
 // platform reuses its existing S3/S3-compatible, Azure, or Google credentials to
@@ -132,6 +137,9 @@ func (s *Object) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, e
 	}
 	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusNotFound {
+		return nil, ErrObjectNotFound
+	}
 	encoding := response.Header.Get("Content-Encoding")
 	if response.StatusCode != 200 || response.ContentLength > MaxObjectBytes || (encoding != "" && encoding != "identity") {
 		return nil, fmt.Errorf("object read denied or exceeded")

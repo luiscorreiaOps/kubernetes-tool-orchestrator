@@ -131,11 +131,11 @@ func TestProbeLoopStopsWhenHeaderFileBlocks(t *testing.T) {
 	r, job := probeRegistry(t, ProbeConfig{Type: ProbeHTTP, URL: "https://example.com", Headers: map[string]HeaderValue{"Authorization": {File: fifo}}}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	done := make(chan Outcome, 1)
+	done := make(chan probeResult, 1)
 	go func() { done <- r.prober.execute(ctx, job) }()
 	select {
 	case got := <-done:
-		if got != OutcomeError {
+		if got.outcome != OutcomeError || got.cause != CauseCredentialFile {
 			t.Fatal(got)
 		}
 	case <-time.After(3 * time.Second):

@@ -24,6 +24,11 @@ type ReportSample struct {
 	Outcome    string     `json:"outcome"`
 	LatencyMS  int64      `json:"latency_ms"`
 	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	// Optional usage of the call, for example model tokens and cost in
+	// millionths of the deployment's currency unit.
+	InputTokens  int64 `json:"input_tokens,omitempty"`
+	OutputTokens int64 `json:"output_tokens,omitempty"`
+	CostMicros   int64 `json:"cost_micros,omitempty"`
 }
 
 // Report validates every sample first and records them only when all are
@@ -71,6 +76,9 @@ func (r *Registry) reportSample(from Reporter, in ReportSample, now time.Time) (
 	if !ok || in.LatencyMS < 0 || in.LatencyMS > MaxReportLatency.Milliseconds() {
 		return nil, sample{}, &Error{Code: codeInvalid, Message: "report outcome or latency_ms is invalid"}
 	}
+	if !within(in.InputTokens, MaxReportTokens) || !within(in.OutputTokens, MaxReportTokens) || !within(in.CostMicros, MaxReportCostMicros) {
+		return nil, sample{}, &Error{Code: codeInvalid, Message: "report usage is invalid: tokens 0..10000000, cost_micros 0..1000000000"}
+	}
 	latency := time.Duration(in.LatencyMS) * time.Millisecond
 	at := now
 	if in.ObservedAt != nil {
@@ -79,5 +87,8 @@ func (r *Registry) reportSample(from Reporter, in ReportSample, now time.Time) (
 	if at.Before(now.Add(-res.window)) || at.After(now.Add(MaxFutureSkew)) {
 		return nil, sample{}, &Error{Code: codeInvalid, Message: "report observed_at is outside the window"}
 	}
-	return res, sample{at: at, latency: latency, outcome: outcome}, nil
+	usage := Usage{InputTokens: uint64(in.InputTokens), OutputTokens: uint64(in.OutputTokens), CostMicros: uint64(in.CostMicros)}
+	return res, sample{at: at, latency: latency, outcome: outcome, usage: usage}, nil
 }
+
+func within(value, limit int64) bool { return value >= 0 && value <= limit }

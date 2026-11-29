@@ -74,6 +74,7 @@ func (s *Server) pulseReport(w http.ResponseWriter, r *http.Request, subject Sub
 		}
 		return e
 	}
+	s.Core.reportUsage(subject, in.Samples)
 	send(w, 200, map[string]int{"accepted": accepted})
 	return nil
 }

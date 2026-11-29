@@ -15,6 +15,20 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 
 // Configuration files contain references/metadata, never credential values.
 type ServiceConfig struct {
+	ToolFlags          json.RawMessage `json:"tool_flags,omitempty"`
+	BatchEventsEnabled bool            `json:"batch_events_enabled,omitempty"`
+	// OTLP exports execution spans to an OpenTelemetry endpoint.
+	OTLP *OTLPConfig `json:"otlp,omitempty"`
+	// RevocationCheckSeconds rechecks running executions and cancels revoked ones (0 disables).
+	RevocationCheckSeconds int `json:"revocation_check_seconds,omitempty"`
+	// SessionBudget caps model usage reported per chat.
+	SessionBudget *SessionBudgetOptions `json:"session_budget,omitempty"`
+	// SearchRankByOutcomes weights search ranking by observed tool reliability.
+	SearchRankByOutcomes bool `json:"search_rank_by_outcomes,omitempty"`
+	// AuditRequired refuses executions whose audit event cannot be queued.
+	AuditRequired       bool                `json:"audit_required,omitempty"`
+	SchemaCache         *SchemaCacheConfig  `json:"schema_cache,omitempty"`
+	TraceContext        *TraceContextConfig `json:"trace_context,omitempty"`
 	Listen              string              `json:"listen"`
 	MetricsTokenFile    string              `json:"metrics_token_file,omitempty"`
 	Mode                string              `json:"mode"`
@@ -22,6 +36,7 @@ type ServiceConfig struct {
 	Auth                json.RawMessage     `json:"auth"`
 	Credentials         json.RawMessage     `json:"credentials,omitempty"`
 	Policy              json.RawMessage     `json:"policy,omitempty"`
+	DispatchGuard       json.RawMessage     `json:"dispatch_guard,omitempty"`
 	ResultCache         *CacheConfig        `json:"result_cache,omitempty"`
 	Targets             json.RawMessage     `json:"targets"`
 	CLI                 json.RawMessage     `json:"cli"`
@@ -60,4 +75,13 @@ type CacheConfig struct {
 	Entries    int  `json:"entries"`
 	Bytes      int  `json:"bytes"`
 	TTLSeconds int  `json:"ttl_seconds"`
+}
+
+// SchemaCacheConfig enables bounded, identity-scoped compilation reuse only.
+type SchemaCacheConfig struct {
+	Enabled          bool `json:"enabled"`
+	Entries          int  `json:"entries,omitempty"`
+	SchemaBytes      int  `json:"schema_bytes,omitempty"`
+	PerTenantEntries int  `json:"per_tenant_entries,omitempty"`
+	TTLSeconds       int  `json:"ttl_seconds,omitempty"`
 }

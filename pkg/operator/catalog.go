@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"sync/atomic"
@@ -99,6 +100,9 @@ type Catalog struct {
 	state    atomic.Pointer[catalogState]
 	now      func() time.Time
 	Observe  func(Event)
+
+	revisionChanges atomic.Uint64
+	unavailable     atomic.Uint64
 }
 
 var namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
@@ -152,6 +156,7 @@ func (c *Catalog) ReconcileOnce(ctx context.Context) error {
 	}
 	if e != nil {
 		c.state.Store(nil)
+		c.unavailable.Add(1)
 		c.observe("catalog_unavailable", 0)
 		return fmt.Errorf("Kubernetes catalog unavailable or invalid")
 	}
@@ -176,6 +181,9 @@ func (c *Catalog) publish(snapshot Snapshot) error {
 	sum := sha256.Sum256(encoded)
 	state := &catalogState{tools: tools, revision: hex.EncodeToString(sum[:]), refreshed: c.now(), rejected: rejected}
 	previous := c.state.Swap(state)
+	if previous != nil && previous.revision != state.revision {
+		c.revisionChanges.Add(1)
+	}
 	if previous == nil || previous.revision != state.revision || previous.rejected != state.rejected {
 		c.observe("catalog_applied", len(tools))
 	}
@@ -344,4 +352,22 @@ func (c *Catalog) Definition(_ context.Context, s orchestrator.Subject, id strin
 	}
 	d.Schema = append(json.RawMessage(nil), d.Schema...)
 	return d, nil
+}
+
+// WriteMetrics exposes the catalog state: served and quarantined definitions,
+// revision changes (a tool published, changed or removed) and failed
+// reconciliations. No label carries a tool, tenant or schema.
+func (c *Catalog) WriteMetrics(w io.Writer) {
+	served, ready := 0, 0
+	if state := c.state.Load(); state != nil {
+		served = len(state.tools)
+	}
+	if c.Ready() {
+		ready = 1
+	}
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_catalog_tools gauge\ntool_orchestrator_catalog_tools{state=\"served\"} %d\ntool_orchestrator_catalog_tools{state=\"quarantined\"} %d\n"+
+		"# TYPE tool_orchestrator_catalog_ready gauge\ntool_orchestrator_catalog_ready %d\n"+
+		"# TYPE tool_orchestrator_catalog_revision_changes_total counter\ntool_orchestrator_catalog_revision_changes_total %d\n"+
+		"# TYPE tool_orchestrator_catalog_unavailable_total counter\ntool_orchestrator_catalog_unavailable_total %d\n",
+		served, c.Rejected(), ready, c.revisionChanges.Load(), c.unavailable.Load())
 }

@@ -5,7 +5,7 @@ The default Pod backend does not require these permissions. It reuses the same
 session namespace, isolated runtime, resource budgets, user slots, and Pod
 admission; it does not install an unrestricted Kubernetes batch executor.
 
-## Enable in two stages
+## Enable in stages
 
 1. Install the common security base, independently managed approved-image
    ConfigMap, and reviewed session node/runtime prerequisites. Keep the Job

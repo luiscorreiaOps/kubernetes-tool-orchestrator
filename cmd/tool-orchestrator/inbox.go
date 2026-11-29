@@ -39,7 +39,7 @@ func attachInbox(c orchestrator.ServiceConfig, server *orchestrator.Server) erro
 		return e
 	}
 	server.InvocationHandler = service.Handle
-	server.ExtraMetrics = service.Metrics
+	server.ExtraMetrics = combineMetrics(server.ExtraMetrics, service.Metrics)
 	server.Background = combineBackground(server.Background, service.Run)
 	server.Cleanup = func() { _ = service.Close() }
 	return nil

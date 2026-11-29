@@ -54,7 +54,7 @@ func (k *KubernetesCLI) reconcileLoop(ctx context.Context, ticks <-chan time.Tim
 
 func (k *KubernetesCLI) reconcileRound(ctx context.Context) {
 	start := time.Now()
-	work, cancel := context.WithTimeout(ctx, 5*time.Second)
+	work, cancel := context.WithTimeout(ctx, k.reconcileBudget())
 	defer cancel()
 	count, e := k.ReconcileOnce(work)
 	if ctx.Err() != nil || k.Maintenance == nil {
@@ -70,6 +70,9 @@ func (k *KubernetesCLI) reconcileRound(ctx context.Context) {
 }
 
 func (k *KubernetesCLI) ReconcileOnce(ctx context.Context) (int, error) {
+	if k.Config.Workspace != nil {
+		return k.reconcileWorkspaces(ctx)
+	}
 	count, err := k.reconcilePodsOnce(ctx)
 	if err != nil {
 		return count, err
@@ -195,4 +198,13 @@ func (k *KubernetesCLI) reclaimInventoryItem(ctx context.Context, item sessionMe
 	}
 	removed, err = k.reclaimMetadata(ctx, item.Name, item.Labels[sessionOwnerLabel], item)
 	return removed, true, err
+}
+
+// reconcileBudget bounds one reconcile round. Durable workspaces archive and
+// store each reclaimed pod first, which needs more than the plain cleanup.
+func (k *KubernetesCLI) reconcileBudget() time.Duration {
+	if k.durable != nil {
+		return durableReconcileBudget
+	}
+	return 5 * time.Second
 }

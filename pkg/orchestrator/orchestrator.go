@@ -59,6 +59,11 @@ type Definition struct {
 	RemoteName string          `json:"remote_name"`
 	SecretRef  string          `json:"secret_ref,omitempty"`
 	Effect     string          `json:"effect"`
+	// InjectedArguments are set by the registry for the verified subject (for
+	// example the knowledge bases a user may search). KTO writes them into the
+	// arguments after schema validation, replacing any value the model sent;
+	// the registry should leave them out of the schema shown to the model.
+	InjectedArguments map[string]json.RawMessage `json:"injected_arguments,omitempty"`
 }
 
 // Discovered is safe to return to a model. Selected schemas are visible so it
@@ -99,21 +104,26 @@ type Policy interface {
 	Authorize(context.Context, Subject, Definition, json.RawMessage) error
 }
 type Event struct {
-	Component     string    `json:"component"`
-	Timestamp     time.Time `json:"timestamp"`
-	InvocationID  string    `json:"invocation_id"`
-	TenantID      string    `json:"tenant_id"`
-	ActorID       string    `json:"actor_id"`
-	AgentID       string    `json:"agent_id"`
-	SessionID     string    `json:"session_id"`
-	ToolID        string    `json:"tool_id"`
-	Version       string    `json:"version"`
-	TaskID        string    `json:"task_id,omitempty"`
-	ParentTaskID  string    `json:"parent_task_id,omitempty"`
-	Outcome       string    `json:"outcome"`
-	DurationMS    int64     `json:"duration_ms"`
-	ExitCode      *int      `json:"exit_code,omitempty"`
-	ResourceCount int       `json:"resource_count,omitempty"`
+	FeatureFlagRevision string    `json:"feature_flag_revision,omitempty"`
+	BatchID             string    `json:"batch_id,omitempty"`
+	TraceID             string    `json:"trace_id,omitempty"`
+	SpanID              string    `json:"span_id,omitempty"`
+	ParentSpanID        string    `json:"parent_span_id,omitempty"`
+	Component           string    `json:"component"`
+	Timestamp           time.Time `json:"timestamp"`
+	InvocationID        string    `json:"invocation_id"`
+	TenantID            string    `json:"tenant_id"`
+	ActorID             string    `json:"actor_id"`
+	AgentID             string    `json:"agent_id"`
+	SessionID           string    `json:"session_id"`
+	ToolID              string    `json:"tool_id"`
+	Version             string    `json:"version"`
+	TaskID              string    `json:"task_id,omitempty"`
+	ParentTaskID        string    `json:"parent_task_id,omitempty"`
+	Outcome             string    `json:"outcome"`
+	DurationMS          int64     `json:"duration_ms"`
+	ExitCode            *int      `json:"exit_code,omitempty"`
+	ResourceCount       int       `json:"resource_count,omitempty"`
 	// Resource, FromState, ToState and Reason describe a pulse state change.
 	Resource  string `json:"resource,omitempty"`
 	FromState string `json:"from_state,omitempty"`
@@ -136,16 +146,34 @@ type Event struct {
 	// carry downstream text.
 	ErrorStage  string `json:"error_stage,omitempty"`
 	ErrorReason string `json:"error_reason,omitempty"`
+	// Operation is upload, download or list for a workspace-file event.
+	Operation string `json:"operation,omitempty"`
 }
 
 // Observers receive neither credentials, arguments nor tool output.
 type Observer interface{ Observe(Event) }
 type Options struct {
-	Registry               Registry
-	Credentials            Credentials
-	Executor               Executor
-	Observer               Observer
+	ToolFlags         ToolFlags
+	RequiredFlagTools []string
+	SchemaCache       *SchemaCacheOptions
+	TraceContext      bool
+	Registry          Registry
+	Credentials       Credentials
+	Executor          Executor
+	Observer          Observer
+	// RevocationCheck rechecks running executions this often and cancels those
+	// whose access was removed (0 disables, at most 60 seconds).
+	RevocationCheck time.Duration
+	// SessionBudget caps model usage reported per chat; requires Pulse.
+	SessionBudget *SessionBudgetOptions
+	// RankByOutcomes orders search results by text relevance weighted by each
+	// tool's observed target failures on this replica.
+	RankByOutcomes bool
+	// AuditRequired refuses an execution when its audit event cannot be
+	// reserved; Observer must implement AuditReserver.
+	AuditRequired          bool
 	Policy                 Policy
+	DispatchGuard          DispatchGuard
 	ResultCache            *CacheOptions
 	CacheAuthorizer        CacheAuthorizer
 	Concurrency, QueueSize int
@@ -162,18 +190,25 @@ type Options struct {
 	Pulse *pulse.Registry
 }
 type Core struct {
-	closed             atomic.Bool
-	closeOnce          sync.Once
-	options            Options
-	cache              *resultCache
-	large              *largeResults
-	slots, pending     chan struct{}
-	taskWorkers        chan struct{}
-	actors             *actorAdmission
-	requests, failures atomic.Uint64
-	outcomes           [12]atomic.Uint64
-	durations          [13]atomic.Uint64
-	durationNS         atomic.Uint64
+	flagNow                                  func() time.Time
+	requiredFlags                            map[string]bool
+	flagAllowed, flagDenied, flagUnavailable atomic.Uint64
+	schemas                                  *schemaCache
+	closed                                   atomic.Bool
+	closeOnce                                sync.Once
+	options                                  Options
+	cache                                    *resultCache
+	large                                    *largeResults
+	slots, pending                           chan struct{}
+	taskWorkers                              chan struct{}
+	actors                                   *actorAdmission
+	requests, failures                       atomic.Uint64
+	toolMetrics                              *toolMetrics
+	budget                                   *sessionBudget
+	running                                  runningSet
+	outcomes                                 [12]atomic.Uint64
+	durations                                [13]atomic.Uint64
+	durationNS                               atomic.Uint64
 }
 type Error struct {
 	Code    string
@@ -213,8 +248,35 @@ func New(o Options) (*Core, error) {
 	if o.Registry == nil || o.Executor == nil {
 		return nil, fmt.Errorf("registry and executor required")
 	}
+	if o.RevocationCheck < 0 || o.RevocationCheck > maxRevocationCheck {
+		return nil, fmt.Errorf("revocation check interval must be 0..60 seconds")
+	}
+	if o.SessionBudget != nil && o.Pulse == nil {
+		return nil, fmt.Errorf("session_budget needs pulse: usage arrives with pulse reports")
+	}
+	budget, budgetError := newSessionBudget(o.SessionBudget)
+	if budgetError != nil {
+		return nil, budgetError
+	}
+	if _, reserves := o.Observer.(AuditReserver); o.AuditRequired && !reserves {
+		return nil, fmt.Errorf("audit_required needs an audit queue that reserves capacity")
+	}
+	requiredFlags := map[string]bool{}
+	if len(o.RequiredFlagTools) > MaxTools {
+		return nil, fmt.Errorf("too many flag-controlled tools")
+	}
+	for _, id := range o.RequiredFlagTools {
+		if !ValidText(id, MaxIdentifierBytes) || requiredFlags[id] {
+			return nil, fmt.Errorf("invalid flag-controlled tool ID")
+		}
+		requiredFlags[id] = true
+	}
 	o = withDefaults(o)
 	if e := validateLimits(o); e != nil {
+		return nil, e
+	}
+	schemas, e := newSchemaCache(o.SchemaCache)
+	if e != nil {
 		return nil, e
 	}
 	cache, e := configuredResultCache(o)
@@ -227,7 +289,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{running: runningSet{all: map[uint64]runningExecution{}}, budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -311,6 +373,11 @@ func bound(b AgentBindings, id string) (Binding, bool) {
 	return Binding{}, false
 }
 func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
+	if c.options.ToolFlags != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.options.Timeout)
+		defer cancel()
+	}
 	b, e := c.bindings(ctx, s)
 	if e != nil {
 		return nil, e
@@ -328,6 +395,12 @@ func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
 			return nil, fail(codeLimitExceeded, "catalog metadata entry invalid or oversized")
 		}
 		if _, ok := bound(b, t.ID); ok {
+			if err := c.checkToolFlags(ctx, s, t); err != nil {
+				if Code(err) == codeForbidden {
+					continue
+				}
+				return nil, err
+			}
 			out = append(out, t)
 		}
 	}
@@ -338,6 +411,11 @@ func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
 var terms = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
 func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) ([]Discovered, error) {
+	if c.options.ToolFlags != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.options.Timeout)
+		defer cancel()
+	}
 	if strings.TrimSpace(query) == "" || len(query) > 1024 || limit < 1 || limit > 5 {
 		return nil, fail(codeInvalidArguments, "query required; limit must be 1..5")
 	}
@@ -345,7 +423,11 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 	if e != nil {
 		return nil, e
 	}
-	matches := rankEntries(entries, query)
+	var weight func(Entry) float64
+	if c.options.RankByOutcomes {
+		weight = func(e Entry) float64 { return c.toolMetrics.reliability(AuditID(e.ID)) }
+	}
+	matches := rankEntries(entries, query, weight)
 	out := []Discovered{}
 	budget := len(`{"tools":[]}`)
 	for i := 0; i < len(matches) && i < limit; i++ {
@@ -356,8 +438,11 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 		if d.ID != matches[i].entry.ID || d.Version != matches[i].entry.Version {
 			return nil, fail(codeVersionConflict, "catalog changed; repeat discovery")
 		}
-		if ValidateSchema(d.Schema) != nil {
-			return nil, fail("invalid_schema", "selected schema invalid or oversized")
+		if e = c.checkToolFlags(ctx, s, d.Entry); e != nil {
+			return nil, e
+		}
+		if _, e = c.compiledSchema(ctx, s, d); e != nil {
+			return nil, schemaValidationFailure(e, "selected schema invalid or oversized")
 		}
 		encoded, _ := json.Marshal(Discovered{Entry: d.Entry, Schema: d.Schema})
 		itemBytes := len(encoded) + 1
@@ -393,7 +478,7 @@ func compileSchema(schema json.RawMessage) (*gojsonschema.Schema, error) {
 	loader := gojsonschema.NewSchemaLoader()
 	loader.Draft = gojsonschema.Draft7
 	loader.AutoDetect = false
-	compiled, e := loader.Compile(gojsonschema.NewBytesLoader(schema))
+	compiled, e := loader.Compile(gojsonschema.NewRawLoader(node))
 	if e != nil {
 		return nil, fmt.Errorf("registered schema compilation failed")
 	}
@@ -409,9 +494,18 @@ type Call struct {
 func (c *Core) Execute(ctx context.Context, s Subject, call Call) (output json.RawMessage, err error) {
 	started := time.Now()
 	ctx, _ = withInvocation(ctx)
+	if c.options.TraceContext {
+		ctx = withInvocationTraceContext(ctx)
+	}
 	ctx, trace := withTrace(ctx)
 	c.requests.Add(1)
-	defer func() { c.observeExecution(ctx, started, s, call, trace, output, err) }()
+	emit, e := c.auditEmitter()
+	if e != nil {
+		c.failures.Add(1)
+		c.record(Code(e), time.Since(started))
+		return nil, e
+	}
+	defer func() { c.observeExecution(ctx, started, s, call, trace, output, err, emit) }()
 	if ctx.Err() != nil {
 		return nil, staged(ctx, StageAdmission, fail(codeTimeout, executionDeadlineMessage))
 	}
@@ -422,18 +516,48 @@ func (c *Core) Execute(ctx context.Context, s Subject, call Call) (output json.R
 	defer cancel()
 	return c.executeTool(work, s, call)
 }
-func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subject, call Call, trace *executionTrace, output json.RawMessage, err error) {
+
+// AuditReserver is an audit sink that can hold capacity for an event before
+// the action it records runs.
+type AuditReserver interface {
+	Reserve() (func(Event), bool)
+}
+
+// auditEmitter returns how the execution event is emitted. With AuditRequired
+// it reserves audit capacity first and refuses the execution when none is
+// available, so no execution runs without its event.
+func (c *Core) auditEmitter() (func(Event), error) {
+	if c.options.Observer == nil {
+		return nil, nil
+	}
+	if !c.options.AuditRequired {
+		return c.options.Observer.Observe, nil
+	}
+	emit, ok := c.options.Observer.(AuditReserver).Reserve()
+	if !ok {
+		return nil, fail(codeUnavailable, "audit capacity unavailable; execution refused")
+	}
+	return emit, nil
+}
+
+func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subject, call Call, trace *executionTrace, output json.RawMessage, err error, emit func(Event)) {
 	outcome := "ok"
 	if err != nil {
 		outcome = Code(err)
 		c.failures.Add(1)
 	}
 	c.record(outcome, time.Since(started))
+	if trace.target != "" {
+		c.toolMetrics.record(AuditID(call.ToolID), trace.target, AuditID(call.Version), outcome, time.Since(started))
+	}
 	if c.options.Observer != nil {
 		taskID, parentTaskID := taskAuditIDs(ctx)
 		event := Event{Component: "tool-execution", Timestamp: time.Now().UTC(), InvocationID: InvocationID(ctx), TenantID: AuditID(s.TenantID), ActorID: AuditID(s.ActorID), AgentID: AuditID(s.AgentID), SessionID: AuditID(s.SessionID), ToolID: AuditID(call.ToolID), Version: AuditID(call.Version), TaskID: taskID, ParentTaskID: parentTaskID, Outcome: metricOutcomes[outcomeIndex(outcome)], DurationMS: time.Since(started).Milliseconds()}
+		event.FeatureFlagRevision = trace.flagRevision
+		event.BatchID, _ = ctx.Value(batchEventKey{}).(string)
+		event.TraceID, event.SpanID, event.ParentSpanID = TraceContextIDs(ctx)
 		trace.apply(&event, output, err)
-		c.options.Observer.Observe(event)
+		emit(event)
 	}
 }
 func (c *Core) authorizedDefinition(ctx context.Context, s Subject, call Call) (Definition, Binding, string, error) {
@@ -456,6 +580,9 @@ func (c *Core) authorizedDefinition(ctx context.Context, s Subject, call Call) (
 		return Definition{}, Binding{}, "", fail(codeForbidden, "individual remote tool is not bound to product agent")
 	}
 
+	if e = c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return Definition{}, Binding{}, "", e
+	}
 	return d, binding, bindings.Revision, nil
 }
 func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawMessage, error) {
@@ -468,6 +595,11 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 	}
 	trace := traceOf(ctx)
 	trace.bind(c, d)
+	if c.budget != nil {
+		if e = c.budget.check(s); e != nil {
+			return nil, staged(ctx, StageAdmission, e)
+		}
+	}
 	queued := time.Now()
 	release, e := c.admit(ctx, s)
 	trace.queue = elapsedSince(queued)
@@ -475,7 +607,13 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 		return nil, staged(ctx, StageAdmission, e)
 	}
 	defer release()
-	if e = validateCallArguments(d, call.Arguments); e != nil {
+	if e = c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return nil, e
+	}
+	if e = c.validateArguments(ctx, s, d, call.Arguments); e != nil {
+		return nil, staged(ctx, StageValidation, e)
+	}
+	if call.Arguments, e = injectArguments(d, call.Arguments); e != nil {
 		return nil, staged(ctx, StageValidation, e)
 	}
 	if e = c.recheckBinding(ctx, s, d, binding, revision); e != nil {
@@ -534,14 +672,36 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e := authorizeTask(ctx, c, s, d.ID); e != nil {
 		return nil, staged(ctx, StageAuthorization, e)
 	}
+	if e := c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return nil, e
+	}
+	expires, guardError := c.authorizeDispatch(ctx, s, d, args)
+	if guardError != nil {
+		return nil, guardError
+	}
 	if checkpoint, ok := ctx.Value(dispatchCheckpointKey{}).(func(context.Context) error); ok {
 		if e := checkpoint(ctx); e != nil {
 			return nil, staged(ctx, StageDispatch, fail(codeUnavailable, "dispatch checkpoint could not be committed"))
 		}
 	}
+	if e := checkDispatchDeadline(ctx, expires); e != nil {
+		return nil, e
+	}
+	if e := c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return nil, e
+	}
+	if streamer, ok := c.resultStreamer(d.Target); ok {
+		return c.executeStreaming(ctx, s, d, args, credential, streamer)
+	}
 	started := time.Now()
-	output, e := c.options.Executor.Execute(ctx, s, d, args, credential)
+	dispatch, unwatch := c.watchRevocation(ctx, s, d)
+	output, e := c.options.Executor.Execute(dispatch, s, d, args, credential)
+	revoked := errors.Is(context.Cause(dispatch), errRevoked)
+	unwatch()
 	traceOf(ctx).execution = elapsedSince(started)
+	if revoked {
+		return nil, staged(ctx, StageAuthorization, fail(codeForbidden, errRevoked.Error()))
+	}
 	c.recordPulse(ctx, d.Target, started, e)
 	if ctx.Err() != nil {
 		return nil, staged(ctx, StageDownstream, fail(codeTimeout, "tool execution timed out"))
@@ -605,7 +765,13 @@ func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMess
 	if !json.Valid(output) {
 		return nil, DownstreamError(ReasonInvalidResult, invalidResultMessage)
 	}
+	select {
+	case c.large.masking <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fail(codeTimeout, "large result redaction deadline reached")
+	}
 	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, credential)
+	<-c.large.masking
 	trace := traceOf(ctx)
 	trace.large, trace.resultBytes = true, len(body)
 	return c.large.envelope(ref, body), nil
@@ -640,14 +806,16 @@ func (c *Core) LargeResultPeer(ctx context.Context, address string) bool {
 
 type rankedEntry struct {
 	entry Entry
-	score int
+	score float64
 }
 
-func rankEntries(entries []Entry, query string) []rankedEntry {
+// rankEntries orders entries by text relevance, multiplied by weight(entry)
+// when weight is not nil (for example the tool's observed reliability).
+func rankEntries(entries []Entry, query string, weight func(Entry) float64) []rankedEntry {
 	matches := []rankedEntry{}
 	queryTerms := terms.FindAllString(strings.ToLower(query), -1)
 	for _, t := range entries {
-		score := 0
+		score := 0.0
 		name, description := strings.ToLower(t.Name), strings.ToLower(t.Description)
 		for _, term := range queryTerms {
 			if strings.Contains(name, term) {
@@ -656,6 +824,9 @@ func rankEntries(entries []Entry, query string) []rankedEntry {
 			if strings.Contains(description, term) {
 				score++
 			}
+		}
+		if score > 0 && weight != nil {
+			score *= weight(t)
 		}
 		if score > 0 {
 			matches = append(matches, rankedEntry{t, score})
@@ -675,12 +846,16 @@ func validateCallArguments(d Definition, argumentsJSON json.RawMessage) error {
 	if schemaError != nil {
 		return fail("invalid_schema", "tool schema unavailable")
 	}
+	return validateCompiledArguments(compiled, argumentsJSON)
+}
+
+func validateCompiledArguments(compiled *gojsonschema.Schema, argumentsJSON json.RawMessage) error {
 	arguments, decodeError := decodeDocument(argumentsJSON)
 	count := 0
 	if decodeError != nil || !boundedJSON(arguments, 0, &count, false) {
 		return fail(codeInvalidArguments, "argument structure exceeds supported envelope")
 	}
-	v, e := compiled.Validate(gojsonschema.NewBytesLoader(argumentsJSON))
+	v, e := compiled.Validate(gojsonschema.NewRawLoader(arguments))
 	if e != nil || !v.Valid() {
 		return fail(codeInvalidArguments, "arguments do not match selected schema")
 	}

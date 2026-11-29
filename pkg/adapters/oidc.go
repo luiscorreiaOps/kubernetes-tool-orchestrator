@@ -212,18 +212,36 @@ func (a *OIDCAuth) subject(claims map[string]any) (orchestrator.Subject, error) 
 	if e := checkTimes(claims, a.now(), a.skew); e != nil {
 		return orchestrator.Subject{}, e
 	}
-	if !a.hasRequiredGroups(claims[a.groupsClaim]) {
+	if !a.hasRequiredGroups(oidcClaim(claims, a.groupsClaim)) {
 		return orchestrator.Subject{}, errOIDCGroups
 	}
 	tenant := a.tenant
 	if a.tenantClaim != "" {
-		tenant, _ = claims[a.tenantClaim].(string)
+		tenant, _ = oidcClaim(claims, a.tenantClaim).(string)
 	}
-	actor, _ := claims[a.actorClaim].(string)
+	actor, _ := oidcClaim(claims, a.actorClaim).(string)
 	if !validOIDCText(tenant, orchestrator.MaxIdentifierBytes) || !validOIDCText(actor, orchestrator.MaxIdentifierBytes) {
 		return orchestrator.Subject{}, errOIDCClaim
 	}
 	return orchestrator.Subject{TenantID: tenant, ActorID: actor}, nil
+}
+
+// oidcClaim prefers an exact claim name before traversing a configured dotted
+// path. A present literal value, including null, never falls back to a nested
+// claim with different authorization semantics.
+func oidcClaim(claims map[string]any, path string) any {
+	if value, ok := claims[path]; ok {
+		return value
+	}
+	var value any = claims
+	for _, key := range strings.Split(path, ".") {
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		value = object[key]
+	}
+	return value
 }
 
 func audienceContains(value any, audience string) bool {

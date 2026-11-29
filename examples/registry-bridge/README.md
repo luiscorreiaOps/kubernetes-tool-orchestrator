@@ -120,6 +120,15 @@ on a container partitioned by `/PK` (parameterized, never concatenated):
 allowed = ((user ∪ roles ∪ custom) ∩ agent) ∪ public
 ```
 
+With `attributes` configured, organizational attributes of the user can be
+principals too, for example `"subject_templates": ["USER#{sub}", "ROLE#{group}",
+"BU#{bu}", "SQUAD#{squad}"]`. The bridge reads them from `attributes.url` (for
+example the platform's `/user/me`) with the user bearer, takes each configured
+field by dot path (a string, number or list), caches them per bearer and
+remembers them per user for calls without a bearer (`cache_seconds`). An
+attribute is fetched only when a template or an injected argument uses it; a
+failed fetch denies the request instead of dropping the principal.
+
 A user grant without an agent grant is denied; an agent grant without a user,
 role, or custom grant is denied; a public grant is allowed for everyone. Keys,
 prefix, attribute names, and templates are configurable (`access.*`).
@@ -184,7 +193,7 @@ target's `credential_headers`:
 | --- | --- |
 | Interceptor or policy reads the user token from a header, other inbound auth not bearer-based | `["X-User-Token"]` |
 | JWT inbound auth and the interceptor also reads `X-User-Token` | `["Authorization", "X-User-Token"]` (`Authorization` is sent as `Bearer <token>`) |
-| Cloud request signing (for example IAM SigV4) | not supported by KTO directly; use option B |
+| IAM (SigV4) inbound auth | `["X-User-Token"]` plus `"aws_sigv4": {"service": "bedrock-agentcore", "region": "<region>"}` on the target, with workload identity on the KTO service account |
 
 KTO accepts JSON or `text/event-stream` answers from the gateway and negotiates
 MCP protocol versions `2025-11-25`, `2025-06-18`, and `2025-03-26`. Methods
@@ -257,7 +266,7 @@ in `config.aws.example.json` and `config.azure.example.json`.
 | `azure.cosmos` | `endpoint` (https), `database`, `containers` (`partition_key` per container: default `/id`, the access container must use `/<access.partition_attribute>`), `consistency_level`, `timeout_seconds`, `page_size`. |
 | `azure.functions` | `auth` (`entra` with `scope`, or `function_key` with `key_file`), `context_header`. |
 | `tables.tools` | Table (or container) name and key of the catalog. |
-| `tables.agents` | Table, key, `tool_ids_path`, `mcp_bindings_path` (dot paths for nested attributes), optional `active_path`. |
+| `tables.agents` | Table, key, `tool_ids_path`, optional `additional_tool_ids_paths` (at most 8), `mcp_bindings_path` (dot paths for nested attributes), optional `active_path`. |
 | `tables.user_mcp` | User-owned MCP servers: table (`null` disables), key, `owner`, `visibility`, `private_value`, `operations`, `access_rule_for_private`. |
 | `tool_fields` | Attribute names of catalog items, optional `effect` attribute, `version_exclude`. |
 | `mcp_binding_fields` | Field names inside a MCP binding and the ready value. |
@@ -265,6 +274,8 @@ in `config.aws.example.json` and `config.azure.example.json`.
 | `naming` | `{target}___{tool}` templates for catalog and MCP tools, `mcp_targets` map. |
 | `discovery` | MCP schema discovery: `base_url` (https), `path` (with `{mcp_id}`), `auth` (`user` forwards the verified bearer, `service` uses `service_token_file`), `fields`, `cache_seconds`, `require_version_match`, `timeout_seconds`. |
 | `access` | Access table, key attributes, `resource_prefix`, `subject_templates`, `agent_template`, `public_keys`, `mode`, caches. |
+| `attributes` | `url` (https; `allow_http` for tests), `fields` (name → dot path, at most 16; names usable in `access.subject_templates` and `injected_arguments`), `timeout_seconds` (1–10), `cache_seconds` (0–600). Disabled when `url` is `null`. |
+| `injected_arguments` | KTO tool ID → `{argument: attribute}`, for example `{"<rag tool id>": {"allowed_kb_ids": "kb_ids"}}`. The definition carries the user's values as `injected_arguments`, which KTO writes into the validated arguments, and the argument is removed from the schema the model sees. Without the user's attributes the tool is not served (503 `attributes_unavailable`), so it never runs unrestricted. |
 | `effects` | `default` and `write_tools` (KTO IDs or gateway names). |
 | `kto.write_policy` | `/authorize` answer for write tools: `deny` (default) or `allow_bound`. |
 | `execution` | `mode` (`gateway` or `function`) and the settings above. |
@@ -342,8 +353,9 @@ if nothing else needs it.
 
 ## Items to confirm per platform
 
-- **Gateway inbound auth**: JWT (option A with `Authorization`) or request
-  signing (option B), and the header the interceptor reads the user token from.
+- **Gateway inbound auth**: JWT or IAM SigV4 (both option A; SigV4 needs
+  `aws_sigv4` on the KTO target), and the header the interceptor reads the user
+  token from.
 - **Function event**: whether the functions expect the arguments as the event
   and the tool name in the client context, or another payload; adjust
   `execution.function.payload` and `client_context`.

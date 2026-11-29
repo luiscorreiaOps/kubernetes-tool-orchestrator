@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -29,16 +30,18 @@ import (
 )
 
 type providerConfig struct {
-	Kind       string              `json:"kind"`
-	Endpoint   string              `json:"endpoint"`
-	TokenEnv   string              `json:"token_env"`
-	TokenFile  string              `json:"token_file"`
-	Snapshot   adapters.Snapshot   `json:"snapshot"`
-	Identities []adapters.Identity `json:"identities"`
-	Variables  map[string]string   `json:"variables"`
-	Catalog    operator.Config     `json:"catalog"`
-	Upstream   json.RawMessage     `json:"upstream"`
-	Outbound   egress.Config       `json:"outbound,omitempty"`
+	RequireWriteApproval bool                `json:"require_write_approval,omitempty"`
+	RequireDurableAudit  bool                `json:"require_durable_audit,omitempty"`
+	Kind                 string              `json:"kind"`
+	Endpoint             string              `json:"endpoint"`
+	TokenEnv             string              `json:"token_env"`
+	TokenFile            string              `json:"token_file"`
+	Snapshot             adapters.Snapshot   `json:"snapshot"`
+	Identities           []adapters.Identity `json:"identities"`
+	Variables            map[string]string   `json:"variables"`
+	Catalog              operator.Config     `json:"catalog"`
+	Upstream             json.RawMessage     `json:"upstream"`
+	Outbound             egress.Config       `json:"outbound,omitempty"`
 	// OIDCConfig is embedded so its fields survive the outbound re-encoding.
 	adapters.OIDCConfig
 }
@@ -117,9 +120,19 @@ func combineBackground(first, second func(context.Context)) func(context.Context
 }
 
 func build(c orchestrator.ServiceConfig) (http.Handler, error) {
+	// Validate before inheritance re-encodes provider fields; unknown keys must
+	// not disappear and silently disable an approval/audit requirement.
+	if len(c.DispatchGuard) > 0 {
+		if _, e := parseDispatchGuard(c.DispatchGuard); e != nil {
+			return nil, e
+		}
+	}
 	c = inheritOutbound(c)
-	auditOutput := os.Stdout
-	audit, _ := orchestrator.NewAuditQueue(256, orchestrator.ObserverFunc(func(event orchestrator.Event) { _ = json.NewEncoder(auditOutput).Encode(event) }))
+	exporter, e := configuredOTLP(c)
+	if e != nil {
+		return nil, e
+	}
+	audit, _ := orchestrator.NewAuditQueue(256, auditSink(os.Stdout, exporter))
 	registry, catalogBackground, catalogReady, e := configuredRegistry(c.Registry, audit)
 	if e != nil {
 		return nil, e
@@ -140,6 +153,10 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
+	dispatchGuard, e := configuredDispatchGuard(c.DispatchGuard)
+	if e != nil {
+		return nil, e
+	}
 	largeOptions, e := configuredLargeResults(c, executor)
 	if e != nil {
 		return nil, e
@@ -152,16 +169,99 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	core, e := orchestrator.New(orchestrator.Options{Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	schemaCache, e := configuredSchemaCache(c.SchemaCache)
 	if e != nil {
 		return nil, e
 	}
-	server := &orchestrator.Server{Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry)))), Ready: catalogReady, Limits: limits}
+	toolFlagSource, requiredFlagTools, e := configuredToolFlags(c)
+	if e != nil {
+		return nil, e
+	}
+	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	if e != nil {
+		if closer, ok := toolFlagSource.(interface{ Close() }); ok {
+			closer.Close()
+		}
+		return nil, e
+	}
+	server := &orchestrator.Server{BatchEventsEnabled: c.BatchEventsEnabled, TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(core.RunRevocation, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry))))), Ready: catalogReady, Limits: limits}
+	server.ExtraMetrics = metricWriters(executor, registry)
+	if exporter != nil {
+		server.ExtraMetrics = metricWriters(executor, registry, exporter)
+		server.Background = combineBackground(server.Background, exporter.Run)
+	}
 	if e = attachServerOptions(c, server); e != nil {
 		core.Close()
 		return nil, e
 	}
 	return server, nil
+}
+
+// auditSink writes each audit event as one JSON line and, when configured,
+// hands it to the span exporter (which never blocks).
+func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter) orchestrator.ObserverFunc {
+	return func(event orchestrator.Event) {
+		_ = json.NewEncoder(output).Encode(event)
+		if exporter != nil {
+			exporter.Observe(event)
+		}
+	}
+}
+
+// configuredOTLP builds the optional span exporter with the outbound policy.
+func configuredOTLP(c orchestrator.ServiceConfig) (*orchestrator.OTLPExporter, error) {
+	if c.OTLP == nil {
+		return nil, nil
+	}
+	client, e := adapters.OutboundClient(c.Outbound, 10*time.Second)
+	if e != nil {
+		return nil, e
+	}
+	return orchestrator.NewOTLPExporter(*c.OTLP, client)
+}
+
+// metricWriters combines the extra metric series of components that expose
+// them (the CLI controller, the Kubernetes catalog); nil when none does.
+// strictUnmarshal decodes one JSON document and rejects unknown keys, so a
+// misspelled setting stops startup instead of silently using a default.
+func strictUnmarshal(raw []byte, out any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if e := decoder.Decode(out); e != nil {
+		return e
+	}
+	if decoder.More() {
+		return fmt.Errorf("trailing data after the configuration")
+	}
+	return nil
+}
+
+// combineMetrics keeps the writers already set and appends another.
+func combineMetrics(first, second func(io.Writer)) func(io.Writer) {
+	if first == nil {
+		return second
+	}
+	return func(w io.Writer) {
+		first(w)
+		second(w)
+	}
+}
+
+func metricWriters(components ...any) func(io.Writer) {
+	var writers []func(io.Writer)
+	for _, component := range components {
+		if writer, ok := component.(interface{ WriteMetrics(io.Writer) }); ok {
+			writers = append(writers, writer.WriteMetrics)
+		}
+	}
+	if len(writers) == 0 {
+		return nil
+	}
+	return func(w io.Writer) {
+		for _, write := range writers {
+			write(w)
+		}
+	}
 }
 
 // configuredRegistry resolves the registry provider and forwards catalog
@@ -245,8 +345,8 @@ func proxyExecutor(c orchestrator.ServiceConfig) (orchestrator.Executor, func(co
 		return nil, nil, fmt.Errorf("durable coordinator requires an explicit inbox configuration")
 	}
 	var targets map[string]adapters.Target
-	if e := json.Unmarshal(c.Targets, &targets); e != nil {
-		return nil, nil, e
+	if e := strictUnmarshal(c.Targets, &targets); e != nil {
+		return nil, nil, fmt.Errorf("invalid targets: %w", e)
 	}
 	executor, e := adapters.NewProxyExecutorWithEgress(targets, c.Outbound)
 	if e != nil {
@@ -394,8 +494,8 @@ func run(ctx context.Context, args []string) error {
 		return e
 	}
 	var config orchestrator.ServiceConfig
-	if e = json.Unmarshal(b, &config); e != nil {
-		return e
+	if e = strictUnmarshal(b, &config); e != nil {
+		return fmt.Errorf("invalid service configuration: %w", e)
 	}
 	target, e := memoryTarget(config)
 	if e != nil {

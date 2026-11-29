@@ -3,6 +3,7 @@
 !bin/tool-orchestrator
 !bin/tool-orchestrator-session-runtime
 !bin/worker
+!bin/workspace-runtime
 !bin/licenses/
 !bin/licenses/LICENSE
 !bin/licenses/NOTICE

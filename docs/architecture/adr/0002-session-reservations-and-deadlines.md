@@ -1,6 +1,9 @@
 # ADR 0002: UID-fenced reservations and absolute execution leases
 
 Release requires exact-revision and live cluster validation.
+Later change: with warm pools and workspaces, user slots are coordination
+Leases instead of pod names, and the controller Role also patches pods and
+manages Leases (`deploy/resources.yaml`).
 
 ## Problem
 

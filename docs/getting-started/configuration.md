@@ -8,7 +8,7 @@ tool-orchestrator /etc/tool-orchestrator/config.json
 
 The file holds references and metadata only. Credential values come from
 mounted files or environment variables named in the file, never from the file
-itself. Unknown or out-of-range values stop startup.
+itself. Unknown keys and out-of-range values stop startup.
 
 ## Service
 
@@ -18,12 +18,22 @@ itself. Unknown or out-of-range values stop startup.
 | `listen` | `:8080` | Listen address. |
 | `concurrency` | `8` | Executions running at once in this replica. |
 | `queue_size` | `64` | Calls admitted per replica, running or waiting (at least `concurrency`). A call waits at most 500 ms for a slot. |
-| `per_actor_concurrency` | `concurrency/4` (`max_pods_per_user` in `cli-controller`) | Running calls one tenant+actor may hold in this replica, so one user cannot occupy every slot. |
-| `batch_parallelism` | `concurrency` (capped) | Parallel calls inside one `/v1/execute-batch` request. |
+| `per_actor_concurrency` | `max(1, concurrency/4)`, at most 8 (`min(max_pods_per_user, concurrency)` in `cli-controller`) | Running calls one tenant+actor may hold in this replica, so one user cannot occupy every slot. |
+| `batch_parallelism` | `min(concurrency, 8)` (`max_pods_per_user` in `cli-controller`) | Parallel calls inside one `/v1/execute-batch` request. |
+| `batch_events_enabled` | `false` | Optional HTTP NDJSON delivery of batch results by completion. See [batch events](../features/batch-events.md). |
+| `otlp` | none | Span export to an OTLP/HTTP endpoint: `endpoint` (https; `allow_http` for a node-local agent), `service_name` (default `kto`), `headers_file`. See [span export](../operations/observability.md#span-export-otlp). |
+| `revocation_check_seconds` | `0` (off) | Every N seconds (1–60), recheck running executions and cancel those whose tool is no longer bound to the agent or is denied by a feature flag; the call returns `forbidden` ("tool access revoked during execution"). An unavailable registry or flag source never cancels, and a version change lets the call finish. Cancellation stops the call and, for workspace commands, the command; it does not undo effects already made downstream. |
+| `session_budget` | none | Per-chat usage cap: `max_tokens` and/or `max_cost_micros` within `window_seconds` (default 86400, 60–604800). Usage comes from Pulse reports of the verified caller (requires `pulse`). Over a limit, that chat's tool executions are refused with `limit_exceeded` (413) and `GET /v1/budget` returns `exhausted: true` so the runtime stops calling models. Enforced per replica, at most 4,096 chats tracked (the least recently active is forgotten first). |
+| `search_rank_by_outcomes` | `false` | Multiply each search match's text score by the tool's observed reliability on this replica (0.5–1): target failures, timeouts and unavailability lower it; invalid arguments and denials do not, so a caller cannot sink a tool with bad calls. Tools without executions keep full weight. |
+| `audit_required` | `false` | Refuse an execution (503 `unavailable`) when its audit event cannot be reserved in the audit queue, instead of running it without a record. The queue writes to stdout; durable retention is the log pipeline's job. |
 | `timeout_seconds` | `5` | Per-call deadline, at most 120 seconds. |
 | `memory_target_mib` | `96` | Go soft memory target (32–8192); keep it below the container memory limit. |
-| `metrics_token_file` | none | File with the collector bearer for `/metrics`. Without it `/metrics` is closed. |
+| `metrics_token_file` | none | File with the collector bearer for `/metrics`, 24-256 characters. Without it, or with a shorter or longer token, `/metrics` is closed. |
 | `outbound` | direct | Optional corporate proxy for outbound calls; see [corporate proxy](../deployment/corporate-proxy.md). |
+| `schema_cache` | disabled | Optional bounded compilation reuse; never caches grants or credentials. See [schema compilation](../features/schema-compilation.md). |
+| `trace_context` | disabled | Optional bounded traceparent correlation; incoming trust and per-target propagation are explicit. See [trace context](../operations/trace-context.md). |
+| `tool_flags` | absent | Restrictive flags by tool/context/cohort, native private journal or generic HTTP source. See [tool flags](../features/tool-flags.md). |
+| `dispatch_guard` | absent | Optional final invocation-bound approval/audit gate; see [dispatch authorization](../features/dispatch-authorization.md). |
 | `result_cache` | disabled | Optional result cache for public read tools; see [cache](../reference/cache.md). |
 | `large_results` | disabled | Page results above a size budget instead of rejecting them; see [large results](../features/large-results.md). |
 | `pulse` | disabled | Operational health of models, providers, MCP servers, and tools, with fallback recommendations; see [Pulse](../features/pulse.md). |
@@ -103,12 +113,12 @@ A tool definition:
 | --- | --- |
 | `tool_id`, `name`, `description` | Identity and the text used by search. |
 | `version` | Immutable execution version. Callers must send the version they discovered. |
-| `input_schema` | Inline JSON Schema (Draft 7 profile, no remote `$ref`). |
+| `input_schema` | Inline JSON Schema (Draft 7 profile). `$ref`, `$defs` and `$id` are rejected: write the schema inline. |
 | `target` | Alias of an entry in `targets` (or `cli` in the CLI controller). |
 | `remote_name` | Tool name at the target (MCP tool name, HTTP operation, or CLI skill). |
 | `effect` | `read` or `write`. Writes require a configured approval `policy`. |
 | `secret_ref` | Optional. Resolved per call through `credentials`; never shown to the model. |
-| `groups` | Optional organizational labels (memory registry). Groups never grant access. |
+| `groups` | Optional organizational labels, set on the memory registry record next to `definition` (`registry.snapshot.tools[].groups`), not inside it. Groups never grant access. |
 
 An agent binding lists `tenant_id`, `agent_id`, `actors`, a `revision`, and
 `bindings` of `{tool_id, remote_name}`. Increase `revision` whenever bindings
@@ -130,14 +140,17 @@ change; queued calls recheck it before dispatch.
 | `url` | Server-side URL. Models and callers can never supply or change it. |
 | `concurrency` | In-flight calls to this target per replica (1–16, default 4). A slow target cannot consume other targets' capacity. |
 | `credential_headers` | Headers that carry the tool credential resolved for the call. Default `["Authorization"]` (sent as `Bearer <credential>`); other names get the raw value, e.g. `["X-User-Token"]` for a gateway whose interceptor reads the user token there. Verified-context and transport headers cannot be used. |
+| `aws_sigv4` | Optional `{"service": "bedrock-agentcore", "region": "us-east-1"}` for an `https` `http` or `mcp` target with AWS IAM inbound authorization. Every request (including MCP `initialize` and session cleanup) is signed with temporary credentials from the pod's workload identity: EKS Pod Identity or IRSA (`AWS_ROLE_ARN` + `AWS_WEB_IDENTITY_TOKEN_FILE`, exchanged with STS through the outbound policy). Static access keys are never read; without workload identity the service does not start. Use `credential_headers: ["X-User-Token"]` alongside it, since SigV4 takes the `Authorization` header. |
+| `stream_results` | Optional for `http` targets with large results enabled: the first page of a large result returns while the rest is still arriving; only redacted text is published. See [large results](../features/large-results.md#streamed-results-optional). |
+| `session_pool` | Optional for `mcp` targets: `{"max_sessions": 256, "idle_seconds": 300, "max_age_seconds": 1800}`. Without it each call opens a session (`initialize`, `notifications/initialized`), sends `tools/call` and closes it. With it, an initialized session is kept for the next call of the same tenant, actor, product agent and chat with the same resolved credential (the key includes a digest of the credential, so rotation opens a new session); it is never shared between identities, and authorization and credential resolution still run on every call. A session serves one call at a time. Only an HTTP 404 (session unknown to the server, so the call was not processed) opens a new session and sends the call once more; any other failure closes the session and is returned without a retry. Tool and JSON-RPC errors keep the session. Expired and evicted sessions are dropped; one found expired by its own context is closed with `DELETE`. Servers that return no session ID keep working, one session per call. `max_sessions` 1-1024; `idle_seconds` <= `max_age_seconds` <= 3600. Metrics: `tool_orchestrator_mcp_sessions_total{target,event}` and `tool_orchestrator_mcp_sessions_idle{target}`. |
 | `forward_runtime_authorization` | `toolorchestrator` targets only. Forwards the already verified runtime bearer so the downstream component authenticates the same user and agent. Tools routed this way must not set `secret_ref`. |
 
 ## Tool credentials: `credentials`
 
 `http` calls your secret broker (`/credential`) for the exact subject, tool,
 version, and `secret_ref`. `env` maps `tenant/actor/tool_id/secret_ref` keys to
-environment variable names for local use. Credentials reach only the target's
-`Authorization` header.
+environment variable names for local use. Credentials reach only the headers
+named by the target's `credential_headers` (default `Authorization`).
 
 ## CLI sessions: `cli` (mode `cli-controller`)
 
@@ -162,8 +175,9 @@ environment variable names for local use. Credentials reach only the target's
 | --- | --- |
 | `namespace`, `service_account` | Session namespace and its token-less service account. |
 | `seccomp_profile` | Localhost profile file installed on session nodes. |
+| `image_pull_policy` | `IfNotPresent` (default) or `Never` for images already present on the nodes (pre-pulled). `Always` is rejected: skill images are pinned by digest. |
 | `runtime_class` | Optional sandbox RuntimeClass (required for `user_code` skills). |
-| `execution_backend` | `pod` (default) or `job`; see [Job execution](../features/job-execution.md). |
+| `execution_backend` | `pod` (default), `job` (see [Job execution](../features/job-execution.md)), or `workspace` with a `workspace` block (see [workspaces](../features/workspaces.md)). |
 | `max_pods_per_user` | Concurrent sessions per tenant+actor across all replicas (1–8). |
 | `skills` | Up to 64 skills. |
 | `skills.<name>.image` | Reviewed image pinned by digest. |

@@ -20,12 +20,14 @@
   [0005 Internet tools](architecture/adr/0005-isolated-internet-tools.md),
   [0006 Job boundary](architecture/adr/0006-job-execution-boundary.md),
   [0007 corporate egress](architecture/adr/0007-explicit-corporate-egress.md),
-  [0008 mounted credentials](architecture/adr/0008-mounted-integration-credentials.md)
+  [0008 mounted credentials](architecture/adr/0008-mounted-integration-credentials.md),
+  [0009 runtime compatibility profiles](architecture/adr/0009-runtime-compatibility-profiles.md),
+  [0010 keep Go for schema, parser and session runtime](architecture/adr/0010-keep-go-for-schema-parser-and-session-runtime.md)
 
 ## Deployment
 
 - [Installation](deployment/installation.md)
-- [OIDC identity (Okta and others)](deployment/oidc.md)
+- [OIDC identity and role mappings](deployment/oidc.md)
 - [Cluster prerequisites](deployment/cluster-prerequisites.md)
 - [Session admission](deployment/session-admission.md)
 - [CLI image security](deployment/cli-image-security.md)
@@ -35,9 +37,14 @@
 
 ## Features
 
+- [Batch results by completion and authorized prefetch](features/batch-events.md)
 - [Large results](features/large-results.md)
 - [Pulse: health of models, MCP servers, and tools](features/pulse.md)
 - [Warm CLI sessions](features/warm-sessions.md)
+- [Persistent command workspaces](features/workspaces.md)
+- [Tool availability flags, rollout and operator history](features/tool-flags.md)
+- [Final dispatch authorization](features/dispatch-authorization.md)
+- [Bounded schema compilation reuse](features/schema-compilation.md)
 - [Internet tools](features/internet-tools.md)
 - [Job execution](features/job-execution.md) and [Job dispatch library](features/job-dispatch.md)
 - [Durable invocations](features/durable-invocations.md)
@@ -49,6 +56,7 @@
 - [Runbook](operations/runbook.md)
 - [Capacity and limits](operations/capacity.md)
 - [Observability](operations/observability.md)
+- [Trace correlation privacy profile](operations/trace-context.md)
 - [Execution reports](operations/reporting.md): audit event schema and Loki/Datadog report queries
 - [Alerts and image verification](operations/alerts.md)
 

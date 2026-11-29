@@ -52,6 +52,8 @@ const (
 	GlobalReportBurst       = 512
 	MaxReportActors         = 1024
 	MaxReportLatency        = 10 * time.Minute
+	MaxReportTokens         = 10_000_000
+	MaxReportCostMicros     = 1_000_000_000
 	MaxFutureSkew           = 30 * time.Second
 	DefaultWindow           = 300 * time.Second
 	MaxWindow               = 3600 * time.Second
@@ -133,6 +135,9 @@ type Thresholds struct {
 	OfflineAfterFailures int     `json:"offline_after_failures,omitempty"`
 	ErrorRateDegraded    float64 `json:"error_rate_degraded,omitempty"`
 	WindowSeconds        int     `json:"window_seconds,omitempty"`
+	// FunctionalErrorRateDegraded marks the resource degraded when this share
+	// of answers are functional tool errors; 0 (default) only reports the rate.
+	FunctionalErrorRateDegraded float64 `json:"functional_error_rate_degraded,omitempty"`
 }
 
 // ProbeConfig is an optional active probe. URLs and header files are fixed by
@@ -284,6 +289,9 @@ func validateThresholds(id string, t Thresholds) error {
 	}
 	if t.ErrorRateDegraded < 0 || t.ErrorRateDegraded > 1 {
 		return configError("resource %q error_rate_degraded must be in (0, 1]", id)
+	}
+	if t.FunctionalErrorRateDegraded < 0 || t.FunctionalErrorRateDegraded > 1 {
+		return configError("resource %q functional_error_rate_degraded must be in [0, 1]", id)
 	}
 	if t.WindowSeconds != 0 && !validWindow(seconds(t.WindowSeconds, 0)) {
 		return configError("resource %q window_seconds must be 30..3600", id)

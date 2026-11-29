@@ -4,7 +4,8 @@
 
 [`deploy/observability/prometheus-rules.yaml`](../../deploy/observability/prometheus-rules.yaml)
 is a `PrometheusRule` (`monitoring.coreos.com/v1`) for the Prometheus Operator.
-It uses only the series listed in [Observability](observability.md) plus
+It uses only the series listed in [Observability](observability.md) and
+[Pulse](../features/pulse.md#metrics-and-alerts), plus
 `kube_deployment_status_replicas_available` from kube-state-metrics.
 Thresholds are starting points; tune them from measured workloads.
 
@@ -20,6 +21,17 @@ Thresholds are starting points; tune them from measured workloads.
 | `ToolOrchestratorPulseResourceOffline` | warning | A Pulse resource is offline on any replica for 2 minutes (`pulse` only) |
 | `ToolOrchestratorPulseResourceDegraded` | info | A Pulse resource is degraded on any replica for 10 minutes |
 | `ToolOrchestratorPulseResourceFlapping` | info | A Pulse resource changed state more than 6 times in 30 minutes on one replica |
+| `ToolOrchestratorToolFunctionalErrors` | info | More than half of a resource's answers are functional tool errors for 15 minutes |
+| `ToolOrchestratorCatalogQuarantined` | warning | Kubernetes catalog definitions are quarantined and not served |
+| `ToolOrchestratorCatalogUnavailable` | warning | Kubernetes catalog reconciliation failed (tools fail closed) |
+| `ToolOrchestratorCatalogChanged` | info | A tool was published, changed or removed (catalog revision changed) |
+| `ToolOrchestratorInvalidSchemaServed` | warning | Executions fail with `invalid_schema` |
+| `ToolOrchestratorForbiddenSurge` | warning | More than 20% of executions are denied for 10 minutes |
+| `ToolOrchestratorVersionConflictSurge` | info | More than 10% of executions use an outdated tool version |
+| `ToolOrchestratorToolFlagSourceUnavailable` | warning | Tool flag decisions are unavailable (flag-controlled tools denied) |
+| `ToolOrchestratorToolVersionsDiverge` | warning | Two versions of a tool differ by more than 10 points in target failures for 15 minutes (canary comparison) |
+| `ToolOrchestratorWorkspaceCleanupFailures` | warning | Workspace locks, pods or slots could not be deleted |
+| `ToolOrchestratorWorkspaceSnapshotFailures` | warning | Durable workspace snapshots could not be saved or restored (chats may resume with an older or empty workspace, or without handoff copies) |
 | `ToolOrchestratorInboxStorageFailures` | critical | The durable coordinator reports journal write or delete failures (`durable-coordinator` mode only) |
 
 Rate-based alerts require a minimum request rate so that idle clusters do not

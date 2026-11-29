@@ -46,17 +46,24 @@ bin/tool-orchestrator examples/quickstart/config.json &
 python3 examples/quickstart/runtime_client.py
 ```
 
-Adding your own tool takes three entries in the config: where it runs, what it
-does, and which agent may use it.
+Adding your own tool takes three entries in the config: where it runs
+(`targets`), what it does (`registry.snapshot.tools`), and which agent may use it
+(`registry.snapshot.agents`).
 
 ```json
 "targets": { "weather": { "kind": "http", "url": "http://weather.tools.svc:8080/execute" } }
 ```
 
 ```json
-{ "tool_id": "get_weather", "version": "1", "target": "weather", "remote_name": "get_weather",
-  "effect": "read", "description": "Current weather for a city",
-  "input_schema": { "type": "object", "properties": { "city": { "type": "string" } } } }
+{ "tenant_id": "tenant-1", "definition": {
+  "tool_id": "get_weather", "name": "get_weather", "version": "1", "target": "weather",
+  "remote_name": "get_weather", "effect": "read", "description": "Current weather for a city",
+  "input_schema": { "type": "object", "properties": { "city": { "type": "string" } } } } }
+```
+
+```json
+{ "tenant_id": "tenant-1", "agent_id": "assistant", "actors": ["user-1"], "revision": "1",
+  "bindings": [ { "tool_id": "get_weather", "remote_name": "get_weather" } ] }
 ```
 
 Step by step for HTTP, MCP, and CLI tools: [register a tool](docs/getting-started/register-a-tool.md).

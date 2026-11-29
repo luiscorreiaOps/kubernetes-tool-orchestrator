@@ -33,6 +33,7 @@ type Skill struct {
 	Warm *WarmPool `json:"warm,omitempty"`
 }
 type CLIConfig struct {
+	Workspace        *WorkspaceConfig `json:"workspace,omitempty"`
 	Namespace        string           `json:"namespace"`
 	ServiceAccount   string           `json:"service_account"`
 	RuntimeClass     string           `json:"runtime_class,omitempty"`
@@ -59,13 +60,16 @@ type CLIEvent struct {
 	ErrorReason string `json:"error_reason,omitempty"`
 }
 type KubernetesCLI struct {
-	Config      CLIConfig
-	API         string
-	Client      *http.Client
-	Token       func() (string, error)
-	Audit       func(CLIEvent)
-	Maintenance func(MaintenanceEvent)
-	warmWake    chan struct{}
+	WorkspaceCommand func(context.Context, string, []byte) ([]byte, error)
+	Config           CLIConfig
+	API              string
+	Client           *http.Client
+	Token            func() (string, error)
+	Audit            func(CLIEvent)
+	Maintenance      func(MaintenanceEvent)
+	warmWake         chan struct{}
+	metrics          workspaceMetrics
+	durable          *durableWorkspaces
 }
 
 var readClusterFile = os.ReadFile
@@ -82,9 +86,15 @@ func NewKubernetesCLI(config CLIConfig) (*KubernetesCLI, error) {
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("invalid Kubernetes CA")
 	}
+	var durable *durableWorkspaces
+	if config.Workspace != nil {
+		if durable, e = newDurable(config.Workspace.Durable, readPrivateKey); e != nil {
+			return nil, e
+		}
+	}
 	transport := boundedTransport()
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	return &KubernetesCLI{Config: config, warmWake: make(chan struct{}, 1), API: "https://" + os.Getenv("KUBERNETES_SERVICE_HOST") + ":" + os.Getenv("KUBERNETES_SERVICE_PORT"), Client: &http.Client{Timeout: 3 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Token: func() (string, error) {
+	return &KubernetesCLI{durable: durable, Config: config, warmWake: make(chan struct{}, 1), API: "https://" + os.Getenv("KUBERNETES_SERVICE_HOST") + ":" + os.Getenv("KUBERNETES_SERVICE_PORT"), Client: &http.Client{Timeout: 3 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Token: func() (string, error) {
 		b, e := readClusterFile("/var/run/secrets/kubernetes.io/serviceaccount/token")
 		return string(b), e
 	}}, nil
@@ -102,10 +112,15 @@ func normalizeCLIConfig(config *CLIConfig) error {
 	if len(config.Skills) > MaxCLISkills {
 		return fmt.Errorf("CLI skill catalog exceeds envelope")
 	}
-	if config.ExecutionBackend != "" && config.ExecutionBackend != "pod" && config.ExecutionBackend != "job" {
+	if config.Workspace != nil {
+		if err := validateWorkspaceConfig(*config); err != nil {
+			return err
+		}
+	}
+	if config.ExecutionBackend != "" && config.ExecutionBackend != "pod" && config.ExecutionBackend != "job" && (config.ExecutionBackend != "workspace" || config.Workspace == nil) {
 		return fmt.Errorf("invalid CLI execution backend")
 	}
-	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(config.Namespace) || config.ServiceAccount == "" || config.MaxPodsPerUser < 1 || config.MaxPodsPerUser > 8 || !regexp.MustCompile(`^[a-zA-Z0-9_-]+\.json$`).MatchString(config.SeccompProfile) {
+	if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`).MatchString(config.Namespace) || config.ServiceAccount == "" || config.MaxPodsPerUser < 1 || config.MaxPodsPerUser > 8 || (config.Workspace == nil && !regexp.MustCompile(`^[a-zA-Z0-9_-]+\.json$`).MatchString(config.SeccompProfile)) {
 		return fmt.Errorf("invalid CLI namespace, session service account or user limit")
 	}
 	if config.ImagePullPolicy == "" {
@@ -202,6 +217,9 @@ func (k *KubernetesCLI) Execute(ctx context.Context, s orchestrator.Subject, d o
 	start := time.Now()
 	exit, stage := -1, orchestrator.StageValidation
 	defer func() { k.auditExecution(ctx, s, d, start, exit, stage, err) }()
+	if k.Config.Workspace != nil {
+		return k.executeWorkspace(ctx, s, d, args, credential, &exit, &stage)
+	}
 	skill, argv, e := k.prepareExecution(s, d, args, credential)
 	if e != nil {
 		return nil, e

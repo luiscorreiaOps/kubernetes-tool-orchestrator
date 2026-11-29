@@ -3,8 +3,9 @@
 `scripts/build.sh` builds `bin/catalog-admin` as a separate static executable.
 It is not copied into the API/session images and is not a registered tool.
 Run it under an administrative OS identity with access only to its tenant's
-backup directory, input/output files, and encryption key. It makes no network
-requests and does not need cloud or Kubernetes credentials.
+backup directory, input/output files, and encryption key. Backup, verify,
+restore and flag commands make no network requests and need no cloud or
+Kubernetes credentials; `contract-check` (below) calls the MCP server it checks.
 
 Create a dedicated directory with 0700 permissions and a separate random 32-byte
 key file with 0600 permissions. The plaintext catalog input must also be private.
@@ -55,3 +56,32 @@ before applying the snapshot through the platform's normal administrative flow.
 The command never modifies a live registry, recreates a session, replays effects,
 or restores runtime credentials. The supplied command uses local storage;
 cloud-capability integration remains available through the separate Go library.
+
+## Contract check before publishing a tool
+
+Run `catalog-admin contract-check CHECK.json` in the publication pipeline
+before a tool becomes selectable. It fails (non-zero exit) unless the MCP
+server lists the tool with exactly the schema you are about to publish and,
+when `call` is present, a test `tools/call` with the sample arguments succeeds
+(no JSON-RPC error and no `isError` result).
+
+```json
+{
+  "endpoint": "https://<mcp-server>/mcp",
+  "tool": "report",
+  "input_schema": {"type": "object", "properties": {"month": {"type": "string"}}, "required": ["month"]},
+  "credential_file": "/var/run/publisher/token",
+  "credential_headers": ["Authorization"],
+  "call": {"arguments": {"month": "2026-11"}}
+}
+```
+
+- `input_schema` must be servable by KTO and equal (as JSON) to the listed
+  `inputSchema`; the sample arguments must validate against it.
+- The credential file must be private (mode 0600); it is sent like a target
+  credential (`Authorization` as a bearer, other headers raw). `outbound`
+  applies the same proxy/CA policy as targets.
+- The listing uses the Pulse MCP probe limits (8 pages, 4 MiB, 4,096 tools).
+- Only use `call` with a read-only tool or a test account: the call really runs.
+
+The command prints `{"tool", "listed", "schema_matches", "call": "ok|skipped|failed"}`.
