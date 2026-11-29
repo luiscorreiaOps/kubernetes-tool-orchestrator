@@ -1,0 +1,40 @@
+{{- $internetCallers := ternary (list "api" "coordinator") (list "api") .Values.durable.enabled }}
+{{- $cliCallers := ternary (list "api" "coordinator") (list "api") .Values.durable.enabled }}
+{{- $coordinatorCalls := list }}
+{{- if .Values.internet.enabled }}{{- $coordinatorCalls = append $coordinatorCalls "internet" }}{{- end }}
+{{- if .Values.cli.enabled }}{{- $coordinatorCalls = append $coordinatorCalls "cli-controller" }}{{- end }}
+{{- if .Values.internet.enabled }}
+{{ include "kto.component" (dict "root" . "component" "internet" "values" .Values.internet "config" (include "kto.internetConfig" .) "automountToken" false "strategy" "RollingUpdate" "callers" $internetCallers) }}
+{{- end }}
+{{- if .Values.cli.enabled }}
+{{- if not (has .Values.cli.backend (list "pod" "workspace")) }}
+{{- fail "cli.backend must be pod or workspace" }}
+{{- end }}
+---
+{{ include "kto.component" (dict "root" . "component" "cli-controller" "values" .Values.cli "config" (include "kto.cliConfig" .) "automountToken" true "strategy" "RollingUpdate" "callers" $cliCallers) }}
+{{- end }}
+{{- if .Values.durable.enabled }}
+{{- $key := required "durable.inboxKeySecret is required: a Secret with an inbox.key entry" .Values.durable.inboxKeySecret }}
+{{- $volumes := printf "- name: inbox\n  persistentVolumeClaim: {claimName: %s-inbox}\n- name: inbox-key\n  secret:\n    secretName: %s\n    optional: false\n    defaultMode: 288\n    items:\n      - {key: inbox.key, path: inbox.key}" (include "kto.componentName" (dict "root" . "component" "coordinator")) $key }}
+{{- $mounts := "- {name: inbox, mountPath: /var/lib/tool-orchestrator}\n- {name: inbox-key, mountPath: /var/run/tool-orchestrator/inbox, readOnly: true}" }}
+{{- $init := printf "- name: initialize-inbox\n  image: %s\n  imagePullPolicy: %s\n  args: [--initialize-inbox]\n  securityContext:\n    allowPrivilegeEscalation: false\n    readOnlyRootFilesystem: true\n    capabilities: {drop: [ALL]}\n  resources:\n    requests: {cpu: 10m, memory: 32Mi, ephemeral-storage: 1Mi}\n    limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 1Mi}\n  volumeMounts:\n    - {name: inbox, mountPath: /var/lib/tool-orchestrator}" (include "kto.image" . | quote) .Values.image.pullPolicy }}
+---
+{{ include "kto.component" (dict "root" . "component" "coordinator" "values" (mergeOverwrite (deepCopy .Values.durable) (dict "replicaCount" 1 "autoscaling" (dict "enabled" false))) "config" (include "kto.durableConfig" .) "automountToken" false "strategy" "Recreate" "calls" $coordinatorCalls "extraVolumes" $volumes "extraMounts" $mounts "initContainers" $init) }}
+---
+# One writer only: the inbox volume can be mounted by a single pod.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "kto.componentName" (dict "root" . "component" "coordinator") }}-inbox
+  labels: {{- include "kto.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ .Values.durable.storage.accessMode }}]
+  volumeMode: Filesystem
+  {{- with .Values.durable.storage.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests: {storage: {{ .Values.durable.storage.size }}}
+{{- end }}

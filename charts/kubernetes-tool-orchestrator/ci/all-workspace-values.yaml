@@ -1,0 +1,15 @@
+# CLI with chat workspaces on disk.
+credentials:
+  existingSecret: kto-files
+common:
+  config:
+    auth: {kind: oidc, issuer: "https://idp.example.test/", audience: kto, jwks_url: "https://idp.example.test/keys", tenant: default}
+    registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
+cli:
+  enabled: true
+  backend: workspace
+  workspace:
+    image: example.test/workspace@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    runtimeClass: reviewed-sandbox
+    storage: disk
+    diskMi: 512

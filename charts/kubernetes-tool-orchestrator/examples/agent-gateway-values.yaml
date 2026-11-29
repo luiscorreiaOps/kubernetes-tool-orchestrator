@@ -1,0 +1,115 @@
+# An agent runtime whose tools sit behind an MCP gateway with AWS IAM (SigV4)
+# inbound authorization, a catalog bridge, an OIDC identity provider, a model
+# gateway reached with an application token, and a corporate proxy.
+# Replace every <...> value. Install:
+#   helm install kto oci://registry-1.docker.io/rickdevops/kubernetes-tool-orchestrator \
+#     -n kto -f agent-gateway-values.yaml
+
+# Secret "kto-files" (in namespace kto) holds the files referenced below:
+#   bridge-token            service token of the catalog bridge
+#   metrics-token           collector token for /metrics (24-256 characters)
+#   gateway-client-secret   OAuth client secret of the model gateway probe
+#   proxy-ca.pem            only if the proxy inspects TLS
+credentials:
+  existingSecret: kto-files
+
+# Corporate proxy for every outbound call; the network policies allow only it.
+proxy:
+  url: "https://<proxy-host>:<port>"
+  cidr: "<proxy-ip>/32"
+  port: <port>
+  # caFile: /var/run/tool-orchestrator/proxy-ca.pem
+  # Cluster-internal services are reached directly.
+  bypassHosts: [".svc.cluster.local"]
+
+# Pod identity for SigV4 (IRSA). With EKS Pod Identity, associate the role
+# with the service account instead and leave this empty.
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: "arn:aws:iam::<account>:role/<kto-role>"
+
+common:
+  config:
+    # The runtime sends the user's access token; KTO verifies it locally.
+    auth:
+      kind: oidc
+      issuer: "https://<identity-provider>/oauth2/default"
+      audience: "<api-audience>"
+      jwks_url: "https://<identity-provider>/oauth2/default/v1/keys"
+      tenant: "<tenant>"
+    # Tools, agent bindings and per-user credentials come from the bridge.
+    registry: {kind: http, endpoint: "http://registry-bridge.platform.svc.cluster.local:8080", token_file: /var/run/tool-orchestrator/bridge-token}
+    credentials: {kind: http, endpoint: "http://registry-bridge.platform.svc.cluster.local:8080", token_file: /var/run/tool-orchestrator/bridge-token}
+    metrics_token_file: /var/run/tool-orchestrator/metrics-token
+
+config:
+  targets:
+    # Definitions use target mcp-gateway; the bridge returns the user's token
+    # for it, sent in X-User-Token because SigV4 takes Authorization.
+    mcp-gateway:
+      kind: mcp
+      url: "https://<gateway-id>.gateway.bedrock-agentcore.<region>.amazonaws.com/mcp"
+      credential_headers: [X-User-Token]
+      aws_sigv4: {service: bedrock-agentcore, region: "<region>"}
+      session_pool: {max_sessions: 256, idle_seconds: 300, max_age_seconds: 1800}
+  large_results: {inline_bytes: 16384, max_bytes: 4194304, ttl_seconds: 600}
+  # Health of the model gateway and the tools; the runtime asks
+  # /v1/pulse/recommend before choosing a model.
+  pulse:
+    enabled: true
+    auto_targets: true
+    resources:
+      - id: chat-primary
+        kind: llm
+        accept_reports: true
+        probe:
+          type: inference
+          url: "https://<model-gateway>/v2/model/<model-id>/converse-stream"
+          interval_seconds: 900
+          body: {messages: [{role: user, content: [{text: ping}]}], inferenceConfig: {maxTokens: 1}}
+          headers:
+            Authorization:
+              prefix: "Bearer "
+              oauth2:
+                token_url: "https://<identity-provider>/oauth2/default/v1/token"
+                client_id: "<client-id>"
+                client_secret_file: /var/run/tool-orchestrator/gateway-client-secret
+                scope: "<scope>"
+            user-id: {value: kto-probe}
+      - id: chat-fallback
+        kind: llm
+        accept_reports: true
+    groups:
+      - {id: chat, members: [chat-primary, chat-fallback]}
+  audit_required: true
+  audit_required_for: write
+
+networkPolicy:
+  ingress:
+    # The agent runtime's namespace.
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <runtime-namespace>}}}]
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    # The catalog bridge.
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: platform}}}]
+      ports: [{protocol: TCP, port: 8080}]
+
+# Writes resent after a lost connection run once. The runtime sends
+# executions to this coordinator's Service (search also works there; /mcp
+# and Pulse stay on the API); pointed at it, the reference client uses
+# receipts with idempotency keys on its own.
+durable:
+  enabled: true
+  # Secret with an inbox.key entry: 32 random bytes.
+  inboxKeySecret: kto-inbox-key
+  # It calls the same SigV4 gateway, so it needs the same role.
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::<account>:role/<kto-role>"
+  networkPolicy:
+    ingress:
+      - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <runtime-namespace>}}}]
+        ports: [{protocol: TCP, port: 8080}]
+    egress:
+      - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: platform}}}]
+        ports: [{protocol: TCP, port: 8080}]

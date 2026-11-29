@@ -19,6 +19,11 @@ Secret, read-only:
 | `durable-coordinator` | `deploy/durable-coordinator` | `tool-orchestrator-coordinator-config` → `/etc/tool-orchestrator/config.json` | `tool-orchestrator-coordinator-credentials` → `/var/run/tool-orchestrator/credentials/`; inbox key `tool-orchestrator-inbox-key` → `/var/run/tool-orchestrator/inbox/` |
 | `internet-tools` | `deploy/internet-worker-pool` | `tool-orchestrator-internet-config` → `/etc/tool-orchestrator/config.json` | `tool-orchestrator-internet-credentials` → `/var/run/tool-orchestrator/credentials/` |
 
+With the Helm chart, the same files come from `credentials.existingSecret`,
+mounted at `/var/run/tool-orchestrator/` in every component, and the
+configuration from `common.config`, `config` and `<component>.config`; see the
+[chart README](../../charts/kubernetes-tool-orchestrator/README.md).
+
 Unknown keys in the configuration stop the start, so a misspelled field never
 silently disables a control. Secret files are mounted with mode 0440 and an
 `fsGroup`; files readable by everyone are rejected. Start from
