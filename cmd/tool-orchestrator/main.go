@@ -127,8 +127,11 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		}
 	}
 	c = inheritOutbound(c)
-	auditOutput := os.Stdout
-	audit, _ := orchestrator.NewAuditQueue(256, orchestrator.ObserverFunc(func(event orchestrator.Event) { _ = json.NewEncoder(auditOutput).Encode(event) }))
+	exporter, e := configuredOTLP(c)
+	if e != nil {
+		return nil, e
+	}
+	audit, _ := orchestrator.NewAuditQueue(256, auditSink(os.Stdout, exporter))
 	registry, catalogBackground, catalogReady, e := configuredRegistry(c.Registry, audit)
 	if e != nil {
 		return nil, e
@@ -182,11 +185,38 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	}
 	server := &orchestrator.Server{BatchEventsEnabled: c.BatchEventsEnabled, TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(core.RunRevocation, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry))))), Ready: catalogReady, Limits: limits}
 	server.ExtraMetrics = metricWriters(executor, registry)
+	if exporter != nil {
+		server.ExtraMetrics = metricWriters(executor, registry, exporter)
+		server.Background = combineBackground(server.Background, exporter.Run)
+	}
 	if e = attachServerOptions(c, server); e != nil {
 		core.Close()
 		return nil, e
 	}
 	return server, nil
+}
+
+// auditSink writes each audit event as one JSON line and, when configured,
+// hands it to the span exporter (which never blocks).
+func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter) orchestrator.ObserverFunc {
+	return func(event orchestrator.Event) {
+		_ = json.NewEncoder(output).Encode(event)
+		if exporter != nil {
+			exporter.Observe(event)
+		}
+	}
+}
+
+// configuredOTLP builds the optional span exporter with the outbound policy.
+func configuredOTLP(c orchestrator.ServiceConfig) (*orchestrator.OTLPExporter, error) {
+	if c.OTLP == nil {
+		return nil, nil
+	}
+	client, e := adapters.OutboundClient(c.Outbound, 10*time.Second)
+	if e != nil {
+		return nil, e
+	}
+	return orchestrator.NewOTLPExporter(*c.OTLP, client)
 }
 
 // metricWriters combines the extra metric series of components that expose

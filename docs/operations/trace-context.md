@@ -3,9 +3,10 @@
 KTO optionally correlates authenticated requests, logical tool invocations,
 private integration calls and approved targets using bounded `traceparent` v00
 identifiers. Execution audit events carry `trace_id`, `span_id` and optional
-`parent_span_id`. This increment provides propagation and log correlation:
-**it does not install a tracing SDK, export OTLP spans, or certify an end-to-end
-trace in a collector**.
+`parent_span_id`. With `otlp` configured, KTO also exports one span per tool
+execution and workspace transfer (see [observability](observability.md#span-export-otlp)),
+using these IDs. It does not install a tracing SDK or certify an end-to-end
+trace: the runtime and targets must export their own spans with the same trace.
 
 ```json
 {
@@ -81,8 +82,8 @@ scopes merely because two requests chose the same upstream trace ID.
 
 The execution fields describe logical invocation correlation; they are not
 complete SDK spans. Request-only parent IDs need not correspond to an exported
-parent span. Collector wiring, SDK sampling, sanitized span export and the real
-runtime/target instrumentation remain separate work before claiming the full
-turn is visible in an end-to-end distributed trace. No arguments, prompt text,
+parent span. The KTO span export has no sampling (every execution) and no
+retries; the runtime/target instrumentation remains separate work before the
+full turn is visible in an end-to-end distributed trace. No arguments, prompt text,
 results, credentials, URLs or arbitrary inbound metadata are added to execution
 events by this feature.

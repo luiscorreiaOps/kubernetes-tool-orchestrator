@@ -104,3 +104,21 @@ labels from user input.
 Log access, purpose, retention, and deletion remain operator responsibilities.
 Redaction is conservative defense in depth; it does not prove that arbitrary
 free text has no PII or that a target applied record-level authorization.
+
+## Span export (OTLP)
+
+With `"otlp": {"endpoint": "https://<collector>/v1/traces"}` (for example a
+Datadog Agent with OTLP ingestion on port 4318; `allow_http: true` for a
+node-local agent), KTO sends one span per tool execution (`kto.tool.execute`)
+and workspace transfer (`kto.workspace.<operation>`) as OTLP/HTTP JSON through
+the outbound policy. Spans use the execution's `trace_id`, `span_id` and
+`parent_span_id` when [trace context](trace-context.md) is enabled (fresh IDs
+otherwise) and carry `kto.tool_id`, `kto.outcome`, `kto.invocation_id`,
+`kto.agent_id`, `kto.session_id` (the same bounded, masked values as audit
+events), `kto.target`, `kto.target_kind`, `kto.error_stage`, `kto.error_reason`
+and `kto.result_bytes`; never arguments, results, prompts or credentials.
+`headers_file` holds `Name: value` lines (for example an API key), read on each
+export. Spans are batched (up to 64, every 2 seconds) from a 1,024-span queue;
+a full queue drops spans instead of slowing executions, and failed exports are
+not retried. `tool_orchestrator_otlp_spans_total{result="exported|dropped|failed"}`
+counts them.

@@ -17,6 +17,8 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 type ServiceConfig struct {
 	ToolFlags          json.RawMessage `json:"tool_flags,omitempty"`
 	BatchEventsEnabled bool            `json:"batch_events_enabled,omitempty"`
+	// OTLP exports execution spans to an OpenTelemetry endpoint.
+	OTLP *OTLPConfig `json:"otlp,omitempty"`
 	// RevocationCheckSeconds rechecks running executions and cancels revoked ones (0 disables).
 	RevocationCheckSeconds int `json:"revocation_check_seconds,omitempty"`
 	// SessionBudget caps model usage reported per chat.

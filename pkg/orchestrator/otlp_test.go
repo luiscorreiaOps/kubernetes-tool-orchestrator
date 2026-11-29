@@ -1,0 +1,157 @@
+package orchestrator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type otlpCollector struct {
+	mu       sync.Mutex
+	payloads []map[string]any
+	headers  []http.Header
+	status   int
+}
+
+func (c *otlpCollector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	var payload map[string]any
+	_ = json.Unmarshal(body, &payload)
+	c.mu.Lock()
+	c.payloads, c.headers = append(c.payloads, payload), append(c.headers, r.Header.Clone())
+	status := c.status
+	c.mu.Unlock()
+	w.WriteHeader(status)
+}
+
+func spansOf(payload map[string]any) []any {
+	resource := payload["resourceSpans"].([]any)[0].(map[string]any)
+	return resource["scopeSpans"].([]any)[0].(map[string]any)["spans"].([]any)
+}
+
+func TestOTLPExporterSendsBoundedSpans(t *testing.T) {
+	collector := &otlpCollector{status: 200}
+	server := httptest.NewServer(collector)
+	defer server.Close()
+	x, err := NewOTLPExporter(OTLPConfig{Endpoint: server.URL, AllowHTTP: true, HeadersFile: "/h"}, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.readFile = func(string) ([]byte, error) { return []byte("DD-API-KEY: secret-key\n"), nil }
+	now := time.Now()
+	x.Observe(Event{Component: "tool-execution", Timestamp: now, DurationMS: 120, ToolID: "id-a", Outcome: "ok", TraceID: strings.Repeat("a", 32), SpanID: strings.Repeat("b", 16), ParentSpanID: strings.Repeat("c", 16), Target: "worker", ResultBytes: 42, SessionID: "chat-a"})
+	x.Observe(Event{Component: workspaceFilesComponent, Operation: "upload", Timestamp: now, Outcome: "invalid_arguments"})
+	x.Observe(Event{Component: "pulse"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	x.Run(ctx)
+	if len(collector.payloads) != 1 || collector.headers[0].Get("DD-API-KEY") != "secret-key" {
+		t.Fatal(collector.payloads, collector.headers)
+	}
+	spans := spansOf(collector.payloads[0])
+	first, second := spans[0].(map[string]any), spans[1].(map[string]any)
+	if len(spans) != 2 || first["traceId"] != strings.Repeat("a", 32) || first["parentSpanId"] != strings.Repeat("c", 16) || first["name"] != "kto.tool.execute" || first["status"].(map[string]any)["code"] != float64(otlpStatusOK) {
+		t.Fatal(first)
+	}
+	if second["name"] != "kto.workspace.upload" || second["status"].(map[string]any)["code"] != float64(otlpStatusError) || len(second["traceId"].(string)) != 32 || second["parentSpanId"] != nil {
+		t.Fatal(second)
+	}
+	encoded, _ := json.Marshal(first["attributes"])
+	if !strings.Contains(string(encoded), `"kto.result_bytes","value":{"intValue":"42"}`) || !strings.Contains(string(encoded), `"kto.session_id"`) {
+		t.Fatal(string(encoded))
+	}
+	var metrics bytes.Buffer
+	x.WriteMetrics(&metrics)
+	if !strings.Contains(metrics.String(), `result="exported"} 2`) {
+		t.Fatal(metrics.String())
+	}
+}
+
+func TestOTLPExporterFailuresAreCountedNotBlocking(t *testing.T) {
+	collector := &otlpCollector{status: 500}
+	server := httptest.NewServer(collector)
+	defer server.Close()
+	x, _ := NewOTLPExporter(OTLPConfig{Endpoint: server.URL, AllowHTTP: true}, server.Client())
+	event := Event{Component: "tool-execution", Timestamp: time.Now(), Outcome: "ok"}
+	x.export([]Event{event})
+	x.config.HeadersFile = "/h"
+	for _, read := range []func(string) ([]byte, error){
+		func(string) ([]byte, error) { return nil, errors.New("missing") },
+		func(string) ([]byte, error) { return []byte("no separator"), nil },
+		func(string) ([]byte, error) { return bytes.Repeat([]byte("x"), maxOTLPHeaderFile+1), nil },
+	} {
+		x.readFile = read
+		x.export([]Event{event})
+	}
+	x.config.HeadersFile = ""
+	x.client = &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })}
+	x.export([]Event{event})
+	if x.failed.Load() != 5 || x.exported.Load() != 0 {
+		t.Fatal(x.failed.Load(), x.exported.Load())
+	}
+	for range otlpQueue + 3 {
+		x.Observe(event)
+	}
+	if x.dropped.Load() != 3 {
+		t.Fatal("full queue blocked or kept spans", x.dropped.Load())
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOTLPExporterBatchesAndPeriodicFlush(t *testing.T) {
+	collector := &otlpCollector{status: 200}
+	server := httptest.NewServer(collector)
+	defer server.Close()
+	x, _ := NewOTLPExporter(OTLPConfig{Endpoint: server.URL, AllowHTTP: true}, server.Client())
+	for range otlpBatch * 2 {
+		x.Observe(Event{Component: "tool-execution", Timestamp: time.Now(), Outcome: "ok"})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { x.Run(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for x.exported.Load() < otlpBatch*2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	x.Observe(Event{Component: "tool-execution", Timestamp: time.Now(), Outcome: "ok"})
+	for x.exported.Load() < otlpBatch*2+1 && time.Now().Before(deadline.Add(otlpInterval)) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if x.exported.Load() != otlpBatch*2+1 {
+		t.Fatal("batch or periodic flush missing", x.exported.Load())
+	}
+	full, stop := context.WithCancel(context.Background())
+	stop()
+	for range otlpBatch + 1 {
+		x.Observe(Event{Component: "tool-execution", Timestamp: time.Now(), Outcome: "ok"})
+	}
+	x.Run(full)
+	if x.exported.Load() != otlpBatch*3+2 {
+		t.Fatal("shutdown flush lost spans", x.exported.Load())
+	}
+}
+
+func TestOTLPConfigValidation(t *testing.T) {
+	for _, config := range []OTLPConfig{{Endpoint: "http://collector:4318/v1/traces"}, {Endpoint: "://"}, {Endpoint: "https://user@collector/v1/traces"}, {Endpoint: "https://collector/v1/traces", ServiceName: strings.Repeat("s", 65)}} {
+		if _, err := NewOTLPExporter(config, http.DefaultClient); err == nil {
+			t.Fatal(config)
+		}
+	}
+	x, err := NewOTLPExporter(OTLPConfig{Endpoint: "https://collector/v1/traces"}, http.DefaultClient)
+	if err != nil || x.config.ServiceName != "kto" {
+		t.Fatal(err)
+	}
+}
