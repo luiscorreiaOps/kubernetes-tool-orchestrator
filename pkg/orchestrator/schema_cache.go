@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/xeipuuv/gojsonschema"
@@ -32,6 +33,7 @@ type compiledSchemaEntry struct {
 	access  uint64
 }
 type schemaCache struct {
+	stats    schemaCacheStats
 	options  SchemaCacheOptions
 	gate     chan struct{}
 	entries  map[schemaCacheKey]compiledSchemaEntry
@@ -73,22 +75,30 @@ func (cache *schemaCache) compiled(ctx context.Context, s Subject, d Definition)
 	for key, entry := range cache.entries {
 		if !entry.expires.After(now) {
 			cache.remove(key)
+			cache.stats.expired.Add(1)
 		}
 	}
 	cache.sequence++
 	if entry, ok := cache.entries[key]; ok {
+		cache.stats.hits.Add(1)
 		entry.access = cache.sequence
 		cache.entries[key] = entry
 		return entry.schema, nil
 	}
 	// Schemas are bounded, reference-free and operator-published. Serializing
 	// misses prevents same-key compilation storms; waiting callers can cancel.
+	cache.stats.misses.Add(1)
+	started := time.Now()
 	schema, err := compileSchema(d.Schema)
+	cache.stats.compilations.Add(1)
+	cache.stats.compileNS.Add(uint64(time.Since(started)))
 	if err != nil {
+		cache.stats.errors.Add(1)
 		return nil, err
 	}
 	size := len(d.Schema)
 	if size > cache.options.Bytes {
+		cache.stats.bypassed.Add(1)
 		return schema, nil
 	}
 	for cache.tenants[s.TenantID] >= cache.options.PerTenantEntries {
@@ -100,12 +110,16 @@ func (cache *schemaCache) compiled(ctx context.Context, s Subject, d Definition)
 	cache.entries[key] = compiledSchemaEntry{schema: schema, expires: cache.now().Add(cache.options.TTL), bytes: size, access: cache.sequence}
 	cache.tenants[s.TenantID]++
 	cache.bytes += size
+	cache.stats.entries.Store(int64(len(cache.entries)))
+	cache.stats.bytes.Store(int64(cache.bytes))
 	return schema, nil
 }
 
 func (cache *schemaCache) remove(key schemaCacheKey) {
 	cache.bytes -= cache.entries[key].bytes
 	delete(cache.entries, key)
+	cache.stats.entries.Store(int64(len(cache.entries)))
+	cache.stats.bytes.Store(int64(cache.bytes))
 	cache.tenants[key.subject.TenantID]--
 	if cache.tenants[key.subject.TenantID] == 0 {
 		delete(cache.tenants, key.subject.TenantID)
@@ -120,6 +134,7 @@ func (cache *schemaCache) evict(tenant string) {
 		}
 	}
 	cache.remove(oldest)
+	cache.stats.evicted.Add(1)
 }
 func (cache *schemaCache) close() {
 	cache.gate <- struct{}{}
@@ -128,6 +143,8 @@ func (cache *schemaCache) close() {
 	clear(cache.entries)
 	clear(cache.tenants)
 	cache.bytes = 0
+	cache.stats.entries.Store(0)
+	cache.stats.bytes.Store(0)
 }
 
 func (c *Core) compiledSchema(ctx context.Context, s Subject, d Definition) (*gojsonschema.Schema, error) {
@@ -156,4 +173,12 @@ func (c *Core) validateArguments(ctx context.Context, s Subject, d Definition, a
 		return fail(codeTimeout, executionDeadlineMessage)
 	}
 	return validateCompiledArguments(compiled, args)
+}
+
+// Counters never contain identifiers. Gauges count resident entries (including
+// lazily expired entries until the next lookup), and serialized schema bytes.
+type schemaCacheStats struct {
+	hits, misses, compilations, errors, compileNS atomic.Uint64
+	evicted, expired, bypassed                    atomic.Uint64
+	entries, bytes                                atomic.Int64
 }

@@ -20,6 +20,7 @@ itself. Unknown or out-of-range values stop startup.
 | `queue_size` | `64` | Calls admitted per replica, running or waiting (at least `concurrency`). A call waits at most 500 ms for a slot. |
 | `per_actor_concurrency` | `concurrency/4` (`max_pods_per_user` in `cli-controller`) | Running calls one tenant+actor may hold in this replica, so one user cannot occupy every slot. |
 | `batch_parallelism` | `concurrency` (capped) | Parallel calls inside one `/v1/execute-batch` request. |
+| `batch_events_enabled` | `false` | Optional HTTP NDJSON delivery of batch results by completion. See [batch events](../features/batch-events.md). |
 | `timeout_seconds` | `5` | Per-call deadline, at most 120 seconds. |
 | `memory_target_mib` | `96` | Go soft memory target (32–8192); keep it below the container memory limit. |
 | `metrics_token_file` | none | File with the collector bearer for `/metrics`. Without it `/metrics` is closed. |

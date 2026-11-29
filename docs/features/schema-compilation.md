@@ -94,3 +94,36 @@ preserve the same numeric precision, duplicate rejection, bounds, protection
 pipeline and cancellation behavior, including bridge/IPC and lifecycle costs.
 A fast permissive parser or a minimal process launcher is not an equivalent
 replacement for the current contracts.
+
+## Aggregate cache metrics
+
+When this cache is enabled, the existing collector-authenticated `/metrics`
+endpoint emits ten fixed, unlabelled series with the prefix
+`tool_orchestrator_schema_cache_`:
+
+| Suffix | Meaning |
+| --- | --- |
+| `hits_total` | Eligible lookups that reused a compiled entry |
+| `misses_total` | Eligible lookups that attempted compilation |
+| `compilations_total` | Finished compilation attempts, including failures |
+| `compile_errors_total` | Failed compilation attempts; failures are not stored |
+| `compile_seconds_total` | Cumulative wall duration inside compilation, excluding time waiting for the miss gate |
+| `evictions_total` | Resident entries removed for tenant/global entry or byte quotas |
+| `expirations_total` | Expired entries removed lazily by a subsequent lookup |
+| `oversized_bypasses_total` | Successful compilations too large for the configured cache byte budget |
+| `resident_entries` | Resident entry references, including lazily expired entries until lookup |
+| `schema_bytes` | Serialized bytes associated with those resident entries; not compiled heap or RSS |
+
+Counters reset with the Core/process. Lookups rejected before the gate for invalid
+length, cancellation or a closed cache do not count as hits/misses. Invalid
+bounded schemas that reach compilation count as misses and compile errors. A
+miss can include a valid schema that will not be stored. These are schema
+lookups, not tool invocations: discovery/preflight/execute can contribute more
+than one lookup per call. Closing the cache clears gauges, not cumulative counters.
+
+Collection reads atomics without waiting for compilation or scanning schemas.
+Samples can change between reads during concurrent activity; they are not a
+transactional snapshot. There are no tenant, actor, session, tool, schema or
+credential labels or values. Use hit ratio, compilation duration and evictions
+with actual workload CPU/memory measurements before tuning the cache. These
+metrics do not establish a production latency improvement by themselves.

@@ -399,7 +399,7 @@ var credentialHeaderName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,63}$`)
 
 // reservedHeaders carry verified context or transport framing and can never be
 // overwritten with a credential.
-var reservedHeaders = map[string]bool{"Traceparent": true, "Tracestate": true, "Baggage": true, "X-Tool-Trace-Id": true, contentTypeHeader: true, "Content-Length": true, "Accept": true, "Host": true, "Connection": true, "Transfer-Encoding": true, mcpSessionHeader: true, "Mcp-Protocol-Version": true,
+var reservedHeaders = map[string]bool{"Traceparent": true, "Tracestate": true, "Baggage": true, "X-Tool-Trace-Id": true, "X-Tool-Batch-Id": true, contentTypeHeader: true, "Content-Length": true, "Accept": true, "Host": true, "Connection": true, "Transfer-Encoding": true, mcpSessionHeader: true, "Mcp-Protocol-Version": true,
 	"X-Tenant-Id": true, "X-Actor-Id": true, "X-Agent-Id": true, "X-Session-Id": true, "X-Product-Agent-Id": true, "X-Chat-Session-Id": true, "X-Tool-Invocation-Id": true}
 
 func validCredentialHeaders(names []string) bool {

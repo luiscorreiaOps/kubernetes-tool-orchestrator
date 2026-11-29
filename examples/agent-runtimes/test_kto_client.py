@@ -26,6 +26,8 @@ class Script(BaseHTTPRequestHandler):
         Script.seen.append({"method": self.command, "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
         status, raw = Script.replies.pop(0)
         self.send_response(status)
+        if self.path == "/v1/execute-batch/events":
+            self.send_header("Content-Type", "application/x-ndjson")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)

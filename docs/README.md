@@ -35,6 +35,7 @@
 
 ## Features
 
+- [Batch results by completion and authorized prefetch](features/batch-events.md)
 - [Large results](features/large-results.md)
 - [Pulse: health of models, MCP servers, and tools](features/pulse.md)
 - [Warm CLI sessions](features/warm-sessions.md)

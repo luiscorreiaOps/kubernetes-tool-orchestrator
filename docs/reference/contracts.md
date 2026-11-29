@@ -15,6 +15,7 @@ are private trusted integrations, not public model endpoints.
 | `GET /v1/groups` | Runtime bearer | Optional groups filtered to individual authorized bindings |
 | `POST /v1/search` | `query`, optional `limit` 1–5 | Selected entries with `input_schema` |
 | `POST /v1/execute` | `tool_id`, `version`, `arguments` | `result`: bounded redacted JSON |
+| `POST /v1/execute-batch/events` | Optional, same bounded correlated `calls` | [NDJSON start/results/end](../features/batch-events.md), in completion order; incomplete delivery requires reconciliation |
 | `POST /v1/execute-batch` | Up to 16 correlated `calls` | Independent ordered results/errors |
 | `POST /v1/tasks/execute` | Bounded request-scoped hierarchy | Correlated results; private task policy required |
 | `POST /v1/results/read` | `result_ref`, `offset`/`limit` or `query` | One page or search matches of a large result (when `large_results` is enabled) |

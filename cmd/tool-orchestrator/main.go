@@ -173,7 +173,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	server := &orchestrator.Server{TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry)))), Ready: catalogReady, Limits: limits}
+	server := &orchestrator.Server{BatchEventsEnabled: c.BatchEventsEnabled, TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry)))), Ready: catalogReady, Limits: limits}
 	if e = attachServerOptions(c, server); e != nil {
 		core.Close()
 		return nil, e

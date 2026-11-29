@@ -51,6 +51,7 @@ func (c *Core) Metrics(w io.Writer) {
 		_, _ = fmt.Fprintf(w, "tool_orchestrator_execution_duration_seconds_bucket{le=%q} %d\n", fmt.Sprintf("%g", bound.Seconds()), c.durations[i].Load())
 	}
 	_, _ = fmt.Fprintf(w, "tool_orchestrator_execution_duration_seconds_bucket{le=\"+Inf\"} %d\ntool_orchestrator_execution_duration_seconds_sum %g\ntool_orchestrator_execution_duration_seconds_count %d\n", c.requests.Load(), float64(c.durationNS.Load())/float64(time.Second), c.requests.Load())
+	c.schemaCacheMetrics(w)
 	c.largeResultMetrics(w)
 	if c.options.Pulse != nil {
 		c.options.Pulse.WriteMetrics(w)
@@ -76,4 +77,29 @@ func (c *Core) largeResultMetrics(w io.Writer) {
 	c.large.mu.Unlock()
 	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_large_results_total counter\ntool_orchestrator_large_results_total{event=\"stored\"} %d\ntool_orchestrator_large_results_total{event=\"evicted\"} %d\ntool_orchestrator_large_results_total{event=\"read\"} %d\ntool_orchestrator_large_results_total{event=\"not_found\"} %d\n# TYPE tool_orchestrator_large_results_stored gauge\ntool_orchestrator_large_results_stored %d\n# TYPE tool_orchestrator_large_results_stored_bytes gauge\ntool_orchestrator_large_results_stored_bytes %d\n",
 		c.large.stored.Load(), c.large.evicted.Load(), c.large.reads.Load(), c.large.missing.Load(), count, stored)
+}
+
+func (c *Core) schemaCacheMetrics(w io.Writer) {
+	if c.schemas == nil {
+		return
+	}
+	s := &c.schemas.stats
+	for _, metric := range []struct {
+		name  string
+		value uint64
+	}{
+		{"hits_total", s.hits.Load()}, {"misses_total", s.misses.Load()},
+		{"compilations_total", s.compilations.Load()}, {"compile_errors_total", s.errors.Load()},
+		{"evictions_total", s.evicted.Load()}, {"expirations_total", s.expired.Load()},
+		{"oversized_bypasses_total", s.bypassed.Load()},
+	} {
+		_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schema_cache_%s counter\ntool_orchestrator_schema_cache_%s %d\n", metric.name, metric.name, metric.value)
+	}
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schema_cache_compile_seconds_total counter\ntool_orchestrator_schema_cache_compile_seconds_total %g\n", float64(s.compileNS.Load())/float64(time.Second))
+	for _, metric := range []struct {
+		name  string
+		value int64
+	}{{"resident_entries", s.entries.Load()}, {"schema_bytes", s.bytes.Load()}} {
+		_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schema_cache_%s gauge\ntool_orchestrator_schema_cache_%s %d\n", metric.name, metric.name, metric.value)
+	}
 }

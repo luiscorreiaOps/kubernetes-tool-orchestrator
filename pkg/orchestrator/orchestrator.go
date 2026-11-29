@@ -99,6 +99,7 @@ type Policy interface {
 	Authorize(context.Context, Subject, Definition, json.RawMessage) error
 }
 type Event struct {
+	BatchID       string    `json:"batch_id,omitempty"`
 	TraceID       string    `json:"trace_id,omitempty"`
 	SpanID        string    `json:"span_id,omitempty"`
 	ParentSpanID  string    `json:"parent_span_id,omitempty"`
@@ -446,6 +447,7 @@ func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subjec
 	if c.options.Observer != nil {
 		taskID, parentTaskID := taskAuditIDs(ctx)
 		event := Event{Component: "tool-execution", Timestamp: time.Now().UTC(), InvocationID: InvocationID(ctx), TenantID: AuditID(s.TenantID), ActorID: AuditID(s.ActorID), AgentID: AuditID(s.AgentID), SessionID: AuditID(s.SessionID), ToolID: AuditID(call.ToolID), Version: AuditID(call.Version), TaskID: taskID, ParentTaskID: parentTaskID, Outcome: metricOutcomes[outcomeIndex(outcome)], DurationMS: time.Since(started).Milliseconds()}
+		event.BatchID, _ = ctx.Value(batchEventKey{}).(string)
 		event.TraceID, event.SpanID, event.ParentSpanID = TraceContextIDs(ctx)
 		trace.apply(&event, output, err)
 		c.options.Observer.Observe(event)

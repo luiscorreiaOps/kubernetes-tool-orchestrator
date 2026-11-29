@@ -37,18 +37,19 @@ func (f AuthenticatorFunc) Authenticate(c context.Context, r *http.Request) (Sub
 }
 
 type Server struct {
-	TraceContext      *TraceContextConfig
-	Core              *Core
-	Auth              Authenticator
-	Ready             func() bool
-	once              sync.Once
-	requests          chan struct{}
-	MetricsToken      func() string
-	ExtraMetrics      func(io.Writer)
-	Background        func(context.Context)
-	TaskPolicies      TaskPolicySource
-	InvocationHandler func(http.ResponseWriter, *http.Request, Subject) bool
-	Cleanup           func()
+	BatchEventsEnabled bool
+	TraceContext       *TraceContextConfig
+	Core               *Core
+	Auth               Authenticator
+	Ready              func() bool
+	once               sync.Once
+	requests           chan struct{}
+	MetricsToken       func() string
+	ExtraMetrics       func(io.Writer)
+	Background         func(context.Context)
+	TaskPolicies       TaskPolicySource
+	InvocationHandler  func(http.ResponseWriter, *http.Request, Subject) bool
+	Cleanup            func()
 	// Limits holds the request-rate limits; nil selects the defaults.
 	Limits *RequestLimits
 }
@@ -261,6 +262,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.search(w, r, subject)
 	case "/v1/execute":
 		e = s.execute(w, r, subject)
+	case "/v1/execute-batch/events":
+		s.executeBatchEvents(w, r, subject)
+		return
 	case "/v1/execute-batch":
 		e = s.executeBatch(w, r, subject)
 	case "/v1/results/read":

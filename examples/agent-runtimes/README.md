@@ -5,7 +5,7 @@ same integration on two managed runtimes, with one shared client.
 
 | File | What it is |
 | --- | --- |
-| `kto_client.py` | `KTOClient`: meta-tools, tool calls, and Pulse. Standard library only, runtime-neutral |
+| `kto_client.py` | `KTOClient`: meta-tools, tool calls, bounded batch events, authorized prefetch and Pulse. Standard library only, runtime-neutral |
 | `bedrock_agentcore.py` | Tool loop for Amazon Bedrock AgentCore Runtime (Bedrock Converse) |
 | `foundry_hosted_agent.py` | Tool loop and Responses-protocol host for Microsoft Foundry hosted agents |
 | `test_*.py` | Unit tests with fakes (no network, no cloud SDK) |
@@ -54,3 +54,10 @@ listens on port 8088 through the hosting adapter, and reads:
 | `MODEL_DEPLOYMENT_NAME` | Model deployment used by the loop |
 | `KTO_URL` | KTO API URL reachable from the agent's network |
 | `AGENT_INSTRUCTIONS` | Optional system instructions |
+
+## Optional batch events and prefetch
+
+See the [protocol, limits and client example](../../docs/features/batch-events.md).
+The helpers are explicit runtime APIs; the example model loops continue to use
+their existing discovery path. Enable `batch_events_enabled` on the server for
+the NDJSON route. Prefetch uses existing authorized search and needs no new route.
