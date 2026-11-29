@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,9 +166,10 @@ func TestProcessOutcomesAreBounded(t *testing.T) {
 	}
 	// A background descendant holding stdout open must not turn a successful
 	// command into a start failure.
+	started := time.Now()
 	out, err = Handle(t.Context(), dir, request("/bin/sh", "-c", "sleep 30 & echo started"))
-	if err != nil || out.ExitCode != 0 || out.Stdout != "started\n" {
-		t.Fatal(out, err)
+	if err != nil || out.ExitCode != 0 || out.Stdout != "started\n" || time.Since(started) > 900*time.Millisecond {
+		t.Fatal(out, err, time.Since(started))
 	}
 	r := request("/bin/sh", "-c", "sleep 30")
 	r.Deadline = time.Now().Add(30 * time.Millisecond).UnixMilli()
@@ -226,5 +228,38 @@ func TestProgramProtocol(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), `"error_code":"workspace_rejected"`) {
 		t.Fatal(output.String())
+	}
+}
+
+func TestDetachedDescendantCannotHoldTheResult(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not installed")
+	}
+	original := outputDrainLimit
+	outputDrainLimit = 50 * time.Millisecond
+	t.Cleanup(func() { outputDrainLimit = original })
+	started := time.Now()
+	out, err := Handle(t.Context(), t.TempDir(), request("/bin/sh", "-c", "setsid sleep 2 & sleep 0.2; echo started"))
+	if err != nil || out.ExitCode != 0 || out.Stdout != "started\n" || time.Since(started) > time.Second {
+		t.Fatal(out, err, time.Since(started))
+	}
+}
+
+func TestOutputPipeFailures(t *testing.T) {
+	original := newPipe
+	t.Cleanup(func() { newPipe = original })
+	for _, failAt := range []int{1, 2} {
+		calls := 0
+		newPipe = func() (*os.File, *os.File, error) {
+			calls++
+			if calls == failAt {
+				return nil, nil, errors.New("no descriptors")
+			}
+			return original()
+		}
+		out, err := Handle(t.Context(), t.TempDir(), request("/bin/sh", "-c", "echo hidden"))
+		if err != nil || out.ExitCode != 126 || out.Stdout != "" {
+			t.Fatal(failAt, out, err)
+		}
 	}
 }

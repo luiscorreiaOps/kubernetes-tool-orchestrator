@@ -541,3 +541,62 @@ func TestWorkspaceInputAndCleanupFailure(t *testing.T) {
 		t.Fatal("failed cleanup hidden")
 	}
 }
+
+func TestWorkspaceReuseDoesNotTakeASecondSlot(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	if err := normalizeCLIConfig(&f.cli.Config); err != nil {
+		t.Fatal(err)
+	}
+	first, second, third := testSubject, testSubject, testSubject
+	first.SessionID, second.SessionID, third.SessionID = "chat-a", "chat-b", "chat-c"
+	run := func(s orchestrator.Subject) error {
+		_, err := f.cli.Execute(t.Context(), s, workspaceDefinition(), json.RawMessage(`{"argv":["/bin/sh","-c","true"]}`), "")
+		return err
+	}
+	if run(first) != nil || run(second) != nil {
+		t.Fatal("sessions not created")
+	}
+	// The first chat ends: its pod and slot 0 go away, slot 1 stays with chat B.
+	f.mu.Lock()
+	for path, object := range f.objects {
+		annotations, _ := object["metadata"].(map[string]any)["annotations"].(map[string]any)
+		if strings.Contains(path, "/pods/") && annotations[workspaceSlot] == "workspace-slot-"+sessionOwner(testSubject)+"-0" {
+			delete(f.objects, path)
+		}
+		if strings.HasSuffix(path, "workspace-slot-"+sessionOwner(testSubject)+"-0") {
+			delete(f.objects, path)
+		}
+	}
+	f.mu.Unlock()
+	if run(second) != nil {
+		t.Fatal("reuse failed")
+	}
+	if err := run(third); err != nil {
+		t.Fatal("reuse leased a second slot and blocked a new chat", err)
+	}
+}
+
+func TestWorkspaceCreationFailures(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		leaseCode int
+		podCode   int
+		message   string
+	}{{"lease service down", 503, 201, "workspace lease unavailable"}, {"pod rejected", 201, 500, "workspace pod unavailable"}} {
+		k := fakeCLI(func(r *http.Request) (int, string, error) {
+			switch {
+			case r.Method == "GET":
+				return 404, `{}`, nil
+			case strings.Contains(r.URL.Path, "/leases"):
+				return test.leaseCode, `{"metadata":{"uid":"lease-uid"}}`, nil
+			default:
+				return test.podCode, `{}`, nil
+			}
+		})
+		k.Config = workspaceConfig()
+		_, err := k.ensureWorkspace(t.Context(), testSubject, workspaceDefinition(), k.Config.Skills["approved"], "key")
+		if err == nil || !strings.Contains(err.Error(), test.message) {
+			t.Fatal(test.name, err)
+		}
+	}
+}

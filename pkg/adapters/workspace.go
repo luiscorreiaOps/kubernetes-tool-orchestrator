@@ -198,7 +198,7 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 	return raw, nil
 }
 
-func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, skill Skill, key string) (workspaceObject, error) {
+func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subject, skill Skill, key string) error {
 	var slot sessionReservation
 	var err error
 	for i := range k.Config.MaxPodsPerUser {
@@ -207,16 +207,31 @@ func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subj
 			break
 		}
 		if orchestrator.Code(err) != "overloaded" {
-			return workspaceObject{}, err
+			return err
 		}
 	}
 	if err != nil {
-		return workspaceObject{}, &orchestrator.Error{Code: "overloaded", Message: "workspace user capacity reached"}
+		return &orchestrator.Error{Code: "overloaded", Message: "workspace user capacity reached"}
 	}
-	name := "workspace-" + key
 	status, _, err := k.api(ctx, "POST", "", k.workspacePod(s, skill, key, slot))
 	if err != nil || (status != 201 && status != 409) {
-		return workspaceObject{}, fmt.Errorf("workspace pod unavailable")
+		return fmt.Errorf("workspace pod unavailable")
+	}
+	return nil
+}
+
+func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, skill Skill, key string) (workspaceObject, error) {
+	name := "workspace-" + key
+	// A live session pod already holds its user slot: reusing it must not take
+	// a second slot that would stay leased until the first one expires.
+	status, _, err := k.api(ctx, "GET", "/"+name, nil)
+	if err != nil || (status != 200 && status != 404) {
+		return workspaceObject{}, &orchestrator.Error{Code: "unavailable", Message: "workspace pod identity unavailable"}
+	}
+	if status == 404 {
+		if err := k.createWorkspace(ctx, s, skill, key); err != nil {
+			return workspaceObject{}, err
+		}
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()

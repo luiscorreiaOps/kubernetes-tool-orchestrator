@@ -189,10 +189,17 @@ func (b *boundedOutput) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+// Seams for start failures that a test cannot otherwise provoke.
+var newPipe = os.Pipe
+
+// A process that left the command's process group (setsid) can keep the
+// output pipes open; reading stops at most this long after the command ends.
+var outputDrainLimit = time.Second
+
 func run(ctx context.Context, directory string, argv []string) Result {
 	var stdout, stderr boundedOutput
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	command.Dir, command.Stdout, command.Stderr = directory, &stdout, &stderr
+	command.Dir = directory
 	command.Env = []string{}
 	// No runtime bearer, cloud identity or arbitrary parent environment enters a command.
 	for _, name := range []string{"PATH", "HOME", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"} {
@@ -202,26 +209,74 @@ func run(ctx context.Context, directory string, argv []string) Result {
 	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = time.Second
-	err := command.Run()
-	// A completed shell must not leave background descendants in the session.
-	if command.Process != nil {
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	}
-	code := 0
+	// Own pipes: Wait returns when the command exits, not when every
+	// descendant that inherited stdout has closed it.
+	readers, err := attachOutput(command)
 	if err != nil {
-		code = 126
-		var exited *exec.ExitError
-		if errors.As(err, &exited) {
-			code = exited.ExitCode()
-		} else if errors.Is(err, exec.ErrWaitDelay) {
-			// The command itself finished; only a background descendant kept
-			// the output open until WaitDelay. Report the command's own status.
-			code = command.ProcessState.ExitCode()
-		}
+		return Result{ExitCode: 126}
 	}
-	if ctx.Err() != nil {
-		code = 124
+	err = command.Start()
+	_ = command.Stdout.(*os.File).Close()
+	_ = command.Stderr.(*os.File).Close()
+	if err != nil {
+		closeAll(readers)
+		return Result{ExitCode: exitStatus(ctx, err)}
 	}
-	return Result{Stdout: string(stdout.data), Stderr: string(stderr.data), ExitCode: code, Truncated: stdout.truncated || stderr.truncated}
+	drained := drain(readers, &stdout, &stderr)
+	err = command.Wait()
+	// A completed shell must not leave background descendants in the session.
+	_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	select {
+	case <-drained:
+	case <-time.After(outputDrainLimit):
+		closeAll(readers)
+		<-drained
+	}
+	return Result{Stdout: string(stdout.data), Stderr: string(stderr.data), ExitCode: exitStatus(ctx, err), Truncated: stdout.truncated || stderr.truncated}
+}
+
+// exitStatus: 124 after the deadline or cancellation, the command's own code,
+// or 126 when it could not run.
+func exitStatus(ctx context.Context, err error) int {
+	var exited *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return 124
+	case err == nil:
+		return 0
+	case errors.As(err, &exited):
+		return exited.ExitCode()
+	default:
+		return 126
+	}
+}
+
+func attachOutput(command *exec.Cmd) ([]*os.File, error) {
+	outRead, outWrite, err := newPipe()
+	if err != nil {
+		return nil, err
+	}
+	errRead, errWrite, err := newPipe()
+	if err != nil {
+		closeAll([]*os.File{outRead, outWrite})
+		return nil, err
+	}
+	command.Stdout, command.Stderr = outWrite, errWrite
+	return []*os.File{outRead, errRead}, nil
+}
+
+func drain(readers []*os.File, stdout, stderr *boundedOutput) <-chan struct{} {
+	done := make(chan struct{})
+	var group sync.WaitGroup
+	for i, target := range []*boundedOutput{stdout, stderr} {
+		group.Go(func() { _, _ = io.Copy(target, readers[i]) })
+	}
+	go func() { group.Wait(); closeAll(readers); close(done) }()
+	return done
+}
+
+func closeAll(files []*os.File) {
+	for _, file := range files {
+		_ = file.Close()
+	}
 }

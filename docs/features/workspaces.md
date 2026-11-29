@@ -47,7 +47,8 @@ a schema limited to the operations you intend to expose. File operations need
 
 The workspace identity includes tenant, actor, product agent, chat, skill,
 tool version, image and execution-profile configuration. Commands are serialized across controller replicas using an exclusive
-Lease. Per-user slot Leases enforce the configured bound across chats/replicas.
+Lease. Per-user slot Leases enforce the configured bound across chats/replicas;
+a chat whose pod is still running reuses it without taking another slot.
 A separate lifetime bounds pods and stale leases. The reconciler reclaims idle
 pods and expired leases with UID preconditions. No command is replayed after a
 lost response. A stream failure discards the session; a remote side effect still
@@ -55,8 +56,11 @@ requires target reconciliation.
 
 Each command has its own deadline, at most the skill's 120-second ceiling.
 Successful commands preserve files in the same pod's `/workspace`; they do not
-preserve a shell's environment or working-directory changes. Background children
-in the command's process group are killed after completion or cancellation.
+preserve a shell's environment or working-directory changes. The result returns
+when the command exits, with the command's own exit code; background children in
+its process group are killed at that point (or on cancellation) and do not delay
+or change the result. A process that left the group (for example with `setsid`)
+can delay the result by at most one second while output is drained.
 Independent sandbox validation must also cover detached processes and PID
 limits; process-group cleanup alone is not a hostile-code confinement boundary.
 Files disappear with the

@@ -25,6 +25,9 @@ func TestWorkspaceDoesNotDispatchAfterReadinessExhaustsDeadline(t *testing.T) {
 		if r.Method == "PATCH" {
 			time.Sleep(40 * time.Millisecond)
 		}
+		if pod == nil && strings.Contains(r.URL.Path, "/pods/") {
+			return 404, `{}`, nil
+		}
 		raw, _ := json.Marshal(pod)
 		return 200, string(raw), nil
 	})
