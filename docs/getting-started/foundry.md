@@ -82,7 +82,27 @@ large results; the gateway keeps routing and authorization.
 
 `credential_headers` sends the credential resolved for the call (for example the
 user's own token, returned by your registry only for this target) in the header
-the gateway checks. See
+the gateway checks.
+
+When a target accepts Microsoft Entra ID tokens (Azure API Management with
+`validate-jwt`, Azure Functions with Entra authentication, Azure DevOps or
+Microsoft Graph), `azure_entra` gets the token without a stored secret, from
+the KTO pod's Azure Workload Identity:
+
+```json
+"targets": {
+  "devops-tools": {"kind": "http", "url": "https://<tool-host>/call",
+                   "azure_entra": {"scope": "<resource-app-id>/.default", "on_behalf_of": true}}
+}
+```
+
+With `on_behalf_of`, the target receives a token that acts as the verified
+user, so its own permissions (for example who may approve a pipeline run)
+apply to every call; without it, the call uses KTO's application identity.
+On-behalf-of requires the user's bearer to be an Entra access token issued to
+KTO's client ID, and the application registration to be allowed to request the
+target scope for users (admin consent). See the `azure_entra` row in
+[configuration](configuration.md#execution-targets-targets-mode-tool-api). See
 [`examples/registry-bridge`](../../examples/registry-bridge/README.md) for a
 catalog bridge over Azure Cosmos DB or Amazon DynamoDB.
 
