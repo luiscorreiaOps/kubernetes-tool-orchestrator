@@ -61,7 +61,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Example tests (providers, registry bridge and runtimes, 100% coverage)
+      - name: Example tests (reference provider, registry bridge and agent runtimes, 100% line and branch coverage)
         run: |
           python -m pip install --quiet -r examples/registry-bridge/requirements-aws.txt coverage==7.17.5
           cd examples/reference-provider
@@ -72,10 +72,10 @@ jobs:
           python -I -m coverage run --branch --include='bridge.py,backends/*.py' -m unittest discover -s tests -p 'test_unit*.py'
           python -I -m coverage report -m --fail-under=100
           python -I -m coverage xml -o coverage.xml
-
           cd ../agent-runtimes
           python -I -m coverage run --branch --include='kto_client.py,bedrock_agentcore.py,foundry_hosted_agent.py' -m unittest discover -s . -p 'test_*.py'
           python -I -m coverage report -m --fail-under=100
+          python -I -m coverage xml -o coverage.xml
 
       - name: Secret scan
         run: |

@@ -103,7 +103,7 @@ so your registry never stores routable addresses. See
 
 A runnable starting point that implements every private port is in
 [examples/reference-provider](../../examples/reference-provider/README.md).
-For tools, bindings and access rules kept in DynamoDB (executed through AgentCore Gateway or Lambda), see [examples/registry-bridge](../../examples/registry-bridge/README.md).
+For tools, bindings and access rules kept in Amazon DynamoDB or Azure Cosmos DB (executed through an MCP gateway, AWS Lambda, or Azure Functions), see [examples/registry-bridge](../../examples/registry-bridge/README.md).
 
 ### Option C: Kubernetes CRDs
 

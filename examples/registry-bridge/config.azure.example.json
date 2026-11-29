@@ -1,0 +1,181 @@
+{
+  "backend": "azure",
+  "tenant_id": "default",
+  "runtime_proof": {
+    "mode": "oidc",
+    "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+    "audience": "api://agents",
+    "jwks_url": "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys",
+    "tenant_id": "default",
+    "actor_claim": "oid",
+    "group_claims": [
+      "roles",
+      "groups"
+    ],
+    "custom_id_claim": null
+  },
+  "tables": {
+    "tools": {
+      "name": "tools",
+      "key": "tool_id"
+    },
+    "agents": {
+      "name": "agents",
+      "key": "id",
+      "tool_ids_path": "tool_ids",
+      "mcp_bindings_path": "mcp_bindings",
+      "active_path": null
+    },
+    "user_mcp": {
+      "name": "user-mcp",
+      "key": "id",
+      "owner": "owner",
+      "visibility": "visibility",
+      "private_value": "private",
+      "operations": "operations",
+      "access_rule_for_private": false
+    }
+  },
+  "tool_fields": {
+    "name": "name",
+    "display_name": "display_name",
+    "description": "description",
+    "signature": "function_signature",
+    "input_schema": "input_schema",
+    "active": "is_active",
+    "effect": null,
+    "version_exclude": [
+      "updated_at",
+      "last_used_at"
+    ]
+  },
+  "mcp_binding_fields": {
+    "mcp_id": "mcp_id",
+    "tool_names": "tool_names",
+    "version": "version",
+    "state": "state",
+    "ready_value": "ready"
+  },
+  "operation_fields": {
+    "tool_name": "tool_name",
+    "description": "description",
+    "input_schema": "input_schema",
+    "published_tool_id": "published_tool_id"
+  },
+  "naming": {
+    "http": "http-tools___{tool_name}",
+    "mcp": "{mcp_target}___{mcp_tool_name}",
+    "mcp_targets": {}
+  },
+  "discovery": {
+    "base_url": "https://api.example.internal",
+    "path": "/mcp/{mcp_id}/tools",
+    "auth": "user",
+    "timeout_seconds": 2,
+    "cache_seconds": 60,
+    "require_version_match": true,
+    "fields": {
+      "items": "items",
+      "version": "version",
+      "tool_name": "tool_name",
+      "display_name": "display_name",
+      "description": "description",
+      "input_schema": "input_schema",
+      "schema_fingerprint": "schema_fingerprint"
+    }
+  },
+  "access": {
+    "mode": "enforce",
+    "table": "tool-access",
+    "partition_attribute": "PK",
+    "sort_attribute": "SK",
+    "resource_prefix": "RES#",
+    "subject_templates": [
+      "USER#{sub}",
+      "ROLE#{group}",
+      "CUSTOM#{custom_id}"
+    ],
+    "agent_template": "AGENT#{agent_id}",
+    "public_keys": [
+      "PUBLIC#all"
+    ],
+    "cache_seconds": 5,
+    "identity_cache_seconds": 60
+  },
+  "effects": {
+    "default": "read",
+    "write_tools": []
+  },
+  "kto": {
+    "write_policy": "deny"
+  },
+  "execution": {
+    "mode": "gateway",
+    "gateway": {
+      "target": "mcp-gateway",
+      "secret_ref": "user-token"
+    },
+    "function": {
+      "target": "function-tools",
+      "auth": {
+        "mode": "ticket",
+        "secret_ref": "execution-ticket",
+        "key_file": "/var/run/bridge/ticket-key",
+        "ttl_seconds": 60
+      },
+      "timeout_seconds": 30,
+      "functions": {
+        "http": {
+          "url": "https://<function-app>.azurewebsites.net/api/http-tools"
+        },
+        "mcp": {
+          "url": "https://<function-app>.azurewebsites.net/api/mcp-tools"
+        }
+      },
+      "payload": "{arguments}",
+      "client_context": {
+        "tool_name": "{gateway_tool_name}"
+      },
+      "response": {
+        "result_path": "",
+        "parse_json_string": true,
+        "status_path": null,
+        "error_path": null,
+        "function_error": "fail"
+      }
+    }
+  },
+  "cache": {
+    "tool_seconds": 2
+  },
+  "azure": {
+    "cosmos": {
+      "endpoint": "https://<account>.documents.azure.com:443/",
+      "database": "registry",
+      "containers": {
+        "tools": {
+          "partition_key": "/tool_id"
+        },
+        "agents": {
+          "partition_key": "/id"
+        },
+        "user-mcp": {
+          "partition_key": "/id"
+        },
+        "tool-access": {
+          "partition_key": "/PK"
+        }
+      },
+      "consistency_level": null,
+      "timeout_seconds": 2,
+      "page_size": 100
+    },
+    "functions": {
+      "auth": "entra",
+      "scope": "api://<function-app-client-id>/.default",
+      "key_file": null,
+      "context_header": "X-Tool-Context",
+      "allow_http": false
+    }
+  }
+}
