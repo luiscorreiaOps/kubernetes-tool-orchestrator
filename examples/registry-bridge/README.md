@@ -109,6 +109,15 @@ strongly consistent `Query` with `PK = :key AND begins_with(SK, :prefix)`:
 allowed = ((user ∪ roles ∪ custom) ∩ agent) ∪ public
 ```
 
+With `attributes` configured, organizational attributes of the user can be
+principals too, for example `"subject_templates": ["USER#{sub}", "ROLE#{group}",
+"BU#{bu}", "SQUAD#{squad}"]`. The bridge reads them from `attributes.url` (for
+example the platform's `/user/me`) with the user bearer, takes each configured
+field by dot path (a string, number or list), caches them per bearer and
+remembers them per user for calls without a bearer (`cache_seconds`). An
+attribute is fetched only when a template or an injected argument uses it; a
+failed fetch denies the request instead of dropping the principal.
+
 A user grant without an agent grant is denied; an agent grant without a user,
 role, or custom grant is denied; a public grant is allowed for everyone. Keys,
 prefix, attribute names, and templates are configurable (`access.*`).
@@ -240,6 +249,8 @@ in `config.example.json`.
 | `naming` | `{target}___{tool}` templates for catalog and MCP tools, `mcp_targets` map. |
 | `discovery` | MCP schema discovery: `base_url` (https), `path` (with `{mcp_id}`), `auth` (`user` forwards the verified bearer, `service` uses `service_token_file`), `fields`, `cache_seconds`, `require_version_match`, `timeout_seconds`. |
 | `access` | Access table, key attributes, `resource_prefix`, `subject_templates`, `agent_template`, `public_keys`, `mode`, caches. |
+| `attributes` | `url` (https; `allow_http` for tests), `fields` (name → dot path, at most 16; names usable in `access.subject_templates` and `injected_arguments`), `timeout_seconds` (1–10), `cache_seconds` (0–600). Disabled when `url` is `null`. |
+| `injected_arguments` | KTO tool ID → `{argument: attribute}`, for example `{"<rag tool id>": {"allowed_kb_ids": "kb_ids"}}`. The definition carries the user's values as `injected_arguments`, which KTO writes into the validated arguments, and the argument is removed from the schema the model sees. Without the user's attributes the tool is not served (503 `attributes_unavailable`), so it never runs unrestricted. |
 | `effects` | `default` and `write_tools` (KTO IDs or gateway names). |
 | `kto.write_policy` | `/authorize` answer for write tools: `deny` (default) or `allow_bound`. |
 | `execution` | `mode` (`gateway` or `lambda`) and the settings above. |
