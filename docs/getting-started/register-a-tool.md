@@ -14,7 +14,7 @@ their schemas after a search. It never sees URLs, images, or credentials.
 | Kind | What KTO sends | What your tool returns |
 | --- | --- | --- |
 | HTTP | `POST {"name": "<remote_name>", "arguments": {...}}` | Any JSON value |
-| MCP | Streamable HTTP (JSON or event-stream responses; protocol 2025-11-25, 2025-06-18, or 2025-03-26): `initialize`, then `tools/call` with `remote_name` | A normal MCP tool result |
+| MCP | Streamable HTTP (JSON or event-stream responses; protocol 2025-11-25, 2025-06-18, or 2025-03-26): `initialize`, then `tools/call` with `remote_name` (sessions reused per context with the target's optional `session_pool`) | A normal MCP tool result |
 | CLI | A single-use pod running your reviewed image with `argv` | stdout, stderr, exit code |
 
 HTTP and MCP calls carry the verified context in headers: `X-Tenant-ID`,

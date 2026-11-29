@@ -16,6 +16,7 @@ identity; do not expose it on a public ingress.
 | `tool_orchestrator_catalog_tools{state}`, `tool_orchestrator_catalog_ready`, `tool_orchestrator_catalog_revision_changes_total`, `tool_orchestrator_catalog_unavailable_total` | Kubernetes catalog: served and quarantined definitions, readiness, revision changes and failed reconciliations |
 | `tool_orchestrator_workspace_sessions_total{event}`, `tool_orchestrator_workspace_cleanup_failures_total`, `tool_orchestrator_workspace_transfer_bytes_total{direction}` | CLI controller workspaces: sessions `created`, `reused`, `reclaimed`, `discarded`; cleanup failures; uploaded and downloaded bytes |
 | `tool_orchestrator_workspace_snapshots_total{event}` | Durable workspaces: snapshots `saved`, `save_failed`, `restored`, `handoff`, `restore_failed` |
+| `tool_orchestrator_mcp_sessions_total{target,event}`, `tool_orchestrator_mcp_sessions_idle{target}` | MCP targets with `session_pool`: sessions `opened`, `reused`, `expired`, `evicted`, `not_found` (server forgot the session; reopened once); idle sessions kept |
 | `tool_orchestrator_tool_flag_checks_total{outcome}` | Fixed `allowed`, `denied`, `unavailable` checks; no tool/cohort labels. See [tool flags](../features/tool-flags.md). |
 | `tool_orchestrator_schema_cache_*` | Ten unlabelled series for hits, misses, compilation, eviction, expiry, bypass and resident occupancy; enabled only with [schema cache](../features/schema-compilation.md#aggregate-cache-metrics) |
 | `tool_orchestrator_active_executions` | Currently occupied execution slots |

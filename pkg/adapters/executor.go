@@ -52,6 +52,8 @@ type Target struct {
 	// AWS_IAM inbound authorization. Resolved tool credentials are still sent
 	// in CredentialHeaders.
 	AWSSigV4 *SigV4Target `json:"aws_sigv4,omitempty"`
+	// SessionPool optionally reuses initialized MCP sessions (mcp kind only).
+	SessionPool *SessionPool `json:"session_pool,omitempty"`
 	// protocolVersion is the MCP version negotiated for one call.
 	protocolVersion string
 }
@@ -75,6 +77,8 @@ type ProxyExecutor struct {
 	resultLimit int
 	// signers holds one workload-identity credential provider per region.
 	signers map[string]*awssig.Provider
+	// sessions holds the MCP session pool of targets that enable one.
+	sessions map[string]*mcpSessions
 }
 
 // AllowLargeResults raises the response read limit so the core can page a
@@ -105,7 +109,7 @@ func NewProxyExecutorWithEgress(targets map[string]Target, outbound egress.Confi
 	// provider header timeout.
 	transport := boundedTransport()
 	transport.ResponseHeaderTimeout = 0
-	x := &ProxyExecutor{targets: map[string]Target{}, slots: map[string]chan struct{}{}, client: &http.Client{Timeout: time.Duration(orchestrator.MaxTimeoutSeconds) * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	x := &ProxyExecutor{targets: map[string]Target{}, slots: map[string]chan struct{}{}, sessions: map[string]*mcpSessions{}, client: &http.Client{Timeout: time.Duration(orchestrator.MaxTimeoutSeconds) * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	for id, target := range targets {
 		t, e := normalizeTarget(id, target)
 		if e != nil {
@@ -113,6 +117,9 @@ func NewProxyExecutorWithEgress(targets map[string]Target, outbound egress.Confi
 		}
 		x.slots[id] = make(chan struct{}, t.Concurrency)
 		x.targets[id] = t
+		if t.SessionPool != nil {
+			x.sessions[id] = newMCPSessions(*t.SessionPool)
+		}
 	}
 	policy, e := egress.New(outbound)
 	if e != nil {
@@ -148,6 +155,9 @@ func normalizeTarget(id string, t Target) (Target, error) {
 	}
 	if t.AWSSigV4 != nil && (t.Kind == targetKindToolOrchestrator || !strings.HasPrefix(t.URL, "https://") || !awssig.ValidScope(t.AWSSigV4.Service, t.AWSSigV4.Region)) {
 		return t, fmt.Errorf("aws_sigv4 needs an https http or mcp target, a service and a region")
+	}
+	if !validSessionPool(t.Kind, t.SessionPool) {
+		return t, fmt.Errorf("session_pool needs an mcp target, max_sessions 1-1024 and idle_seconds <= max_age_seconds <= 3600")
 	}
 	if len(t.CredentialHeaders) == 0 {
 		t.CredentialHeaders = []string{authorizationHeader}
@@ -364,25 +374,47 @@ func forwardedCredential(ctx context.Context, t Target, credential string) (stri
 }
 
 func (x *ProxyExecutor) executeMCP(ctx context.Context, s orchestrator.Subject, t Target, d orchestrator.Definition, args json.RawMessage, credential string) (json.RawMessage, error) {
-	id := x.ids.Add(2)
-	b, session, e := x.do(ctx, s, t, credential, "", http.MethodPost, map[string]any{rpcVersionKey: "2.0", "id": id, rpcMethodKey: "initialize", "params": map[string]any{"protocolVersion": orchestrator.MCPProtocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": mcpClientName, "version": "0.1.0"}}})
+	if x.sessions[d.Target] != nil {
+		return x.executePooledMCP(ctx, s, t, d, args, credential)
+	}
+	session, version, e := x.openMCPSession(ctx, s, t, credential)
 	if e != nil {
 		return nil, e
 	}
-	// Each call owns its downstream session; never share one user's session.
+	// Without a pool each call owns its downstream session.
 	if session != "" {
 		defer x.closeMCPSession(ctx, s, t, credential, session)
 	}
+	t.protocolVersion = version
+	return x.callMCPTool(ctx, s, t, d, args, credential, session)
+}
+
+// openMCPSession initializes a session and returns its ID ("" when the server
+// keeps none) and the negotiated protocol version.
+func (x *ProxyExecutor) openMCPSession(ctx context.Context, s orchestrator.Subject, t Target, credential string) (string, string, error) {
+	b, session, e := x.do(ctx, s, t, credential, "", http.MethodPost, map[string]any{rpcVersionKey: "2.0", "id": x.ids.Add(1), rpcMethodKey: "initialize", "params": map[string]any{"protocolVersion": orchestrator.MCPProtocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": mcpClientName, "version": "0.1.0"}}})
+	if e != nil {
+		return "", "", e
+	}
 	version, supported := negotiatedMCPVersion(b)
 	if !supported {
-		return nil, orchestrator.DownstreamError(orchestrator.ReasonInvalidResult, "unsupported MCP initialization")
+		if session != "" {
+			x.closeMCPSession(ctx, s, t, credential, session)
+		}
+		return "", "", orchestrator.DownstreamError(orchestrator.ReasonInvalidResult, "unsupported MCP initialization")
 	}
 	t.protocolVersion = version
-	_, _, e = x.do(ctx, s, t, credential, session, http.MethodPost, map[string]any{rpcVersionKey: "2.0", rpcMethodKey: "notifications/initialized"})
-	if e != nil {
-		return nil, e
+	if _, _, e = x.do(ctx, s, t, credential, session, http.MethodPost, map[string]any{rpcVersionKey: "2.0", rpcMethodKey: "notifications/initialized"}); e != nil {
+		if session != "" {
+			x.closeMCPSession(ctx, s, t, credential, session)
+		}
+		return "", "", e
 	}
-	b, _, e = x.do(ctx, s, t, credential, session, http.MethodPost, map[string]any{rpcVersionKey: "2.0", "id": id + 1, rpcMethodKey: "tools/call", "params": map[string]any{"name": d.RemoteName, "arguments": args}})
+	return session, version, nil
+}
+
+func (x *ProxyExecutor) callMCPTool(ctx context.Context, s orchestrator.Subject, t Target, d orchestrator.Definition, args json.RawMessage, credential, session string) (json.RawMessage, error) {
+	b, _, e := x.do(ctx, s, t, credential, session, http.MethodPost, map[string]any{rpcVersionKey: "2.0", "id": x.ids.Add(1), rpcMethodKey: "tools/call", "params": map[string]any{"name": d.RemoteName, "arguments": args}})
 	if e != nil {
 		return nil, e
 	}
