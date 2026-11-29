@@ -26,7 +26,10 @@ type ServiceConfig struct {
 	// SearchRankByOutcomes weights search ranking by observed tool reliability.
 	SearchRankByOutcomes bool `json:"search_rank_by_outcomes,omitempty"`
 	// AuditRequired refuses executions whose audit event cannot be queued.
-	AuditRequired       bool                `json:"audit_required,omitempty"`
+	AuditRequired bool `json:"audit_required,omitempty"`
+	// AuditRequiredFor is "all" (default) or "write": with "write", only
+	// tools whose effect is write need reserved audit capacity.
+	AuditRequiredFor    string              `json:"audit_required_for,omitempty"`
 	SchemaCache         *SchemaCacheConfig  `json:"schema_cache,omitempty"`
 	TraceContext        *TraceContextConfig `json:"trace_context,omitempty"`
 	Listen              string              `json:"listen"`

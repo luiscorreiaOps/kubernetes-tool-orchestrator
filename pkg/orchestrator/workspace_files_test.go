@@ -20,10 +20,11 @@ type fakeFiles struct {
 	limit   int64
 	enabled bool
 	fail    error
+	replace bool
 }
 
 func (f *fakeFiles) WorkspaceFileLimit(Definition) (int64, bool) { return f.limit, f.enabled }
-func (f *fakeFiles) UploadWorkspaceFile(_ context.Context, _ Subject, _ Definition, name string, size int64, body io.Reader) error {
+func (f *fakeFiles) UploadWorkspaceFile(_ context.Context, _ Subject, _ Definition, name string, size int64, body io.Reader, replace bool) error {
 	data, err := io.ReadAll(body)
 	if err != nil || int64(len(data)) != size {
 		return fail(codeInvalidArguments, "short upload")
@@ -31,6 +32,7 @@ func (f *fakeFiles) UploadWorkspaceFile(_ context.Context, _ Subject, _ Definiti
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.files[name] = data
+	f.replace = replace
 	return f.fail
 }
 func (f *fakeFiles) DownloadWorkspaceFile(_ context.Context, _ Subject, _ Definition, name string, w io.Writer) error {
@@ -88,8 +90,22 @@ func TestWorkspaceFilesUploadDownloadAndList(t *testing.T) {
 			operations[e.Operation] = true
 		}
 	}
-	if len(operations) != 3 {
+	if len(operations) != 3 || files.replace {
 		t.Fatal("transfer audit missing", events)
+	}
+	if w = filesRequest(s, http.MethodPut, "&path=a.bin&replace=true", bytes.NewReader([]byte("new"))); w.Code != 201 || !files.replace || string(files.files["a.bin"]) != "new" {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if last := events[len(events)-1]; last.Operation != "replace" || last.Outcome != "ok" {
+		t.Fatal("replace audit", last)
+	}
+	for _, query := range []string{"&path=a.bin&replace=yes", "&path=a.bin&replace=true&replace=true"} {
+		if w = filesRequest(s, http.MethodPut, query, bytes.NewReader([]byte("x"))); w.Code != 400 {
+			t.Fatal(query, w.Code)
+		}
+	}
+	if w = filesRequest(s, http.MethodGet, "&path=a.bin&replace=true", nil); w.Code != 400 {
+		t.Fatal("replace on GET", w.Code)
 	}
 }
 

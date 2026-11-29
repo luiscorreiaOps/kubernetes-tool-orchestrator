@@ -31,6 +31,10 @@ type Skill struct {
 	UserCode bool `json:"user_code"`
 	// Warm optionally keeps idle single-use session pods ready for this skill.
 	Warm *WarmPool `json:"warm,omitempty"`
+	// BackgroundSeconds lets the workspace backend start commands that run
+	// up to this long in the background (operation start, then status).
+	// Zero disables it; it never raises the synchronous timeout_seconds.
+	BackgroundSeconds int `json:"background_seconds,omitempty"`
 }
 type CLIConfig struct {
 	Workspace        *WorkspaceConfig `json:"workspace,omitempty"`
@@ -129,16 +133,20 @@ func normalizeCLIConfig(config *CLIConfig) error {
 	if config.ImagePullPolicy != "IfNotPresent" && config.ImagePullPolicy != "Never" {
 		return fmt.Errorf("invalid image pull policy")
 	}
+	maxDisk := 64
+	if config.Workspace != nil && config.Workspace.Storage == "disk" {
+		maxDisk = MaxWorkspaceDiskMi
+	}
 	for _, s := range config.Skills {
-		if e := validateSkill(s, config.RuntimeClass); e != nil {
+		if e := validateSkill(s, config.RuntimeClass, maxDisk); e != nil {
 			return e
 		}
 	}
 	return validateWarmPools(*config)
 }
 
-func validateSkill(s Skill, runtimeClass string) error {
-	if !regexp.MustCompile(`^[^\s]+@sha256:[a-f0-9]{64}$`).MatchString(s.Image) || len(s.Commands) == 0 || len(s.Commands) > MaxCommandsPerSkill || s.TimeoutSeconds < 1 || s.TimeoutSeconds > 120 || s.MemoryMi < 32 || s.MemoryMi > 512 || s.CPUMilli < 10 || s.CPUMilli > 2000 || s.DiskMi < 1 || s.DiskMi > 64 {
+func validateSkill(s Skill, runtimeClass string, maxDiskMi int) error {
+	if !regexp.MustCompile(`^[^\s]+@sha256:[a-f0-9]{64}$`).MatchString(s.Image) || len(s.Commands) == 0 || len(s.Commands) > MaxCommandsPerSkill || s.TimeoutSeconds < 1 || s.TimeoutSeconds > 120 || s.MemoryMi < 32 || s.MemoryMi > 512 || s.CPUMilli < 10 || s.CPUMilli > 2000 || s.DiskMi < 1 || s.DiskMi > maxDiskMi {
 		return fmt.Errorf("invalid or unpinned skill configuration")
 	}
 	if s.UserCode && runtimeClass == "" {

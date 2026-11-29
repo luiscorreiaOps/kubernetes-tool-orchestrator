@@ -170,6 +170,18 @@ class PrefetchTest(unittest.TestCase):
             with self.assertRaisesRegex(k.KTOError, "version_conflict"):
                 self.client.prefetch_tools(["a", "b"])
 
+    def test_prefetch_for_prompt_uses_one_bounded_query(self):
+        self.client._post.return_value = {"tools": [CANDIDATE]}
+        self.assertEqual(self.client.prefetch_for_prompt("  build\tthe\nmonthly\x7freport  ", 2), [CANDIDATE])
+        self.assertEqual(self.client._post.call_args, mock.call("/v1/search", {"query": "build the monthly report", "limit": 2}, precise=True, response_limit=65536))
+        self.client.prefetch_for_prompt("a" * 1023 + "\u00e9" + "b")
+        self.assertEqual(self.client._post.call_args[0][1]["query"], "a" * 1023)
+        self.client._post.reset_mock()
+        self.assertEqual(self.client.prefetch_for_prompt(" \n\x00 "), [])
+        self.client._post.assert_not_called()
+        with self.assertRaises(k.KTOError):
+            self.client.prefetch_for_prompt(None)
+
     def test_aggregate_budget_and_no_lossy_schema_numbers(self):
         large = dict(CANDIDATE, input_schema={"type": "object", "description": "x" * 16000})
         self.client._post.return_value = {"tools": [dict(large, tool_id=str(i)) for i in range(5)]}

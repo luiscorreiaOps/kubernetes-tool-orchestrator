@@ -176,12 +176,81 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
 
+func TestReplaceFileSwapsTheWholeFileOrNothing(t *testing.T) {
+	root, dir := openRoot(t)
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	write("in/deck.pptx", "old")
+	if err := ReplaceFile(root, "in/deck.pptx", strings.NewReader("newer"), 5); err != nil || read("in/deck.pptx") != "newer" {
+		t.Fatal(err)
+	}
+	if err := ReplaceFile(root, "fresh.txt", strings.NewReader("x"), 1); err != nil || read("fresh.txt") != "x" {
+		t.Fatal("replace must also create a missing file", err)
+	}
+	if err := ReplaceFile(root, "in/deck.pptx", strings.NewReader("cut"), 10); !errors.Is(err, errRejected) || read("in/deck.pptx") != "newer" {
+		t.Fatal("a short upload must keep the old file", err)
+	}
+	write("outside", "target")
+	if err := os.Symlink(filepath.Join(dir, "outside"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceFile(root, "link", strings.NewReader("own"), 3); err != nil || read("link") != "own" || read("outside") != "target" {
+		t.Fatal("the link entry must be replaced without writing through it", err)
+	}
+	if info, err := os.Lstat(filepath.Join(dir, "link")); err != nil || !info.Mode().IsRegular() {
+		t.Fatal(info, err)
+	}
+	write("folder/inner", "kept")
+	write(".handoff/agent/copy", "ro")
+	for _, name := range []string{"folder", ".handoff", ".handoff/agent/copy", "../escape", "/abs"} {
+		if err := ReplaceFile(root, name, strings.NewReader("x"), 1); !errors.Is(err, errRejected) {
+			t.Fatal(name, err)
+		}
+	}
+	if read("folder/inner") != "kept" || read(".handoff/agent/copy") != "ro" {
+		t.Fatal("rejected replace changed a file")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".kto-upload-") {
+			t.Fatal("temporary upload left behind", entry.Name())
+		}
+	}
+	if sub, err := os.ReadDir(filepath.Join(dir, "in")); err != nil || len(sub) != 1 {
+		t.Fatal("temporary upload left behind", sub, err)
+	}
+}
+
 func TestTransferProgramModes(t *testing.T) {
 	dir := t.TempDir()
 	run := func(input io.Reader, output io.Writer, args ...string) int {
 		return Program(t.Context(), args, dir, input, output)
 	}
 	if code := run(strings.NewReader("hello"), io.Discard, "--write", "in/note.txt", "5"); code != 0 {
+		t.Fatal(code)
+	}
+	if code := run(strings.NewReader("hey"), io.Discard, "--replace", "in/note.txt", "3"); code != 0 {
+		t.Fatal(code)
+	}
+	if code := run(strings.NewReader("hello"), io.Discard, "--replace", "in/note.txt", "5"); code != 0 {
 		t.Fatal(code)
 	}
 	var out bytes.Buffer

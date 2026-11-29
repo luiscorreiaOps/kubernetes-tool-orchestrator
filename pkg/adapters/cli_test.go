@@ -307,7 +307,7 @@ func TestCLISkillCatalogCeilings(t *testing.T) {
 	for i := range skill.Commands {
 		skill.Commands[i] = fmt.Sprintf("cmd-%d", i)
 	}
-	if e := validateSkill(skill, ""); e == nil {
+	if e := validateSkill(skill, "", 64); e == nil {
 		t.Fatal("accepted too many commands")
 	}
 }

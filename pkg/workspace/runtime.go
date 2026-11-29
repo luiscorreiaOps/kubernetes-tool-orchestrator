@@ -29,6 +29,7 @@ type Request struct {
 	Operation string            `json:"operation,omitempty"`
 	Argv      []string          `json:"argv,omitempty"`
 	CWD       string            `json:"cwd,omitempty"`
+	Job       string            `json:"job,omitempty"`
 	Files     map[string][]byte `json:"files,omitempty"`
 	Paths     []string          `json:"paths,omitempty"`
 	Deadline  int64             `json:"deadline_unix_ms"`
@@ -41,6 +42,9 @@ type Result struct {
 	ExitCode  int               `json:"exit_code"`
 	Truncated bool              `json:"truncated,omitempty"`
 	Files     map[string][]byte `json:"files,omitempty"`
+	// Job and Running describe a background command (start/status).
+	Job     string `json:"job,omitempty"`
+	Running bool   `json:"running,omitempty"`
 }
 
 func Decode(raw []byte) (Request, error) {
@@ -64,8 +68,15 @@ func (r Request) Validate() error {
 	if r.CWD != "" && !safePath(r.CWD) {
 		return fmt.Errorf("invalid workspace directory")
 	}
+	if r.Job != "" && r.Operation != "status" {
+		return fmt.Errorf("job applies to status only")
+	}
 	switch r.Operation {
-	case "", "run":
+	case "status":
+		if !jobID.MatchString(r.Job) || len(r.Argv)+len(r.Files)+len(r.Paths) != 0 || r.CWD != "" {
+			return fmt.Errorf("background job ID required")
+		}
+	case "", "run", "start":
 		if len(r.Argv) == 0 || len(r.Argv) > 32 || len(r.Files)+len(r.Paths) != 0 {
 			return fmt.Errorf("bounded argv required")
 		}
@@ -107,7 +118,11 @@ func Handle(ctx context.Context, directory string, request Request) (Result, err
 		return Result{}, err
 	}
 	deadline := time.UnixMilli(request.Deadline)
-	if !deadline.After(time.Now()) || deadline.After(time.Now().Add(121*time.Second)) {
+	ceiling := 121 * time.Second
+	if request.Operation == "start" {
+		ceiling = (MaxBackgroundSeconds + 1) * time.Second
+	}
+	if !deadline.After(time.Now()) || deadline.After(time.Now().Add(ceiling)) {
 		return Result{}, fmt.Errorf("invalid command deadline")
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
@@ -122,17 +137,23 @@ func Handle(ctx context.Context, directory string, request Request) (Result, err
 		return Result{}, importFiles(root, request.Files)
 	case "export":
 		return exportFiles(root, request.Paths)
-	default:
-		cwd := directory
-		if request.CWD != "" {
-			info, err := root.Stat(request.CWD)
-			if err != nil || !info.IsDir() {
-				return Result{}, fmt.Errorf("workspace directory unavailable")
-			}
-			cwd = filepath.Join(directory, request.CWD)
-		}
-		return run(ctx, cwd, request.Argv), nil
+	case "status":
+		return jobStatus(request.Job)
 	}
+	if request.CWD != "" {
+		info, err := root.Stat(request.CWD)
+		if err != nil || !info.IsDir() {
+			return Result{}, fmt.Errorf("workspace directory unavailable")
+		}
+	}
+	if request.Operation == "start" {
+		return startJob(directory, request)
+	}
+	cwd := directory
+	if request.CWD != "" {
+		cwd = filepath.Join(directory, request.CWD)
+	}
+	return run(ctx, cwd, request.Argv), nil
 }
 
 var writeImportedFile = func(file *os.File, data []byte) error {

@@ -55,9 +55,11 @@ pods and expired leases with UID preconditions. No command is replayed after a
 lost response. A stream failure discards the session; a remote side effect still
 requires target reconciliation.
 
-Each command has its own deadline, at most the skill's 120-second ceiling.
-Successful commands preserve files in the same pod's `/workspace`; they do not
-preserve a shell's environment or working-directory changes. The result returns
+Each command has its own deadline, at most the skill's 120-second ceiling;
+longer work (a clone, an install, a report) runs as a background command (see
+below). Successful commands preserve files in the same pod's `/workspace`; they
+do not preserve a shell's environment or working-directory changes. Pass the
+directory with each call instead (`cwd`, below). The result returns
 when the command exits, with the command's own exit code; background children in
 its process group are killed at that point (or on cancellation) and do not delay
 or change the result. A process that left the group (for example with `setsid`)
@@ -71,7 +73,24 @@ or a pod killed before reclaim.
 ## Command and file protocol
 
 ```json
-{"argv":["python3","-c","print('ready')"],"cwd":"."}
+{"argv":["python3","-c","print('ready')"],"cwd":"repo/src"}
+```
+
+`cwd` is optional and relative to `/workspace` (at most 256 bytes, no `..`);
+the directory must exist. Expose it in the tool schema so the model sends the
+directory it wants on every call, for example:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 32},
+    "cwd": {"type": "string", "maxLength": 256},
+    "operation": {"enum": ["run", "start", "status"]},
+    "job": {"type": "string", "pattern": "^[a-f0-9]{16}$"}
+  },
+  "additionalProperties": false
+}
 ```
 
 The controller replaces any submitted deadline with the trusted request
@@ -95,6 +114,34 @@ A controlled file or directory rejection returns `exit_code: 1` and
 The workspace is retained. A lost/malformed control response is different:
 completion is uncertain and the controller discards that session.
 
+## Background commands
+
+With `skills.<name>.background_seconds` (1–900, and within the workspace
+`lifetime_seconds`), a command can run longer than the synchronous ceiling
+without holding the model turn or the HTTP request:
+
+```json
+{"operation":"start","argv":["git","clone","https://git.example/repo.git"],"cwd":"."}
+{"operation":"status","job":"3f2a9c0d1e4b5a67"}
+```
+
+`start` checks the allowlist like `run`, launches the command under a detached
+supervisor and returns `{"job":"<id>","running":true}` at once. `status` returns
+`{"job":"<id>","running":true}` while it runs and then the ordinary result
+(`exit_code`, `stdout`, `stderr`, `truncated`), which can be read again. The
+command is killed with its process group at its deadline (`exit_code` 124).
+At most 2 background commands run per workspace (`error_code:
+background_limit` beyond that) and the last 8 records are kept; an unknown job
+returns `error_code: unknown_job`, and a job whose supervisor disappeared
+(pod restart) returns `exit_code` 125 with `error_code: background_lost`. While
+a job may run, the pod's idle deadline covers its deadline plus
+`idle_seconds`, and later calls never move it earlier, so idle reclaim does not
+cut it short; pod `lifetime_seconds` still bounds it. Commands and transfers
+may run in the same workspace meanwhile, like a person working while a job
+runs: the model must not write files the job is writing. Without
+`background_seconds`, `start` returns 403. The controller and the workspace
+image must both be at this version.
+
 The runner receives its request through authenticated Kubernetes exec using
 `v5.channel.k8s.io` and stdin half-close. It has no control listener and needs no
 service-account token or user bearer. Command stdout travels over the exec
@@ -112,6 +159,7 @@ runtime to reach the controller Service in the network policy.
 | Request | Effect |
 | --- | --- |
 | `PUT /v1/workspace/files?tool_id=<id>&version=<v>&path=<relative path>` | Store the request body as a new file: `201` with `{"path","bytes"}`. `Content-Length` is required (411 otherwise) and must not exceed `workspace.max_file_bytes` (413). Parent directories are created. |
+| `PUT ...&path=<relative path>&replace=true` | Store the body in place of the chat's existing file (or as a new one), atomically: the new bytes go to a temporary file in the same directory and replace the old one in one rename, so a reader sees the old or the new file, never part of it. A failed or short upload leaves the old file. A directory and the read-only `.handoff/` copies are never replaced. `replace` accepts only `true`, once, on a PUT. |
 | `GET /v1/workspace/files?tool_id=<id>&version=<v>&path=<relative path>` | Return the file bytes (`application/octet-stream`, exact `Content-Length`). |
 | `GET /v1/workspace/files?tool_id=<id>&version=<v>` | List regular files: `{"entries":[{"path":"out/report.pptx","bytes":48213}],"truncated":false}` (at most 256 entries, 8 directory levels). |
 
@@ -121,21 +169,28 @@ a tool that is not a workspace skill, every route returns `403 forbidden`.
 transfer reaches the same pod as that chat's commands and waits for its
 command lock. Authorization is the execution path: current binding and version,
 feature flags, the user's fair share, and the effect policy, which receives
-`{"operation":"upload|download|list","path":...}` as arguments. A write-effect
+`{"operation":"upload|replace|download|list","path":...}` as arguments. A write-effect
 workspace tool therefore needs a policy decision for transfers too.
 
 Bytes are raw. They are not re-encoded, not placed in a tool result or the
 model context, and not changed by result redaction, so binary documents
 (PPTX, DOCX, PDF, images) arrive intact. An upload is kept only when exactly
 `Content-Length` bytes arrive: an interrupted upload is removed, never stored
-as a shorter file. Existing files and links are never replaced; reads accept
+as a shorter file. Without `replace=true`, existing files and links are never replaced; reads accept
 regular files only and links that stay inside the workspace. A download is
 buffered up to the file limit so a failure returns an error status instead of a
 truncated body. Rejections use `invalid_arguments` (400); storage failures,
 including a full workspace volume, `unavailable` (503).
 
-Size `disk_mi` and `memory_mi` for the files a chat keeps: `/workspace` is a
-memory-backed volume, so stored files count toward the pod memory limit.
+Size `disk_mi` and `memory_mi` for the files a chat keeps. By default
+`/workspace` is a memory-backed volume, so stored files count toward the pod
+memory limit (`disk_mi` up to 64). With `workspace.storage: "disk"` it is a
+node-disk `emptyDir` with `sizeLimit: <disk_mi>Mi` (`disk_mi` up to 2048), the
+pod requests `disk_mi` of ephemeral storage and is limited to `disk_mi` + 32
+MiB, and files no longer use memory. The approved profile must then set
+`workspaceStorage: disk` and the namespace LimitRange must allow that
+ephemeral-storage limit; `/tmp` stays in memory. Durable snapshots still keep
+at most 64 MiB.
 `max_file_bytes` defaults to 16 MiB (at most 64 MiB). Each transfer is a
 `workspace-file` audit event with `operation` and `result_bytes`, never the
 path or content.
@@ -150,7 +205,25 @@ deep are skipped), encrypts the archive with AES-256-GCM and stores it in
 private object storage. The next session with the same tenant, user, agent and
 chat restores it into the new pod before the first command.
 
-The controller requests each object capability from
+Snapshots go to object storage in one of two ways. With `s3`, the controller
+signs each request to the bucket itself (SigV4) with its own workload identity
+(EKS Pod Identity or IRSA), and no capability service is needed:
+
+```json
+"durable": {
+  "key_file": "/var/run/kto/workspace-key",
+  "s3": {"bucket": "<bucket>", "region": "<region>", "prefix": "workspaces"},
+  "handoff": true
+}
+```
+
+Grant the controller's role only `s3:GetObject` and `s3:PutObject` on
+`arn:aws:s3:::<bucket>/<prefix>/*`, plus `s3:ListBucket` on the bucket limited
+to that prefix: without it a missing snapshot reads as 403 and is counted as
+`restore_failed` instead of an empty new workspace. The bucket name must have
+no dots; `prefix` is one to four lowercase segments. Default bucket
+encryption, versioning and lifecycle stay on the bucket. Otherwise, the
+controller requests each object capability from
 `POST <capability_endpoint>/workspace-snapshot-capability` with its service
 credential only (`capability_token_env`), since saves run in the background
 without a user. The request carries `scope`, `key`, `method` (`GET` or `PUT`)
@@ -176,7 +249,8 @@ and `maximum_bytes`; the answer is the capability described in
 | Field | Meaning |
 |---|---|
 | `key_file` | Exactly 32 bytes, readable only by its owner (mode 0600 or stricter). The controller does not start with a missing, short or group/world-readable key. |
-| `provider`, `scope`, `allowed_hosts`, `capability_endpoint`, `capability_token_env`, `outbound` | Object storage as in [storage](storage.md): provider `s3`, `azure` or `gcs`, at most eight HTTPS hosts; `outbound` applies the proxy and CA policy. |
+| `s3` | `bucket`, `region`, `prefix`: sign requests with the workload identity; use instead of the capability fields below (exactly one of the two). |
+| `provider`, `scope`, `allowed_hosts`, `capability_endpoint`, `capability_token_env`, `outbound` | Object storage as in [storage](storage.md): provider `s3`, `azure` or `gcs`, at most eight HTTPS hosts; `outbound` applies the proxy and CA policy (also to `s3` and its identity calls). |
 | `max_snapshot_bytes` | Uncompressed content limit per workspace, default 16 MiB, at most 64 MiB. A larger workspace, or one with more than 4096 entries, is not saved (`save_failed`). |
 | `handoff` | A new session of another agent of the same user in the same chat also receives read-only copies (mode 0400) of up to 3 earlier agents' snapshots under `.handoff/<agent-tag>/`. Copies are never archived again. |
 
@@ -210,7 +284,18 @@ or deployment environment into this base.
 Install the separate `deploy/workspaces` resources and independently supply
 `workspace-approved-profile` with the exact `image`, `runtimeClass`,
 `lifetimeSeconds`, `proxyURL`, `caFile` and `userNamespaces` (string `true` or
-`false`). Its absence denies pod admission.
+`false`), and optionally `workspaceStorage` (`memory`, the default, or `disk`).
+Its absence denies pod admission.
+
+The first command of a chat creates its pod; when the image is not on the node
+yet, that command also waits for the pull. `deploy/prewarming/workspace-image-cache.yaml`
+is an optional DaemonSet that keeps the reviewed workspace image on every
+eligible node, including nodes added later: an init container pulls it and runs
+`--healthcheck`, then the pod idles in a pinned pause image, with no service
+account token, no network and no user data. Set its node selector and
+tolerations to those of the workspace nodes and both digests to the reviewed
+images. With a sandbox RuntimeClass that pulls images inside the guest instead
+of the node's image store, check that the cached image is the one used.
 Keep the controller unable to modify those approvals. Verify the installed
 RuntimeClass's actual boundary; its name is not proof of isolation.
 

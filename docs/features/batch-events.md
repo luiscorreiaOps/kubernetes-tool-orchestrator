@@ -104,6 +104,17 @@ conflicting versions/canonical schemas fail rather than selecting an arbitrary c
 Only exact public schema content is passed on: decimal values that would lose
 precision during conversion are rejected instead of silently changing a schema.
 
+`prefetch_for_prompt(prompt, limit=5)` uses the user's own sentence as the one
+search, so the runtime does not have to invent queries. Control characters
+become spaces, whitespace is collapsed, and the text is cut at 1,024 UTF-8
+bytes without splitting a character; a prompt with no text returns no
+candidates without a request. Search counts each distinct word once, and words
+shorter than three letters (articles, prepositions) only refine the order of
+tools that a longer word already matched, so a whole sentence does not match
+every tool. A query made only of short words, such as `s3`, still matches on
+them. Call it before the first model call of the turn, then give the model
+those schemas plus the meta-tools as the fallback.
+
 Use one client per verified user request. Do not share prefetched schemas across
 users, chats or agents. At execution time supply the discovered ID/version and
 allow the server's current binding, schema and policy checks to run again.

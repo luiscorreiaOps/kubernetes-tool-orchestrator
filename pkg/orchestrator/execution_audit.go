@@ -80,6 +80,9 @@ type executionTrace struct {
 	resultBytes        int
 	large, cacheHit    bool
 	stage              string
+	// emit replaces the execution's emitter once audit capacity was reserved
+	// for a write (AuditWritesOnly).
+	emit func(Event)
 }
 
 type traceKey struct{}

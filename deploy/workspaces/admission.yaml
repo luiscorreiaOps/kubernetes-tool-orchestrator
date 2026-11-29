@@ -63,10 +63,13 @@ spec:
       message: Workspace entrypoint, environment and writable paths must match the approved profile.
     - expression: >-
         size(object.spec.volumes) == 2 && object.spec.volumes.all(v,
-          v.name in ['workspace', 'tmp'] && has(v.emptyDir) && v.emptyDir.medium == 'Memory') &&
+          v.name in ['workspace', 'tmp'] && has(v.emptyDir) && has(v.emptyDir.sizeLimit) &&
+          ((has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory') ||
+           (v.name == 'workspace' && 'workspaceStorage' in params.data && params.data.workspaceStorage == 'disk' &&
+            (!has(v.emptyDir.medium) || v.emptyDir.medium == '')))) &&
         object.spec.activeDeadlineSeconds >= 60 && object.spec.activeDeadlineSeconds <= 3600 &&
         object.spec.restartPolicy == 'Never'
-      message: Only bounded memory workspaces and finite session lifetimes are allowed.
+      message: Only bounded memory workspaces (or approved disk workspaces) and finite session lifetimes are allowed.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

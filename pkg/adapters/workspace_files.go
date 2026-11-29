@@ -30,9 +30,14 @@ func (k *KubernetesCLI) WorkspaceFileLimit(d orchestrator.Definition) (int64, bo
 }
 
 // UploadWorkspaceFile stores body, which must deliver exactly size bytes
-// (the declared Content-Length), as a new file in the chat's workspace.
-func (k *KubernetesCLI) UploadWorkspaceFile(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, name string, size int64, body io.Reader) error {
-	err := k.transferWorkspace(ctx, s, d, []string{"--write", name, strconv.FormatInt(size, 10)}, body, io.Discard, 0)
+// (the declared Content-Length), as a new file in the chat's workspace or,
+// with replace, atomically in place of the chat's existing file.
+func (k *KubernetesCLI) UploadWorkspaceFile(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, name string, size int64, body io.Reader, replace bool) error {
+	mode := "--write"
+	if replace {
+		mode = "--replace"
+	}
+	err := k.transferWorkspace(ctx, s, d, []string{mode, name, strconv.FormatInt(size, 10)}, body, io.Discard, 0)
 	if err == nil {
 		k.metrics.uploaded.Add(uint64(size))
 	}

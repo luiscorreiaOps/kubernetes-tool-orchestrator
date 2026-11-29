@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/awssig"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/storage"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/workspace"
@@ -392,5 +394,42 @@ func TestSnapshotCapabilitiesUseOnlyTheServiceCredential(t *testing.T) {
 	status = http.StatusForbidden
 	if _, err := (snapshotCapabilities{remote}).ResolveStorageCapability(t.Context(), "workspaces", "ws-x", "PUT"); err == nil {
 		t.Fatal("denied capability accepted")
+	}
+}
+
+func TestDurableS3UsesTheWorkloadIdentity(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "key")
+	_ = os.WriteFile(private, bytes.Repeat([]byte("k"), 32), 0o600)
+	podIdentity(t, "http://169.254.170.23/v1/credentials")
+	c := &DurableConfig{KeyFile: private, S3: &DurableS3{Bucket: "kto-snapshots", Region: "us-east-1", Prefix: "workspaces"}}
+	if err := validateDurable(c); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := newDurable(c, readPrivateKey); err != nil || d == nil {
+		t.Fatal(err)
+	}
+	both := *c
+	both.CapabilityEndpoint = "https://provider.example"
+	if validateDurable(&both) == nil {
+		t.Fatal("capability endpoint and s3 together")
+	}
+	badBucket := *c
+	badBucket.S3 = &DurableS3{Bucket: "a.b", Region: "us-east-1", Prefix: "workspaces"}
+	if _, err := newDurable(&badBucket, readPrivateKey); err == nil {
+		t.Fatal("invalid bucket accepted")
+	}
+	badEgress := *c
+	badEgress.Outbound = egress.Config{BypassHosts: []string{"Not/A/Host"}}
+	if _, err := newDurable(&badEgress, readPrivateKey); err == nil {
+		t.Fatal("invalid egress accepted")
+	}
+	awsEnvironment = awssig.Environment{Lookup: func(string) (string, bool) { return "", false }}
+	if _, err := newDurable(c, readPrivateKey); err == nil {
+		t.Fatal("s3 without workload identity accepted")
+	}
+	client, err := identityClient(egress.Config{})
+	if err != nil || client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("identity requests must not follow redirects", err)
 	}
 }

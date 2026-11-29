@@ -60,4 +60,6 @@ listens on port 8088 through the hosting adapter, and reads:
 See the [protocol, limits and client example](../../docs/features/batch-events.md).
 The helpers are explicit runtime APIs; the example model loops continue to use
 their existing discovery path. Enable `batch_events_enabled` on the server for
-the NDJSON route. Prefetch uses existing authorized search and needs no new route.
+the NDJSON route. Prefetch uses existing authorized search and needs no new route;
+`prefetch_for_prompt(prompt)` searches with the user's own sentence, so the
+runtime can call it before its first model call without inventing queries.

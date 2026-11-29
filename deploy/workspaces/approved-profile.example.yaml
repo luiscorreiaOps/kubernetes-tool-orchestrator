@@ -12,3 +12,6 @@ data:
   proxyURL: ''
   caFile: ''
   userNamespaces: 'false'
+  # memory (default when absent) or disk. Disk also needs the namespace
+  # LimitRange max ephemeral-storage raised to the skill disk_mi plus 32Mi.
+  workspaceStorage: memory
