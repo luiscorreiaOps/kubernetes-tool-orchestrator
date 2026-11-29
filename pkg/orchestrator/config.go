@@ -17,6 +17,8 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 type ServiceConfig struct {
 	ToolFlags          json.RawMessage `json:"tool_flags,omitempty"`
 	BatchEventsEnabled bool            `json:"batch_events_enabled,omitempty"`
+	// RevocationCheckSeconds rechecks running executions and cancels revoked ones (0 disables).
+	RevocationCheckSeconds int `json:"revocation_check_seconds,omitempty"`
 	// SessionBudget caps model usage reported per chat.
 	SessionBudget *SessionBudgetOptions `json:"session_budget,omitempty"`
 	// SearchRankByOutcomes weights search ranking by observed tool reliability.

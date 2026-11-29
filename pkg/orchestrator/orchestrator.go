@@ -161,6 +161,9 @@ type Options struct {
 	Credentials       Credentials
 	Executor          Executor
 	Observer          Observer
+	// RevocationCheck rechecks running executions this often and cancels those
+	// whose access was removed (0 disables, at most 60 seconds).
+	RevocationCheck time.Duration
 	// SessionBudget caps model usage reported per chat; requires Pulse.
 	SessionBudget *SessionBudgetOptions
 	// RankByOutcomes orders search results by text relevance weighted by each
@@ -202,6 +205,7 @@ type Core struct {
 	requests, failures                       atomic.Uint64
 	toolMetrics                              *toolMetrics
 	budget                                   *sessionBudget
+	running                                  runningSet
 	outcomes                                 [12]atomic.Uint64
 	durations                                [13]atomic.Uint64
 	durationNS                               atomic.Uint64
@@ -244,6 +248,9 @@ func New(o Options) (*Core, error) {
 	if o.Registry == nil || o.Executor == nil {
 		return nil, fmt.Errorf("registry and executor required")
 	}
+	if o.RevocationCheck < 0 || o.RevocationCheck > maxRevocationCheck {
+		return nil, fmt.Errorf("revocation check interval must be 0..60 seconds")
+	}
 	if o.SessionBudget != nil && o.Pulse == nil {
 		return nil, fmt.Errorf("session_budget needs pulse: usage arrives with pulse reports")
 	}
@@ -282,7 +289,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{running: runningSet{all: map[uint64]runningExecution{}}, budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -684,8 +691,14 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 		return nil, e
 	}
 	started := time.Now()
-	output, e := c.options.Executor.Execute(ctx, s, d, args, credential)
+	dispatch, unwatch := c.watchRevocation(ctx, s, d)
+	output, e := c.options.Executor.Execute(dispatch, s, d, args, credential)
+	revoked := errors.Is(context.Cause(dispatch), errRevoked)
+	unwatch()
 	traceOf(ctx).execution = elapsedSince(started)
+	if revoked {
+		return nil, staged(ctx, StageAuthorization, fail(codeForbidden, errRevoked.Error()))
+	}
 	c.recordPulse(ctx, d.Target, started, e)
 	if ctx.Err() != nil {
 		return nil, staged(ctx, StageDownstream, fail(codeTimeout, "tool execution timed out"))
