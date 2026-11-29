@@ -1,5 +1,10 @@
 # KTO — Kubernetes Tool Orchestrator
 
+[![CI](https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator/actions/workflows/ci.yaml)
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kubernetes-tool-orchestrator)](https://artifacthub.io/packages/search?repo=kubernetes-tool-orchestrator)
+[![Docker Pulls](https://img.shields.io/docker/pulls/rickdevops/kto)](https://hub.docker.com/r/rickdevops/kto)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+
 KTO runs your AI agents' tools on Kubernetes. Your agent runtime keeps the
 model, the conversation, and the agent logic; KTO finds the right tools, runs
 them safely, and returns the results.
