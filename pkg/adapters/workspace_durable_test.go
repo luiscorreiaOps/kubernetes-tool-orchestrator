@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/storage"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/workspace"
 )
 
@@ -42,7 +43,7 @@ func (m *memoryStore) Get(_ context.Context, key string) ([]byte, error) {
 	defer m.mu.Unlock()
 	body, ok := m.objects[key]
 	if !ok {
-		return nil, errors.New("missing")
+		return nil, storage.ErrObjectNotFound
 	}
 	return append([]byte(nil), body...), nil
 }
@@ -324,5 +325,72 @@ func TestNewKubernetesCLIRejectsAnUnusableDurableKey(t *testing.T) {
 	c.Workspace.Durable = &DurableConfig{KeyFile: filepath.Join(t.TempDir(), "missing"), CapabilityEndpoint: "https://provider.example"}
 	if _, err := NewKubernetesCLI(c); err == nil {
 		t.Fatal("controller started without its durable key")
+	}
+}
+
+func TestDurableRestoreCountsStorageFailuresButNotMissingSnapshots(t *testing.T) {
+	f, store := durableFixture(t, true)
+	runIn(t, f, testSubject, "true") // no snapshot yet: nothing counted
+	var metrics bytes.Buffer
+	f.cli.WriteMetrics(&metrics)
+	if !strings.Contains(metrics.String(), `event="restore_failed"} 0`) {
+		t.Fatal("a missing snapshot counted as a failure")
+	}
+	_, index, _ := durableNames(testSubject)
+	other := testSubject
+	other.AgentID = "other-agent"
+	otherBase, _, otherAgent := durableNames(other)
+	_ = f.cli.durable.remember(t.Context(), index, handoffEntry{Agent: otherAgent, Base: otherBase, At: time.Now()})
+	f.cli.durable.store = failingGetStoreWithIndex{store, index}
+	expireWorkspaces(f)
+	if _, err := f.cli.ReconcileOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	runIn(t, f, testSubject, "true")
+	metrics.Reset()
+	f.cli.WriteMetrics(&metrics)
+	if !strings.Contains(metrics.String(), `event="restore_failed"} 2`) {
+		t.Fatal("storage failures on restore not counted", metrics.String())
+	}
+	if f.cli.reconcileBudget() != durableReconcileBudget {
+		t.Fatal("durable reconcile budget")
+	}
+}
+
+// failingGetStoreWithIndex serves the handoff index but fails every snapshot read.
+type failingGetStoreWithIndex struct {
+	*memoryStore
+	index string
+}
+
+func (s failingGetStoreWithIndex) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == s.index {
+		return s.memoryStore.Get(ctx, key)
+	}
+	return nil, errors.New("storage unavailable")
+}
+
+func TestSnapshotCapabilitiesUseOnlyTheServiceCredential(t *testing.T) {
+	var path, runtime, service string
+	status := http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, runtime, service = r.URL.Path, r.Header.Get("X-Runtime-Authorization"), r.Header.Get("Authorization")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"provider":"s3","scope":"workspaces","key":"ws-x","method":"GET","bound":true,"url":"https://bucket.s3.example/x"}`))
+	}))
+	defer server.Close()
+	t.Setenv("SNAPSHOT_SERVICE_TOKEN", "service-token-value")
+	remote, err := NewRemote(server.URL, "SNAPSHOT_SERVICE_TOKEN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, _ := orchestrator.WithVerifiedRuntimeAuthorization(t.Context(), "Bearer user-proof-that-is-long-enough")
+	capability, err := snapshotCapabilities{remote}.ResolveStorageCapability(ctx, "workspaces", "ws-x", "GET")
+	if err != nil || capability.Key != "ws-x" || path != "/workspace-snapshot-capability" || runtime != "" || service != "Bearer service-token-value" {
+		t.Fatal("snapshot capability request", err, path, runtime, service)
+	}
+	status = http.StatusForbidden
+	if _, err := (snapshotCapabilities{remote}).ResolveStorageCapability(t.Context(), "workspaces", "ws-x", "PUT"); err == nil {
+		t.Fatal("denied capability accepted")
 	}
 }

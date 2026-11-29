@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -221,6 +222,31 @@ func configuredOTLP(c orchestrator.ServiceConfig) (*orchestrator.OTLPExporter, e
 
 // metricWriters combines the extra metric series of components that expose
 // them (the CLI controller, the Kubernetes catalog); nil when none does.
+// strictUnmarshal decodes one JSON document and rejects unknown keys, so a
+// misspelled setting stops startup instead of silently using a default.
+func strictUnmarshal(raw []byte, out any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if e := decoder.Decode(out); e != nil {
+		return e
+	}
+	if decoder.More() {
+		return fmt.Errorf("trailing data after the configuration")
+	}
+	return nil
+}
+
+// combineMetrics keeps the writers already set and appends another.
+func combineMetrics(first, second func(io.Writer)) func(io.Writer) {
+	if first == nil {
+		return second
+	}
+	return func(w io.Writer) {
+		first(w)
+		second(w)
+	}
+}
+
 func metricWriters(components ...any) func(io.Writer) {
 	var writers []func(io.Writer)
 	for _, component := range components {
@@ -319,8 +345,8 @@ func proxyExecutor(c orchestrator.ServiceConfig) (orchestrator.Executor, func(co
 		return nil, nil, fmt.Errorf("durable coordinator requires an explicit inbox configuration")
 	}
 	var targets map[string]adapters.Target
-	if e := json.Unmarshal(c.Targets, &targets); e != nil {
-		return nil, nil, e
+	if e := strictUnmarshal(c.Targets, &targets); e != nil {
+		return nil, nil, fmt.Errorf("invalid targets: %w", e)
 	}
 	executor, e := adapters.NewProxyExecutorWithEgress(targets, c.Outbound)
 	if e != nil {
@@ -468,8 +494,8 @@ func run(ctx context.Context, args []string) error {
 		return e
 	}
 	var config orchestrator.ServiceConfig
-	if e = json.Unmarshal(b, &config); e != nil {
-		return e
+	if e = strictUnmarshal(b, &config); e != nil {
+		return fmt.Errorf("invalid service configuration: %w", e)
 	}
 	target, e := memoryTarget(config)
 	if e != nil {

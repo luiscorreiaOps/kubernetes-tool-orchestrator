@@ -25,6 +25,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
       topologySpreadConstraints:
         - maxSkew: 1
@@ -76,7 +77,7 @@ spec:
           secret:
             secretName: tool-orchestrator-api-credentials
             optional: false
-            defaultMode: 292
+            defaultMode: 288
 ---
 apiVersion: v1
 kind: Service

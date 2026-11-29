@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -50,9 +51,12 @@ const (
 	maxHandoffAgents     = 16
 	handoffRestores      = 3
 	reclaimLockSeconds   = 120
-	workspaceSnapshotKey = "tool-orchestrator.dev/snapshot"
-	workspaceIndexKey    = "tool-orchestrator.dev/handoff-index"
-	workspaceAgentKey    = "tool-orchestrator.dev/agent"
+	// durableReconcileBudget lets a round archive and store a few reclaimed
+	// workspaces (each up to 17 object writes) before deleting their pods.
+	durableReconcileBudget = 2 * time.Minute
+	workspaceSnapshotKey   = "tool-orchestrator.dev/snapshot"
+	workspaceIndexKey      = "tool-orchestrator.dev/handoff-index"
+	workspaceAgentKey      = "tool-orchestrator.dev/agent"
 )
 
 var (
@@ -113,11 +117,28 @@ func newDurable(c *DurableConfig, readKey func(string) ([]byte, error)) (*durabl
 	if err != nil {
 		return nil, err
 	}
-	store, err := storage.NewObject(storage.ObjectConfig{Provider: c.Provider, Scope: c.Scope, AllowedHosts: c.AllowedHosts, Outbound: c.Outbound}, remote)
+	store, err := storage.NewObject(storage.ObjectConfig{Provider: c.Provider, Scope: c.Scope, AllowedHosts: c.AllowedHosts, Outbound: c.Outbound}, snapshotCapabilities{remote})
 	if err != nil {
 		return nil, err
 	}
 	return newDurableStore(store, key, cmpOr(c.MaxSnapshotBytes, defaultSnapshotBytes), c.Handoff)
+}
+
+// snapshotCapabilities requests object capabilities for workspace snapshots
+// with the controller's service credential alone, from
+// /workspace-snapshot-capability. Snapshots are saved by the background
+// reconciler, where no user proof exists, and the user's proof is never
+// forwarded for them. The provider should grant only GET and PUT of
+// ws-*/wsx-* keys in the configured scope to this service identity.
+type snapshotCapabilities struct{ remote *Remote }
+
+func (s snapshotCapabilities) ResolveStorageCapability(ctx context.Context, scope, key, method string) (storage.Capability, error) {
+	var out storage.Capability
+	input := map[string]any{"scope": scope, "key": key, "method": method, "maximum_bytes": storage.MaxObjectBytes}
+	if e := s.remote.callWith(ctx, "/workspace-snapshot-capability", input, &out, ""); e != nil {
+		return storage.Capability{}, fmt.Errorf("workspace snapshot capability unavailable")
+	}
+	return out, nil
 }
 
 func cmpOr(value, fallback int64) int64 {
@@ -214,6 +235,10 @@ func (d *durableWorkspaces) save(ctx context.Context, base, index, agent string,
 	return nil
 }
 
+// errNoSnapshot is a workspace never saved; every other load error is a
+// failed restore (storage unavailable, missing chunk, failed integrity).
+var errNoSnapshot = errors.New("no snapshot")
+
 func chunkName(base, generation string, index int) string {
 	return base + "-" + generation + "-" + strconv.Itoa(index) + ".enc"
 }
@@ -221,6 +246,9 @@ func chunkName(base, generation string, index int) string {
 // load returns a verified archive, or an error when none is usable.
 func (d *durableWorkspaces) load(ctx context.Context, base string) ([]byte, error) {
 	raw, err := d.get(ctx, base+"-m.enc")
+	if errors.Is(err, storage.ErrObjectNotFound) {
+		return nil, errNoSnapshot
+	}
 	var manifest snapshotManifest
 	if err != nil || json.Unmarshal(raw, &manifest) != nil || !generationTag.MatchString(manifest.Generation) || manifest.Chunks < 0 || manifest.Chunks > maxSnapshotChunks {
 		return nil, fmt.Errorf("no usable snapshot")
@@ -278,6 +306,8 @@ func (k *KubernetesCLI) restoreWorkspace(ctx context.Context, s orchestrator.Sub
 	limit := strconv.FormatInt(d.limit, 10)
 	if archive, err := d.load(ctx, base); err == nil {
 		k.extract(ctx, pod, archive, []string{"--extract", limit}, &k.metrics.restored)
+	} else if !errors.Is(err, errNoSnapshot) {
+		k.metrics.restoreFailed.Add(1)
 	}
 	if !d.handoff {
 		return
@@ -290,6 +320,8 @@ func (k *KubernetesCLI) restoreWorkspace(ctx context.Context, s orchestrator.Sub
 		if archive, err := d.load(ctx, entry.Base); err == nil {
 			restored++
 			k.extract(ctx, pod, archive, []string{"--extract", limit, workspace.HandoffDirectory + "/" + entry.Agent, "ro"}, &k.metrics.handoffs)
+		} else if !errors.Is(err, errNoSnapshot) {
+			k.metrics.restoreFailed.Add(1)
 		}
 	}
 }

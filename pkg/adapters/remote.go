@@ -79,6 +79,15 @@ func (r *Remote) serviceCredential() (string, error) {
 }
 
 func (r *Remote) call(ctx context.Context, path string, input, output any, bearer string) error {
+	if bearer == "" {
+		bearer = orchestrator.RuntimeAuthorization(ctx)
+	}
+	return r.callWith(ctx, path, input, output, bearer)
+}
+
+// callWith sends runtime as the runtime proof; "" sends the service
+// credential alone.
+func (r *Remote) callWith(ctx context.Context, path string, input, output any, runtime string) error {
 	b, e := json.Marshal(input)
 	if e != nil {
 		return fmt.Errorf("invalid integration request")
@@ -94,11 +103,8 @@ func (r *Remote) call(ctx context.Context, path string, input, output any, beare
 		return fmt.Errorf("integration service credential missing")
 	}
 	req.Header.Set("Authorization", "Bearer "+service)
-	if bearer == "" {
-		bearer = orchestrator.RuntimeAuthorization(ctx)
-	}
-	if bearer != "" {
-		req.Header.Set("X-Runtime-Authorization", bearer)
+	if runtime != "" {
+		req.Header.Set("X-Runtime-Authorization", runtime)
 	}
 	resp, e := r.Client.Do(req)
 	if e != nil {
