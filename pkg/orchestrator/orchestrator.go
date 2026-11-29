@@ -59,6 +59,11 @@ type Definition struct {
 	RemoteName string          `json:"remote_name"`
 	SecretRef  string          `json:"secret_ref,omitempty"`
 	Effect     string          `json:"effect"`
+	// InjectedArguments are set by the registry for the verified subject (for
+	// example the knowledge bases a user may search). KTO writes them into the
+	// arguments after schema validation, replacing any value the model sent;
+	// the registry should leave them out of the schema shown to the model.
+	InjectedArguments map[string]json.RawMessage `json:"injected_arguments,omitempty"`
 }
 
 // Discovered is safe to return to a model. Selected schemas are visible so it
@@ -577,6 +582,9 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 		return nil, e
 	}
 	if e = c.validateArguments(ctx, s, d, call.Arguments); e != nil {
+		return nil, staged(ctx, StageValidation, e)
+	}
+	if call.Arguments, e = injectArguments(d, call.Arguments); e != nil {
 		return nil, staged(ctx, StageValidation, e)
 	}
 	if e = c.recheckBinding(ctx, s, d, binding, revision); e != nil {

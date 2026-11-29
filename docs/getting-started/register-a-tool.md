@@ -90,6 +90,13 @@ service token in `Authorization`:
 | `/metadata` | `{"subject": {...}, "tool_ids": ["crm_find_customer"]}` | `[{"tool_id": "crm_find_customer", "name": "...", "description": "...", "version": "1"}]` |
 | `/definition` | `{"subject": {...}, "tool_id": "crm_find_customer"}` | the full definition, as in option A |
 
+A definition may include `injected_arguments`, values your registry computes
+for the verified subject, for example `{"allowed_kb_ids": ["kb-1"]}` for a
+retrieval tool. KTO validates the model's arguments against the schema, then
+writes these values into them, replacing anything the model sent under the same
+name, and the policy and dispatch guard see the final arguments. Leave these
+properties out of the `input_schema` shown to the model.
+
 Targets (`targets` in the config) map the definition's `target` alias to a URL,
 so your registry never stores routable addresses. See
 [contracts](../reference/contracts.md) for every port.
