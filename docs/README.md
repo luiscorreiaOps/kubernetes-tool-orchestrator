@@ -20,7 +20,9 @@
   [0005 Internet tools](architecture/adr/0005-isolated-internet-tools.md),
   [0006 Job boundary](architecture/adr/0006-job-execution-boundary.md),
   [0007 corporate egress](architecture/adr/0007-explicit-corporate-egress.md),
-  [0008 mounted credentials](architecture/adr/0008-mounted-integration-credentials.md)
+  [0008 mounted credentials](architecture/adr/0008-mounted-integration-credentials.md),
+  [0009 runtime compatibility profiles](architecture/adr/0009-runtime-compatibility-profiles.md),
+  [0010 keep Go for schema, parser and session runtime](architecture/adr/0010-keep-go-for-schema-parser-and-session-runtime.md)
 
 ## Deployment
 

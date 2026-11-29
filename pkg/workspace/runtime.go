@@ -214,6 +214,10 @@ func run(ctx context.Context, directory string, argv []string) Result {
 		var exited *exec.ExitError
 		if errors.As(err, &exited) {
 			code = exited.ExitCode()
+		} else if errors.Is(err, exec.ErrWaitDelay) {
+			// The command itself finished; only a background descendant kept
+			// the output open until WaitDelay. Report the command's own status.
+			code = command.ProcessState.ExitCode()
 		}
 	}
 	if ctx.Err() != nil {

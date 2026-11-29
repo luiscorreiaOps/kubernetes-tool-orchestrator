@@ -163,6 +163,12 @@ func TestProcessOutcomesAreBounded(t *testing.T) {
 	if err != nil || !out.Truncated || len(out.Stdout) != MaxOutputBytes || out.Stderr != "error" {
 		t.Fatal(len(out.Stdout), out, err)
 	}
+	// A background descendant holding stdout open must not turn a successful
+	// command into a start failure.
+	out, err = Handle(t.Context(), dir, request("/bin/sh", "-c", "sleep 30 & echo started"))
+	if err != nil || out.ExitCode != 0 || out.Stdout != "started\n" {
+		t.Fatal(out, err)
+	}
 	r := request("/bin/sh", "-c", "sleep 30")
 	r.Deadline = time.Now().Add(30 * time.Millisecond).UnixMilli()
 	out, err = Handle(t.Context(), dir, r)
