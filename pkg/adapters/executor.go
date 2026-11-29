@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/awssig"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 )
@@ -46,9 +47,23 @@ type Target struct {
 	// Other names receive the raw credential, for example "X-User-Token" for a
 	// gateway whose request interceptor reads the user's token from it.
 	CredentialHeaders []string `json:"credential_headers,omitempty"`
+	// AWSSigV4 signs every request to this target with the pod's workload
+	// identity (IRSA or EKS Pod Identity), for example an MCP gateway with
+	// AWS_IAM inbound authorization. Resolved tool credentials are still sent
+	// in CredentialHeaders.
+	AWSSigV4 *SigV4Target `json:"aws_sigv4,omitempty"`
 	// protocolVersion is the MCP version negotiated for one call.
 	protocolVersion string
 }
+
+// SigV4Target is the signing scope of a target.
+type SigV4Target struct {
+	Service string `json:"service"`
+	Region  string `json:"region"`
+}
+
+// awsEnvironment is where workload identity is read; tests replace it.
+var awsEnvironment = awssig.Environment{}
 
 // ProxyExecutor talks to HTTP workers/proxies and MCP Streamable HTTP servers
 // in JSON-response mode. SSE responses are explicitly unsupported.
@@ -58,6 +73,8 @@ type ProxyExecutor struct {
 	client      *http.Client
 	ids         atomic.Uint64
 	resultLimit int
+	// signers holds one workload-identity credential provider per region.
+	signers map[string]*awssig.Provider
 }
 
 // AllowLargeResults raises the response read limit so the core can page a
@@ -102,6 +119,18 @@ func NewProxyExecutorWithEgress(targets map[string]Target, outbound egress.Confi
 		return nil, e
 	}
 	policy.Apply(x.client.Transport.(*http.Transport))
+	// Credentials are requested through the same egress policy as targets.
+	x.signers = map[string]*awssig.Provider{}
+	for _, t := range x.targets {
+		if t.AWSSigV4 == nil || x.signers[t.AWSSigV4.Region] != nil {
+			continue
+		}
+		provider, e := awssig.FromEnvironment(x.client, t.AWSSigV4.Region, awsEnvironment)
+		if e != nil {
+			return nil, fmt.Errorf("aws_sigv4 target requires workload identity: %w", e)
+		}
+		x.signers[t.AWSSigV4.Region] = provider
+	}
 	return x, nil
 }
 
@@ -116,6 +145,9 @@ func normalizeTarget(id string, t Target) (Target, error) {
 	}
 	if !validCredentialHeaders(t.CredentialHeaders) {
 		return t, fmt.Errorf("invalid target credential headers")
+	}
+	if t.AWSSigV4 != nil && (t.Kind == targetKindToolOrchestrator || !strings.HasPrefix(t.URL, "https://") || !awssig.ValidScope(t.AWSSigV4.Service, t.AWSSigV4.Region)) {
+		return t, fmt.Errorf("aws_sigv4 needs an https http or mcp target, a service and a region")
 	}
 	if len(t.CredentialHeaders) == 0 {
 		t.CredentialHeaders = []string{authorizationHeader}
@@ -139,8 +171,11 @@ func knownTargetKind(kind string) bool {
 }
 
 func (x *ProxyExecutor) do(ctx context.Context, s orchestrator.Subject, t Target, credential, session, method string, payload any) ([]byte, string, error) {
-	req, e := newTargetRequest(ctx, s, t, credential, session, method, payload)
+	req, body, e := newTargetRequest(ctx, s, t, credential, session, method, payload)
 	if e != nil {
+		return nil, "", e
+	}
+	if e = x.sign(ctx, req, body, t); e != nil {
 		return nil, "", e
 	}
 	resp, e := x.client.Do(req)
@@ -165,24 +200,37 @@ func (x *ProxyExecutor) do(ctx context.Context, s orchestrator.Subject, t Target
 
 // newTargetRequest builds one request to an allowlisted target with the
 // verified context headers and, when present, the resolved credential.
-func newTargetRequest(ctx context.Context, s orchestrator.Subject, t Target, credential, session, method string, payload any) (*http.Request, error) {
+func newTargetRequest(ctx context.Context, s orchestrator.Subject, t Target, credential, session, method string, payload any) (*http.Request, []byte, error) {
+	var raw []byte
 	var body io.Reader
 	if payload != nil {
 		b, e := json.Marshal(payload)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
-		body = bytes.NewReader(b)
+		raw, body = b, bytes.NewReader(b)
 	}
 	req, e := http.NewRequestWithContext(ctx, method, t.URL, body)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	setContextHeaders(ctx, req.Header, s, t, session)
 	if credential != "" {
 		setCredential(req.Header, t.CredentialHeaders, credential)
 	}
-	return req, nil
+	return req, raw, nil
+}
+
+// sign adds the SigV4 signature for targets configured with aws_sigv4.
+func (x *ProxyExecutor) sign(ctx context.Context, req *http.Request, body []byte, t Target) error {
+	if t.AWSSigV4 == nil {
+		return nil
+	}
+	credentials, e := x.signers[t.AWSSigV4.Region].Retrieve(ctx)
+	if e != nil {
+		return orchestrator.DownstreamError("unavailable", "cloud credentials unavailable")
+	}
+	return awssig.Sign(req, body, credentials, t.AWSSigV4.Region, t.AWSSigV4.Service, time.Now())
 }
 
 func setContextHeaders(ctx context.Context, header http.Header, s orchestrator.Subject, t Target, session string) {

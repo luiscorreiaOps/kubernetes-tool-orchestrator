@@ -136,6 +136,7 @@ change; queued calls recheck it before dispatch.
 | `url` | Server-side URL. Models and callers can never supply or change it. |
 | `concurrency` | In-flight calls to this target per replica (1–16, default 4). A slow target cannot consume other targets' capacity. |
 | `credential_headers` | Headers that carry the tool credential resolved for the call. Default `["Authorization"]` (sent as `Bearer <credential>`); other names get the raw value, e.g. `["X-User-Token"]` for a gateway whose interceptor reads the user token there. Verified-context and transport headers cannot be used. |
+| `aws_sigv4` | Optional `{"service": "bedrock-agentcore", "region": "us-east-1"}` for an `https` `http` or `mcp` target with AWS IAM inbound authorization. Every request (including MCP `initialize` and session cleanup) is signed with temporary credentials from the pod's workload identity: EKS Pod Identity or IRSA (`AWS_ROLE_ARN` + `AWS_WEB_IDENTITY_TOKEN_FILE`, exchanged with STS through the outbound policy). Static access keys are never read; without workload identity the service does not start. Use `credential_headers: ["X-User-Token"]` alongside it, since SigV4 takes the `Authorization` header. |
 | `forward_runtime_authorization` | `toolorchestrator` targets only. Forwards the already verified runtime bearer so the downstream component authenticates the same user and agent. Tools routed this way must not set `secret_ref`. |
 
 ## Tool credentials: `credentials`

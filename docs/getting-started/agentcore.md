@@ -72,7 +72,10 @@ its interceptor keep routing and authorization.
 - `credential_headers` sends the credential resolved for the call (for example
   the user's own token, returned by your registry bridge only for this target)
   in the header your interceptor reads. Add `"Authorization"` too if the Gateway
-  uses JWT inbound authorization. KTO does not sign IAM (SigV4) requests.
+  uses JWT inbound authorization. For a Gateway with `AWS_IAM` inbound
+  authorization, add `"aws_sigv4": {"service": "bedrock-agentcore", "region": "<region>"}`
+  and give the KTO service account a role (Pod Identity or IRSA) allowed to
+  invoke the Gateway; the user token still goes in `X-User-Token`.
 - KTO negotiates the MCP protocol version and reads event-stream responses.
 - See [`examples/registry-bridge`](../../examples/registry-bridge/README.md)
   for a catalog bridge over DynamoDB tables.
@@ -91,5 +94,5 @@ This is where KTO removes the usual causes of a stuck agent:
   model context.
 - With [Pulse](../features/pulse.md) enabled, the agent reports the outcome of
   each Bedrock call (`KTOClient.report`) and asks `KTOClient.recommend` which
-  model of a fallback group to use. KTO does not sign SigV4, so Bedrock health
+  model of a fallback group to use. Pulse probes do not call Bedrock, so Bedrock health
   comes from these reports.

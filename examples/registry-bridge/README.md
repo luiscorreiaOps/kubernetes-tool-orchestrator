@@ -170,7 +170,7 @@ the credential in the headers named by the target's `credential_headers`:
 | --- | --- |
 | Interceptor reads the user token from a header, other inbound auth not bearer-based | `["X-User-Token"]` |
 | JWT inbound auth (custom JWT authorizer) and the interceptor also reads `X-User-Token` | `["Authorization", "X-User-Token"]` (`Authorization` is sent as `Bearer <token>`) |
-| IAM (SigV4) inbound auth | not supported by KTO directly; use option B |
+| IAM (SigV4) inbound auth | `["X-User-Token"]` plus `"aws_sigv4": {"service": "bedrock-agentcore", "region": "<region>"}` on the target, with workload identity on the KTO service account |
 
 KTO accepts JSON or `text/event-stream` answers from the gateway and negotiates
 MCP protocol versions `2025-11-25`, `2025-06-18`, and `2025-03-26`. Methods

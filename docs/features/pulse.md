@@ -234,8 +234,8 @@ similar):
            "headers": {"Authorization": {"file": "/var/run/secrets/llm/api-key", "prefix": "Bearer "}}}}
 ```
 
-**Amazon Bedrock**: KTO does not sign AWS SigV4 requests, so it cannot probe
-Bedrock directly. Configure the model as a resource with `accept_reports: true`
+**Amazon Bedrock**: Pulse probes are not signed (only execution targets
+support `aws_sigv4`), so Pulse does not probe Bedrock directly. Configure the model as a resource with `accept_reports: true`
 and report the outcome of every Converse or InvokeModel call from the runtime
 (throttling as `rate_limited`, service errors as `unavailable`). That passive
 signal reflects the real quota and Region of your calls. If you also need an
