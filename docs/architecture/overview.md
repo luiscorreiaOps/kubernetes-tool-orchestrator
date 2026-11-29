@@ -43,8 +43,9 @@ local examples; production identity validation requires a real verified provider
 No tool implementation is loaded into the API process. Catalog entries omit
 schemas and routes. Selected definitions are resolved for discovery or execution,
 and credential resolution happens only after authorization and queue rechecks.
-MCP sessions are created only when an MCP tool is actually invoked; sessions are
-not shared between calls. As an MCP client, KTO speaks Streamable HTTP with JSON
+MCP sessions are created only when an MCP tool is actually invoked. By default
+each call opens its own session; a target's optional `session_pool` reuses one
+per tenant, actor, agent, chat and credential, never across identities. As an MCP client, KTO speaks Streamable HTTP with JSON
 or event-stream responses (protocol 2025-11-25, 2025-06-18, or 2025-03-26). Its
 own `/mcp` facade answers with JSON responses.
 

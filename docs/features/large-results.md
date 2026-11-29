@@ -42,11 +42,11 @@ sequenceDiagram
 | Field | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `inline_bytes` | 16 KiB | 1 KiB – 64 KiB | Results up to this size are returned directly. |
-| `max_bytes` | 4 MiB | up to 16 MiB | Largest result KTO reads from a tool and keeps. Larger responses fail with `execution_failed`. |
+| `max_bytes` | 4 MiB | above `inline_bytes`, up to 16 MiB | Largest result KTO reads from a tool and keeps. Larger responses fail with `execution_failed`. |
 | `page_bytes` | 16 KiB | 1 KiB – 32 KiB | Largest page returned by one read. |
 | `ttl_seconds` | 600 | 30 – 1800 | How long a result can be read. |
-| `actor_bytes` | 32 MiB | | Kept bytes per user; their oldest results are dropped first. |
-| `total_bytes` | 256 MiB | up to 1 GiB | Kept bytes per replica. Count it in the container memory limit. |
+| `actor_bytes` | 32 MiB | at least `max_bytes` | Kept bytes per user; their oldest results are dropped first. |
+| `total_bytes` | 256 MiB | at least `actor_bytes`, up to 1 GiB | Kept bytes per replica. Count it in the container memory limit. |
 | `entries` | 1024 | up to 4096 | Kept results per replica. |
 | `peer_service` | none | | Headless Service of the API replicas; enables reads on any replica. |
 | `peer_port` | 8080 | | Port used between replicas. |
@@ -104,10 +104,12 @@ again from `next_offset` until a page reports `complete: true`.
   or when the stored result is evicted. Leaving before the first page cancels it.
   The target's concurrency slot is held until the body is read.
 - A stream that fails after its first page (invalid or oversized document,
-  connection loss, deadline, revocation, eviction) keeps no content: reads
+  connection loss, deadline, revocation) keeps no content: reads
   return `execution_failed` ("the rest of this result failed after its first
   page; run the tool again"). Each stream ends with a `large-result-stream`
-  audit event (`outcome`, `error_reason`, `result_bytes`).
+  audit event (`outcome`, `error_reason`, `result_bytes`). A stored result
+  that is evicted or expires while streaming ends the stream; reads then get
+  `404 not_found`, as for any expired reference.
 - At most 32 streams run in the background per replica; beyond that a result
   is read whole before the call returns, as without streaming.
 

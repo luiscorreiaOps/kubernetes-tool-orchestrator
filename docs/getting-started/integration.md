@@ -103,8 +103,9 @@ administrative registration API.
 
 To remove access, remove the binding and increase its revision before deleting
 the tool definition. Queued work rechecks bindings and versions before dispatch.
-Removal does not undo an already dispatched side effect. For immediate emergency
-revocation, also revoke the target credential/access and cancel outstanding work
+Removal does not undo an already dispatched side effect. With
+`revocation_check_seconds`, KTO cancels its running calls of a removed binding;
+for immediate emergency revocation, also revoke the target credential/access and cancel outstanding work
 at the target. Use target-side idempotency and explicit approval for writes.
 
 The CLI controller performs independent authentication and binding checks. A

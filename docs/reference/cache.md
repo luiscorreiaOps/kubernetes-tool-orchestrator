@@ -1,6 +1,6 @@
 # Optional public-result cache
 
-Status: implementation in progress; disabled by default.
+Status: implemented; disabled by default.
 
 Caching is a performance policy, never an authorization decision. Enable it only
 with both an execution Policy and a CacheAuthorizer from the trusted platform.

@@ -8,7 +8,7 @@ tool-orchestrator /etc/tool-orchestrator/config.json
 
 The file holds references and metadata only. Credential values come from
 mounted files or environment variables named in the file, never from the file
-itself. Unknown or out-of-range values stop startup.
+itself. Unknown keys and out-of-range values stop startup.
 
 ## Service
 
@@ -18,8 +18,8 @@ itself. Unknown or out-of-range values stop startup.
 | `listen` | `:8080` | Listen address. |
 | `concurrency` | `8` | Executions running at once in this replica. |
 | `queue_size` | `64` | Calls admitted per replica, running or waiting (at least `concurrency`). A call waits at most 500 ms for a slot. |
-| `per_actor_concurrency` | `concurrency/4` (`max_pods_per_user` in `cli-controller`) | Running calls one tenant+actor may hold in this replica, so one user cannot occupy every slot. |
-| `batch_parallelism` | `concurrency` (capped) | Parallel calls inside one `/v1/execute-batch` request. |
+| `per_actor_concurrency` | `max(1, concurrency/4)`, at most 8 (`min(max_pods_per_user, concurrency)` in `cli-controller`) | Running calls one tenant+actor may hold in this replica, so one user cannot occupy every slot. |
+| `batch_parallelism` | `min(concurrency, 8)` (`max_pods_per_user` in `cli-controller`) | Parallel calls inside one `/v1/execute-batch` request. |
 | `batch_events_enabled` | `false` | Optional HTTP NDJSON delivery of batch results by completion. See [batch events](../features/batch-events.md). |
 | `otlp` | none | Span export to an OTLP/HTTP endpoint: `endpoint` (https; `allow_http` for a node-local agent), `service_name` (default `kto`), `headers_file`. See [span export](../operations/observability.md#span-export-otlp). |
 | `revocation_check_seconds` | `0` (off) | Every N seconds (1–60), recheck running executions and cancel those whose tool is no longer bound to the agent or is denied by a feature flag; the call returns `forbidden` ("tool access revoked during execution"). An unavailable registry or flag source never cancels, and a version change lets the call finish. Cancellation stops the call and, for workspace commands, the command; it does not undo effects already made downstream. |
@@ -28,7 +28,7 @@ itself. Unknown or out-of-range values stop startup.
 | `audit_required` | `false` | Refuse an execution (503 `unavailable`) when its audit event cannot be reserved in the audit queue, instead of running it without a record. The queue writes to stdout; durable retention is the log pipeline's job. |
 | `timeout_seconds` | `5` | Per-call deadline, at most 120 seconds. |
 | `memory_target_mib` | `96` | Go soft memory target (32–8192); keep it below the container memory limit. |
-| `metrics_token_file` | none | File with the collector bearer for `/metrics`. Without it `/metrics` is closed. |
+| `metrics_token_file` | none | File with the collector bearer for `/metrics`, 24-256 characters. Without it, or with a shorter or longer token, `/metrics` is closed. |
 | `outbound` | direct | Optional corporate proxy for outbound calls; see [corporate proxy](../deployment/corporate-proxy.md). |
 | `schema_cache` | disabled | Optional bounded compilation reuse; never caches grants or credentials. See [schema compilation](../features/schema-compilation.md). |
 | `trace_context` | disabled | Optional bounded traceparent correlation; incoming trust and per-target propagation are explicit. See [trace context](../operations/trace-context.md). |
@@ -113,12 +113,12 @@ A tool definition:
 | --- | --- |
 | `tool_id`, `name`, `description` | Identity and the text used by search. |
 | `version` | Immutable execution version. Callers must send the version they discovered. |
-| `input_schema` | Inline JSON Schema (Draft 7 profile, no remote `$ref`). |
+| `input_schema` | Inline JSON Schema (Draft 7 profile). `$ref`, `$defs` and `$id` are rejected: write the schema inline. |
 | `target` | Alias of an entry in `targets` (or `cli` in the CLI controller). |
 | `remote_name` | Tool name at the target (MCP tool name, HTTP operation, or CLI skill). |
 | `effect` | `read` or `write`. Writes require a configured approval `policy`. |
 | `secret_ref` | Optional. Resolved per call through `credentials`; never shown to the model. |
-| `groups` | Optional organizational labels (memory registry). Groups never grant access. |
+| `groups` | Optional organizational labels, set on the memory registry record next to `definition` (`registry.snapshot.tools[].groups`), not inside it. Groups never grant access. |
 
 An agent binding lists `tenant_id`, `agent_id`, `actors`, a `revision`, and
 `bindings` of `{tool_id, remote_name}`. Increase `revision` whenever bindings
@@ -149,8 +149,8 @@ change; queued calls recheck it before dispatch.
 
 `http` calls your secret broker (`/credential`) for the exact subject, tool,
 version, and `secret_ref`. `env` maps `tenant/actor/tool_id/secret_ref` keys to
-environment variable names for local use. Credentials reach only the target's
-`Authorization` header.
+environment variable names for local use. Credentials reach only the headers
+named by the target's `credential_headers` (default `Authorization`).
 
 ## CLI sessions: `cli` (mode `cli-controller`)
 
@@ -175,8 +175,9 @@ environment variable names for local use. Credentials reach only the target's
 | --- | --- |
 | `namespace`, `service_account` | Session namespace and its token-less service account. |
 | `seccomp_profile` | Localhost profile file installed on session nodes. |
+| `image_pull_policy` | `IfNotPresent` (default) or `Never` for images already present on the nodes (pre-pulled). `Always` is rejected: skill images are pinned by digest. |
 | `runtime_class` | Optional sandbox RuntimeClass (required for `user_code` skills). |
-| `execution_backend` | `pod` (default) or `job`; see [Job execution](../features/job-execution.md). |
+| `execution_backend` | `pod` (default), `job` (see [Job execution](../features/job-execution.md)), or `workspace` with a `workspace` block (see [workspaces](../features/workspaces.md)). |
 | `max_pods_per_user` | Concurrent sessions per tenant+actor across all replicas (1–8). |
 | `skills` | Up to 64 skills. |
 | `skills.<name>.image` | Reviewed image pinned by digest. |

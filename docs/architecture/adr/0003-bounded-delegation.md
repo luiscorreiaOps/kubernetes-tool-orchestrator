@@ -1,6 +1,8 @@
 # ADR 0003: Bounded execution delegation
 
 Status: accepted for the embedded Go execution API. This is not a model planner.
+Later addition: remote task plans over HTTP (`/v1/tasks/execute`); see
+[task plans](../../reference/task-plans.md). The rest of this record is unchanged.
 
 The runtime owns agent selection, prompts, isolated model context, inference,
 output relevance, refinement, and token/cost accounting. The orchestrator owns

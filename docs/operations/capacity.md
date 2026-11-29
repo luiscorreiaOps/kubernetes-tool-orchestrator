@@ -165,8 +165,8 @@ the stated range. "Per replica" bounds multiply with the replica count.
 | Admitted executions (`queue_size`) | 64 | 256 | per replica | 429 `overloaded` |
 | Queue wait | 500 ms | 2 s | per call | 429 `overloaded` |
 | Execution deadline (`timeout_seconds`) | 5 s | 120 s | per call | 504 `timeout` |
-| Executions per actor (`per_actor_concurrency`) | concurrency/4 | 16 | per tenant+actor, per replica | 429 `overloaded` |
-| Batch calls / parallelism | 16 / `concurrency` | 16 / 8 | per request | 413 / startup error |
+| Executions per actor (`per_actor_concurrency`) | max(1, concurrency/4) | 16 | per tenant+actor, per replica | 429 `overloaded` |
+| Batch calls / parallelism | 16 / min(`concurrency`, 8) | 16 / 8 | per request | 413 / startup error |
 | Task plan | — | 32 tasks, depth 4, 64 calls, 256 KiB arguments, 120 s | per request | 413 `limit_exceeded` |
 | Target concurrency (`targets.<id>.concurrency`) | 4 | 16 | per target, per replica | 429 `overloaded` |
 | Targets | — | 32 | per replica | Startup error |
@@ -176,7 +176,7 @@ the stated range. "Per replica" bounds multiply with the replica count.
 | Large results: total / per actor / entries / TTL | 256 MiB / 32 MiB / 1,024 / 10 min | 1 GiB / total / 4,096 / 30 min | per replica / per actor | Oldest evicted; an actor over its share is rejected |
 | Large results: concurrent masking | 4 | fixed | per replica | Waits; `timeout` when the call deadline passes |
 | Workspace file transfer: one file / listing | 16 MiB / 256 entries, 8 levels | 64 MiB / fixed | per transfer | 413 over the declared limit; 400 on size mismatch, existing file or link |
-| Audit queue | 256 events | 1,024 | per replica | Events dropped and counted |
+| Audit queue | 256 events (fixed in the service) | 1,024 (library) | per replica | Events dropped and counted |
 | Go memory target (`memory_target_mib`) | 96 MiB | 8,192 MiB | per process | Soft limit; GC works harder |
 | OS threads | 128 | 128 | per process | Process aborts; keep a cgroup PID limit |
 | CLI sessions per user (`max_pods_per_user`) | required | 8 | per tenant+actor, all replicas | 429 `overloaded` |
@@ -185,11 +185,11 @@ the stated range. "Per replica" bounds multiply with the replica count.
 | Warm pools | per skill | 8 pods in total; idle 30–300 s | per controller | Startup error; extra demand uses the pool fallback |
 | CLI pods in the namespace | — | namespace `ResourceQuota` | per namespace | Pod creation rejected |
 | Kubernetes API calls | 3 s timeout, 256 KiB answers | 16 pages of 16 objects per reconcile round | per call / per round | Call fails; next round retries |
-| Catalog operator | refresh 2–30 s | 32 items and 1 MiB per page, 4 MiB total | per replica | Refresh fails; last good catalog stays |
+| Catalog operator | refresh 2–30 s | 32 items and 1 MiB per page, 4 MiB total | per replica | Refresh fails; catalog unavailable (tools fail closed) until the next successful round |
 | Durable inbox (`durable_inbox`) | capacity required | 4,096 records; retention 10–3,600 s; journal 16 MiB | per replica | 429 |
 | Durable inbox per actor | 128 records, 8 pending | same | per actor, per replica | 429 |
 | Internet worker concurrency | required | 32 | per replica | 429 `overloaded` |
-| Internet requests per actor (`requests_per_minute`) | 60/min | 60/min | per actor, per replica | 429 `overloaded` |
+| Internet requests per actor (`requests_per_minute`) | required in the policy (lowest across the delegation chain) | 60/min; 1,024 tracked actors | per actor, per replica | 429 `overloaded` |
 | Internet page read / text / cache | 512 KiB / 32 KiB / 128 entries, 1 MiB | same | per request / per replica | Truncated / evicted |
 | Pulse resources / groups / samples / history | — | 64 / 32 / 512 / 32 | per replica | Startup error / ring overwrites oldest |
 | Pulse reports per actor (`pulse.report_limits`) | 32 samples/s, burst 128 | 128/s, burst 512 | per tenant+actor, per replica | 429 `overloaded` with `Retry-After` |

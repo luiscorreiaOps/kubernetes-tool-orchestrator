@@ -266,7 +266,7 @@ in `config.aws.example.json` and `config.azure.example.json`.
 | `azure.cosmos` | `endpoint` (https), `database`, `containers` (`partition_key` per container: default `/id`, the access container must use `/<access.partition_attribute>`), `consistency_level`, `timeout_seconds`, `page_size`. |
 | `azure.functions` | `auth` (`entra` with `scope`, or `function_key` with `key_file`), `context_header`. |
 | `tables.tools` | Table (or container) name and key of the catalog. |
-| `tables.agents` | Table, key, `tool_ids_path`, `mcp_bindings_path` (dot paths for nested attributes), optional `active_path`. |
+| `tables.agents` | Table, key, `tool_ids_path`, optional `additional_tool_ids_paths` (at most 8), `mcp_bindings_path` (dot paths for nested attributes), optional `active_path`. |
 | `tables.user_mcp` | User-owned MCP servers: table (`null` disables), key, `owner`, `visibility`, `private_value`, `operations`, `access_rule_for_private`. |
 | `tool_fields` | Attribute names of catalog items, optional `effect` attribute, `version_exclude`. |
 | `mcp_binding_fields` | Field names inside a MCP binding and the ready value. |
@@ -353,8 +353,9 @@ if nothing else needs it.
 
 ## Items to confirm per platform
 
-- **Gateway inbound auth**: JWT (option A with `Authorization`) or request
-  signing (option B), and the header the interceptor reads the user token from.
+- **Gateway inbound auth**: JWT or IAM SigV4 (both option A; SigV4 needs
+  `aws_sigv4` on the KTO target), and the header the interceptor reads the user
+  token from.
 - **Function event**: whether the functions expect the arguments as the event
   and the tool name in the client context, or another payload; adjust
   `execution.function.payload` and `client_context`.

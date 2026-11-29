@@ -52,6 +52,22 @@ The private policy integration maps simple application controls to `Policy`:
 | Page reading | `fetch_enabled` |
 | Public page caching | `public_cache`; a separate current classification must also approve it |
 
+Each resolved policy must also carry these fields (an out-of-range value
+denies the operation):
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `revision` | Policy identity (at most 128 bytes) and revision (at most 64 bytes), recorded with each decision |
+| `enabled` | Must be `true` |
+| `external_queries` | Search terms may be sent to an external provider |
+| `allowed_providers`, `preferred_provider` | `searxng` and/or `brave` (at most two); the preferred one must be allowed |
+| `allowed_domains`, `denied_domains` | Up to 64 lowercase domains each; a domain also matches its subdomains. `allowed_domains` is required when `public_internet` is false |
+| `blocked_terms` | Up to 128 terms rejected in queries, each at most 128 bytes |
+| `blocked_categories`, `allowed_topics` | Up to 16 each, each at most 128 bytes; enforced by the guardrail provider |
+| `result_limit` | Results per search, 1-5 |
+| `output_bytes` | Result size, 4096-16384 bytes |
+| `requests_per_minute` | Per-user allowance, 1-60 |
+
 Users may narrow the platform ceiling. Delegation intersects every ancestor's
 policy. Category names and permitted topics are a contract with the configured
 guardrail provider, not a built-in semantic classifier. Domain lists and strict
@@ -65,7 +81,8 @@ advertised as guaranteeing that a query is safe.
 ## Providers and license separation
 
 SearXNG is an independently installed external HTTP service. Enable JSON results
-in that service and configure its `/search` base endpoint. The orchestrator sends
+in that service and configure its base URL in `searxng_endpoint` (without
+`/search`; the worker appends it). The orchestrator sends
 POST form requests with `format=json` and `safesearch=2`; it bounds the response
 itself because SearXNG does not expose a result-count parameter in this contract.
 Self-hosted search engines can still send queries to external upstream engines.
@@ -109,6 +126,17 @@ you can download one without maintaining domain lists by hand.
   }
 }
 ```
+
+`use_domain_blocklist` in a policy needs a curated domain base, set with
+`"domain_list_file": "/var/run/tool-orchestrator/blocklist/domains.txt"` and
+`"domain_list_sha256": "<64 hex characters>"` in `internet`. The file is read
+once at startup and must match the digest; a missing, altered, empty or
+malformed file fails startup. The digest is lowercase hex. The file holds
+hostnames, up to 16 per line, or hosts-file records (`0.0.0.0 host` or
+`127.0.0.1 host`); `#` starts a comment. A listed domain also blocks its
+subdomains. Limits: 8 MiB, lines up to 4096 bytes, and 131,072 domains.
+`localhost`, `localhost.localdomain`, `broadcasthost` and hostnames with `_`
+are skipped, since the worker never reaches them.
 
 Page reads and SearXNG/Brave requests send the `User-Agent` header from the
 optional `user_agent` field. When it is omitted, the worker sends

@@ -3,8 +3,9 @@
 `scripts/build.sh` builds `bin/catalog-admin` as a separate static executable.
 It is not copied into the API/session images and is not a registered tool.
 Run it under an administrative OS identity with access only to its tenant's
-backup directory, input/output files, and encryption key. It makes no network
-requests and does not need cloud or Kubernetes credentials.
+backup directory, input/output files, and encryption key. Backup, verify,
+restore and flag commands make no network requests and need no cloud or
+Kubernetes credentials; `contract-check` (below) calls the MCP server it checks.
 
 Create a dedicated directory with 0700 permissions and a separate random 32-byte
 key file with 0600 permissions. The plaintext catalog input must also be private.

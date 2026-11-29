@@ -1,7 +1,8 @@
 # Observability
 
 Expose one small set of aggregate metrics and structured audit events. Avoid
-prompt/result collection, full request tracing, and identifiers in metric labels.
+prompt/result collection and request identifiers in metric labels; optional
+span export (below) carries one span per execution, never payloads.
 The metrics endpoint requires a separate bearer credential read from an
 operator-mounted token file. A normal runtime bearer is not automatically a
 telemetry credential. Restrict endpoint access through networking and collector
@@ -63,10 +64,12 @@ increased. Alert on sustained storage failures, capacity pressure, and uncertain
 outcomes using workload-appropriate thresholds.
 
 The 13 duration buckets and bounded outcome labels prevent cardinality growth
-with user count, catalog size, agent count, or conversations. Do not add user,
-tenant, tool ID, URL, or chat labels. The Pulse `resource` label is the one
-exception by design: it holds operator-configured resource ids (at most 64 plus
-`orchestrator`), never request data, so keep user data out of those ids. See
+with user count, agent count, or conversations. Do not add user, tenant, URL, or
+chat labels. A few labels hold catalog or operator identifiers, each bounded:
+`tool` (at most 256 tool IDs, then `other`), `version` (at most 4 per tool),
+`target` (operator target aliases) and the Pulse `resource` (operator-configured
+ids, at most 64 plus `orchestrator`). They never hold request data, so keep user
+data out of tool IDs, target aliases and resource ids. See
 [Pulse](../features/pulse.md). These metrics cover core execution attempts;
 HTTP rejection and node resource telemetry need ingress/cluster metrics as well.
 
@@ -117,8 +120,8 @@ the outbound policy. Spans use the execution's `trace_id`, `span_id` and
 `parent_span_id` when [trace context](trace-context.md) is enabled (fresh IDs
 otherwise) and carry `kto.tool_id`, `kto.outcome`, `kto.invocation_id`,
 `kto.agent_id`, `kto.session_id` (the same bounded, masked values as audit
-events), `kto.target`, `kto.target_kind`, `kto.error_stage`, `kto.error_reason`
-and `kto.result_bytes`; never arguments, results, prompts or credentials.
+events), `kto.target`, `kto.target_kind`, `kto.error_stage`, `kto.error_reason`,
+`kto.version` and `kto.result_bytes`; never arguments, results, prompts or credentials.
 `headers_file` holds `Name: value` lines (for example an API key), read on each
 export. Spans are batched (up to 64, every 2 seconds) from a 1,024-span queue;
 a full queue drops spans instead of slowing executions, and failed exports are

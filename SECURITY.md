@@ -30,7 +30,7 @@ Product code uses Go without `unsafe` or CGO. Automatic memory management and
 bounds checking reduce memory-corruption risks.
 
 Registry snapshots use locks; counters use atomics. Queues and collections are
-bounded, and remote schema references are rejected. Core does not cache resolved
+bounded, and schema references (`$ref`, `$defs`, `$id`) are rejected. Core does not cache resolved
 credentials. Go strings and internal runtime copies prevent a promise of perfect
 credential zeroization immediately after a call.
 
@@ -82,8 +82,9 @@ dumps, prompts, complete results, or bearer tokens.
 
 A new replica must not expand access when a cache is empty. Failed identity or
 registry lookups reject execution. Bindings and versions are checked again after
-queueing. Revocation does not automatically cancel work already dispatched to a
-target. Write operations require platform approval and appropriate idempotency.
+queueing. Work already dispatched to a target is cancelled on revocation only
+when `revocation_check_seconds` is set; cancellation does not undo effects the
+target already made. Write operations require platform approval and appropriate idempotency.
 
 CLI user quotas are not local counters. Namespace quotas and requests/limits bound
 cluster impact. Cancellation triggers cleanup using an independent context. Pod

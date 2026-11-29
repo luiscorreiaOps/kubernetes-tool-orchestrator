@@ -34,7 +34,7 @@ flowchart LR
 ```
 
 Every monitored **resource** keeps a fixed ring of its latest 512 samples. A
-sample is an outcome (`ok`, `error`, `timeout`, `rate_limited`, `unavailable`)
+sample is an outcome (`ok`, `error`, `timeout`, `rate_limited`, `unavailable`, `tool_error`)
 and a latency. From the samples inside the resource window (default 300
 seconds) Pulse computes the state, p50/p95 latency, error and rate-limit rates,
 consecutive failures, last success, last failure, and the time of the last state
@@ -51,7 +51,7 @@ transition is also an audit event.
 | HTTP probe | `GET`, `HEAD`, or `POST` without a body to a fixed URL, for example a model list. | One small request per interval per replica. Model-list endpoints are normally free. |
 | Inference probe | `POST` with a tiny fixed JSON body, for example one output token. | **Billed by the provider** on every probe and every replica. Minimum interval 300 seconds. Use only when nothing cheaper proves the model answers. |
 | TCP probe | Connects to `host:port` and closes. | Negligible. Proves reachability only. |
-| MCP probe | `initialize`, `notifications/initialized`, and up to 4 `tools/list` pages, then closes the session. Never `tools/call`. | A few small requests per interval per replica. |
+| MCP probe | `initialize`, `notifications/initialized`, and up to `max_pages` (default 8) `tools/list` pages, then closes the session. Never `tools/call`. | A few small requests per interval per replica. |
 
 ### State rules
 
@@ -82,8 +82,10 @@ The state is decided in this order:
 2. `unknown` (`no_recent_samples`) when the window holds no sample.
 3. `degraded` with reason `missing_tools` (MCP probe found expected tools
    missing), `tools_list_too_large` (the MCP tool list exceeded a probe
-   limit), `error_rate` (failure share ≥ threshold), `rate_limited`
-   (`rate_limited` share ≥ threshold), or `latency` (p95 ≥ threshold).
+   limit), `error_rate` (failure share ≥ `error_rate_degraded`), `rate_limited`
+   (`rate_limited` share ≥ `error_rate_degraded`), `functional_errors`
+   (`tool_error` share ≥ `functional_error_rate_degraded`, when set), or
+   `latency` (p95 ≥ `degraded_latency_ms`), checked in that order.
 4. Otherwise `operational` (`healthy`).
 
 `rate_limited` samples neither count as nor reset consecutive failures: a
@@ -98,8 +100,8 @@ HTTP 502/503/504 → `unavailable`; any other downstream failure → `error`.
 Failures a caller can cause on purpose are not health signals and record
 nothing: policy denials, envelope violations, missing runtime credentials, a
 cancelled request, an HTTP 4xx answer other than 408 and 429 (for example a
-rejected argument or credential), and a tool-level error inside a successful
-answer (a JSON-RPC error or an `isError` tool result is such an answer). A
+rejected argument or credential). A tool-level error inside a successful answer
+(a JSON-RPC error or an `isError` result) is recorded as `tool_error`, above. A
 timeout that fires before the resource's `degraded_latency_ms` is
 also ignored, because the deadline came from the caller (a short task budget,
 for example) rather than from a slow target. Lower `degraded_latency_ms` for a

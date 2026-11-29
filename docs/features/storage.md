@@ -37,7 +37,9 @@ The private platform's `CapabilitySource` reuses its existing narrowly scoped cl
 permissions to mint a capability. The orchestrator does not inherit that role or
 receive a long-lived cloud access key. The supplied `adapters.Remote` port calls
 `/storage-capability` and requires the original verified administrative runtime
-proof in addition to service authentication. The request carries `scope`, `key`,
+proof in addition to service authentication. Durable workspace snapshots use
+`/workspace-snapshot-capability` instead, with the service credential only (see
+[workspaces](workspaces.md#durable-workspaces-optional)). The request carries `scope`, `key`,
 `method`, `maximum_bytes`, and `maximum_objects`. The platform must independently
 authorize the actor and bind the capability to its configured tenant/prefix.
 
@@ -45,9 +47,11 @@ The response includes `provider`, `scope`, `key`, `method`, `url`, `expires_at`,
 and `bound: true`. Provider/scope/key/method must match exactly. Expiration cannot
 exceed 30 seconds. Destination hosts are an exact operator allowlist of at most
 eight hosts, with HTTPS on port 443. Redirects, URL credentials, environment
-proxies, inherited user authorization, and compressed responses are rejected.
+proxies, inherited user authorization, and compressed responses are rejected;
+an explicit `outbound` proxy and CA policy applies when configured.
 Only a provider's opaque signed query reaches the approved object endpoint.
-There are two concurrent object operations and no application retry loop.
+There are two concurrent object operations; a third fails at once instead of
+waiting, and there is no application retry loop.
 
 The capability issuer and storage account must enforce aggregate object count,
 byte/retention quotas, prefix restrictions, encryption-at-rest policy, deletion

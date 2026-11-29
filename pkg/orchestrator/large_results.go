@@ -33,7 +33,7 @@ const (
 	largeResultMaskChunkBytes = 32 << 10
 	largeResultMaskOverlap    = 16 << 10
 	largeResultMatchContext   = 200
-	// Redaction of a large result is CPU work in the API process (about 40 MB/s
+	// Redaction of a large result is CPU work in the API process (about 30 MB/s
 	// per core); a fixed number of concurrent redactions per replica keeps a
 	// burst of large results from starving every other request.
 	largeResultMaskConcurrency = 4

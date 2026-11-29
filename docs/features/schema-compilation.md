@@ -81,9 +81,8 @@ after the heavy validation jobs had finished.
 
 See [benchmark method and historical harness](../../benchmarks/schema/README.md)
 and [current benchmark source](../../pkg/orchestrator/schema_benchmark_test.go).
-The baseline is commit `5e260aaeb1145713aad26665d1245bdb9bd7c218`. Raw local
-measurements are retained under `/tmp/kto-stage-d-schema-before.txt` and
-`/tmp/kto-stage-d-schema-after.txt`; generated artifacts are not required at runtime.
+The baseline is commit `5e260aaeb1145713aad26665d1245bdb9bd7c218`. Generated
+artifacts are not required at runtime.
 
 ## Rust evaluation boundary
 

@@ -20,7 +20,7 @@ the runtime. Use American English and descriptive technical names.
 make fmt-check   # gofmt
 make vet         # go vet
 make test        # race detector and per-package coverage
-make cover       # fails unless every package is at 100.0%
+make cover       # fails unless total statement coverage is 100.0%
 ```
 
 Install the hooks with `pre-commit install` (they run gofmt, go vet,
