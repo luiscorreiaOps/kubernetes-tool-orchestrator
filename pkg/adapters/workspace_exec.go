@@ -183,3 +183,12 @@ func workspaceExitCode(raw []byte) (int, error) {
 }
 
 var sendWorkspaceFrame = websocket.Message.Send
+
+// deadlinePassed reports whether ctx ended or its deadline has passed. The
+// exec stream uses the same deadline on its socket, which can fail a moment
+// before the context's own timer marks it done; that failure is still the
+// deadline, not an interrupted stream.
+func deadlinePassed(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	return ctx.Err() != nil || (ok && !time.Now().Before(deadline))
+}
