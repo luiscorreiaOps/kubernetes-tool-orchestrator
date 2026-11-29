@@ -41,11 +41,12 @@ type Listing struct {
 	Truncated bool    `json:"truncated,omitempty"`
 }
 
-// WriteFile creates name, and missing parent directories, from at most limit
-// bytes of r. An existing file or symlink is never replaced; a partial file
-// is removed on failure.
-func WriteFile(root *os.Root, name string, r io.Reader, limit int64) error {
-	if !safePath(name) || limit < 1 || limit > MaxTransferBytes {
+// WriteFile creates name, and missing parent directories, from exactly size
+// bytes of r. A shorter stream (an interrupted upload) or a longer one is
+// rejected and the partial file removed, so a truncated file is never kept as
+// complete. An existing file or link is never replaced.
+func WriteFile(root *os.Root, name string, r io.Reader, size int64) error {
+	if !safePath(name) || size < 0 || size > MaxTransferBytes {
 		return errRejected
 	}
 	if dir := path.Dir(name); dir != "." {
@@ -57,15 +58,15 @@ func WriteFile(root *os.Root, name string, r io.Reader, limit int64) error {
 	if err != nil {
 		return errRejected
 	}
-	written, copyError := io.Copy(file, io.LimitReader(r, limit+1))
+	written, copyError := io.Copy(file, io.LimitReader(r, size+1))
 	closeError := file.Close()
 	switch {
-	case written > limit:
-		_ = root.Remove(name)
-		return errRejected
 	case copyError != nil || closeError != nil:
 		_ = root.Remove(name)
-		return copyError
+		return errors.Join(copyError, closeError)
+	case written != size:
+		_ = root.Remove(name)
+		return errRejected
 	}
 	return nil
 }

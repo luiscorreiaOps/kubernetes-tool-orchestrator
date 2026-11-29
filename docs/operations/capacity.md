@@ -175,6 +175,7 @@ the stated range. "Per replica" bounds multiply with the replica count.
 | Large results: stored result / page | 4 MiB / 16 KiB | 16 MiB / 32 KiB | per result | Rejected as too large |
 | Large results: total / per actor / entries / TTL | 256 MiB / 32 MiB / 1,024 / 10 min | 1 GiB / total / 4,096 / 30 min | per replica / per actor | Oldest evicted; an actor over its share is rejected |
 | Large results: concurrent masking | 4 | fixed | per replica | Waits; `timeout` when the call deadline passes |
+| Workspace file transfer: one file / listing | 16 MiB / 256 entries, 8 levels | 64 MiB / fixed | per transfer | 413 over the declared limit; 400 on size mismatch, existing file or link |
 | Audit queue | 256 events | 1,024 | per replica | Events dropped and counted |
 | Go memory target (`memory_target_mib`) | 96 MiB | 8,192 MiB | per process | Soft limit; GC works harder |
 | OS threads | 128 | 128 | per process | Process aborts; keep a cgroup PID limit |

@@ -49,28 +49,29 @@ func newWorkspaceFixture(t *testing.T, secure ...bool) *workspaceFixture {
 	f := &workspaceFixture{objects: map[string]map[string]any{}, directories: map[string]string{}}
 	f.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/exec") {
-			if r.Header.Get("Authorization") != "Bearer controller-token" || !slices.Equal(r.URL.Query()["command"], []string{"/workspace-runtime", "--request"}) {
+			command := r.URL.Query()["command"]
+			if r.Header.Get("Authorization") != "Bearer controller-token" || len(command) < 2 || command[0] != "/workspace-runtime" {
 				t.Error("incorrect exec control request")
 			}
+			args := command[1:]
 			websocket.Server{Handshake: func(config *websocket.Config, _ *http.Request) error {
 				config.Protocol = []string{"v5.channel.k8s.io"}
 				return nil
 			}, Handler: func(connection *websocket.Conn) {
-				var frame []byte
-				if err := websocket.Message.Receive(connection, &frame); err != nil {
-					return
-				}
-				if len(frame) == 0 || frame[0] != 0 {
-					t.Error("missing stdin channel")
-					return
-				}
-				payload := slices.Clone(frame[1:])
-				if err := websocket.Message.Receive(connection, &frame); err != nil {
-					return
-				}
-				if !slices.Equal(frame, []byte{255, 0}) {
-					t.Error("missing stdin half-close")
-					return
+				var payload []byte
+				for {
+					var frame []byte
+					if err := websocket.Message.Receive(connection, &frame); err != nil {
+						return
+					}
+					if slices.Equal(frame, []byte{255, 0}) {
+						break
+					}
+					if len(frame) == 0 || frame[0] != 0 {
+						t.Error("missing stdin channel")
+						return
+					}
+					payload = append(payload, frame[1:]...)
 				}
 				if f.pause != nil {
 					if f.pauseStarted != nil {
@@ -89,20 +90,29 @@ func newWorkspaceFixture(t *testing.T, secure ...bool) *workspaceFixture {
 				f.mu.Lock()
 				directory := f.directories[pod]
 				f.mu.Unlock()
-				_, err := workspace.Decode(payload)
-				if err != nil {
-					t.Error(err)
-					return
+				if args[0] == "--request" {
+					if _, err := workspace.Decode(payload); err != nil {
+						t.Error(err)
+						return
+					}
 				}
 				var result bytes.Buffer
-				if workspace.Program(r.Context(), []string{"--request"}, directory, bytes.NewReader(payload), &result) != 0 {
+				code := workspace.Program(r.Context(), args, directory, bytes.NewReader(payload), &result)
+				if args[0] == "--request" && code != 0 {
 					t.Error("runner protocol failed")
 					return
 				}
-				raw := result.Bytes()
-				_ = websocket.Message.Send(connection, append([]byte{1}, raw...))
+				for raw := result.Bytes(); len(raw) > 0; {
+					chunk := raw[:min(len(raw), 32<<10)]
+					raw = raw[len(chunk):]
+					_ = websocket.Message.Send(connection, append([]byte{1}, chunk...))
+				}
 				_ = websocket.Message.Send(connection, []byte{255, 1})
-				_ = websocket.Message.Send(connection, append([]byte{3}, []byte(`{"status":"Success"}`)...))
+				status := `{"status":"Success"}`
+				if code != 0 {
+					status = `{"status":"Failure","reason":"NonZeroExitCode","details":{"causes":[{"reason":"ExitCode","message":"` + strconv.Itoa(code) + `"}]}}`
+				}
+				_ = websocket.Message.Send(connection, append([]byte{3}, []byte(status)...))
 			}}.ServeHTTP(w, r)
 			return
 		}

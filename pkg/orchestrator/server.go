@@ -84,6 +84,8 @@ func respondError(w http.ResponseWriter, e error) {
 	switch Code(e) {
 	case codeLimitExceeded:
 		status = 413
+	case "length_required":
+		status = 411
 	case codeUnauthorized:
 		status = 401
 	case codeForbidden:
@@ -245,6 +247,10 @@ func matchesRequestedContext(s Subject, r *http.Request) bool {
 	return true
 }
 func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) {
+	if r.URL.Path == workspaceFilesPath && (r.Method == http.MethodGet || r.Method == http.MethodPut) {
+		s.workspaceFiles(w, r, subject)
+		return
+	}
 	if r.Method == http.MethodGet {
 		s.routeGet(w, r, subject)
 		return

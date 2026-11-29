@@ -21,6 +21,7 @@ Use `cli-controller` mode with a separate workspace namespace and account:
     "idle_seconds": 900,
     "lifetime_seconds": 3600,
     "allow_files": true,
+    "max_file_bytes": 16777216,
     "proxy_url": "http://proxy.internal.example:8080",
     "ca_file": "/etc/ssl/certs/ca-certificates.crt",
     "user_namespaces": false
@@ -84,9 +85,9 @@ per call, 64 KiB encoded request, and 8 KiB per output stream. Paths are relativ
 and confined with root-relative filesystem operations. Existing import targets
 are never overwritten. A multi-file import can partially succeed before an I/O
 failure; inspect the workspace instead of blindly replaying the import. Export
-rejects symlinks, special files and oversized output. Larger product artifacts
-need an independently authorized storage adapter, not an increased unbounded
-JSON result or a shared cross-user volume.
+rejects symlinks, special files and oversized output. Use these operations for
+small text the model itself writes or reads; chat attachments and generated
+documents use the file transfer API below.
 
 A controlled file or directory rejection returns `exit_code: 1` and
 `error_code: workspace_rejected`, without filesystem paths or exception text.
@@ -99,6 +100,42 @@ service-account token or user bearer. Command stdout travels over the exec
 stream, never the pod's main-process log. The API still applies normal result
 protection; the runtime must present artifact bytes only to their authorized
 owner, not insert all exported base64 content into the model prompt.
+
+## File transfer API (attachments and generated files)
+
+The runtime, never the model, moves chat files in and out of the workspace with
+the same user token and context headers it uses for `/v1/execute`. The routes
+are served by the CLI controller, which owns the workspace backend; allow the
+runtime to reach the controller Service in the network policy.
+
+| Request | Effect |
+| --- | --- |
+| `PUT /v1/workspace/files?tool_id=<id>&version=<v>&path=<relative path>` | Store the request body as a new file. `Content-Length` is required (411 otherwise) and must not exceed `workspace.max_file_bytes` (413). Parent directories are created. |
+| `GET /v1/workspace/files?tool_id=<id>&version=<v>&path=<relative path>` | Return the file bytes (`application/octet-stream`, exact `Content-Length`). |
+| `GET /v1/workspace/files?tool_id=<id>&version=<v>` | List regular files: `{"entries":[{"path":"out/report.pptx","bytes":48213}],"truncated":false}` (at most 256 entries, 8 directory levels). |
+
+`tool_id` and `version` name the bound workspace tool, as in an execution; the
+transfer reaches the same pod as that chat's commands and waits for its
+command lock. Authorization is the execution path: current binding and version,
+feature flags, the user's fair share, and the effect policy, which receives
+`{"operation":"upload|download|list","path":...}` as arguments. A write-effect
+workspace tool therefore needs a policy decision for transfers too.
+
+Bytes are raw. They are not re-encoded, not placed in a tool result or the
+model context, and not changed by result redaction, so binary documents
+(PPTX, DOCX, PDF, images) arrive intact. An upload is kept only when exactly
+`Content-Length` bytes arrive: an interrupted upload is removed, never stored
+as a shorter file. Existing files and links are never replaced; reads accept
+regular files only and links that stay inside the workspace. A download is
+buffered up to the file limit so a failure returns an error status instead of a
+truncated body. Rejections use `invalid_arguments` (400); storage failures,
+including a full workspace volume, `unavailable` (503).
+
+Size `disk_mi` and `memory_mi` for the files a chat keeps: `/workspace` is a
+memory-backed volume, so stored files count toward the pod memory limit.
+`max_file_bytes` defaults to 16 MiB (at most 64 MiB). Each transfer is a
+`workspace-file` audit event with `operation` and `result_bytes`, never the
+path or content.
 
 ## Image and deployment
 

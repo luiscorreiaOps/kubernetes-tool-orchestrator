@@ -56,8 +56,8 @@ func TestWriteRejections(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, limit := range map[string]int64{"existing": 10, "link": 10, "../escape": 10, "/abs": 10, "ok": 0, "ok2": MaxTransferBytes + 1, "file/child": 10} {
-		if err := WriteFile(root, name, strings.NewReader("data"), limit); !errors.Is(err, errRejected) {
+	for name, size := range map[string]int64{"existing": 4, "link": 4, "../escape": 4, "/abs": 4, "negative": -1, "huge": MaxTransferBytes + 1, "file/child": 4} {
+		if err := WriteFile(root, name, strings.NewReader("data"), size); !errors.Is(err, errRejected) {
 			t.Fatal(name, err)
 		}
 	}
@@ -67,10 +67,16 @@ func TestWriteRejections(t *testing.T) {
 	if err := WriteFile(root, "big", strings.NewReader("12345"), 4); !errors.Is(err, errRejected) {
 		t.Fatal(err)
 	}
+	if err := WriteFile(root, "short", strings.NewReader("123"), 4); !errors.Is(err, errRejected) {
+		t.Fatal("interrupted upload kept", err)
+	}
+	if err := WriteFile(root, "empty", strings.NewReader(""), 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteFile(root, "broken", failingReader{}, 4); err == nil || errors.Is(err, errRejected) {
 		t.Fatal(err)
 	}
-	for _, partial := range []string{"big", "broken"} {
+	for _, partial := range []string{"big", "short", "broken"} {
 		if _, err := os.Lstat(filepath.Join(dir, partial)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal("partial file kept", partial)
 		}
@@ -175,7 +181,7 @@ func TestTransferProgramModes(t *testing.T) {
 	run := func(input io.Reader, output io.Writer, args ...string) int {
 		return Program(t.Context(), args, dir, input, output)
 	}
-	if code := run(strings.NewReader("hello"), io.Discard, "--write", "in/note.txt", "16"); code != 0 {
+	if code := run(strings.NewReader("hello"), io.Discard, "--write", "in/note.txt", "5"); code != 0 {
 		t.Fatal(code)
 	}
 	var out bytes.Buffer

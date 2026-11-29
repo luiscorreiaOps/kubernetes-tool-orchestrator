@@ -141,6 +141,8 @@ type Event struct {
 	// carry downstream text.
 	ErrorStage  string `json:"error_stage,omitempty"`
 	ErrorReason string `json:"error_reason,omitempty"`
+	// Operation is upload, download or list for a workspace-file event.
+	Operation string `json:"operation,omitempty"`
 }
 
 // Observers receive neither credentials, arguments nor tool output.

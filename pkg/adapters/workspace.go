@@ -22,12 +22,17 @@ type WorkspaceConfig struct {
 	ProxyURL        string `json:"proxy_url,omitempty"`
 	CAFile          string `json:"ca_file,omitempty"`
 	UserNamespaces  bool   `json:"user_namespaces,omitempty"`
+	// MaxFileBytes bounds one transferred file (allow_files); default 16 MiB.
+	MaxFileBytes int64 `json:"max_file_bytes,omitempty"`
 }
 
 func validateWorkspaceConfig(c CLIConfig) error {
 	w := c.Workspace
 	if c.ExecutionBackend != "workspace" || c.RuntimeClass == "" || c.Namespace == "tool-orchestrator-sessions" || w.IdleSeconds < 60 || w.LifetimeSeconds < w.IdleSeconds || w.LifetimeSeconds > 3600 {
 		return fmt.Errorf("workspace requires a separate namespace, sandbox RuntimeClass and bounded lease")
+	}
+	if w.MaxFileBytes < 0 || w.MaxFileBytes > workspace.MaxTransferBytes {
+		return fmt.Errorf("workspace max_file_bytes must be 0 (default) to 64 MiB")
 	}
 	if w.ProxyURL != "" {
 		u, err := url.Parse(w.ProxyURL)
@@ -127,6 +132,29 @@ func (k *KubernetesCLI) workspacePod(s orchestrator.Subject, skill Skill, key st
 	}}
 }
 
+// workspaceKey names the chat's workspace: tenant, actor, agent, chat, tool,
+// version and the whole execution profile.
+func (k *KubernetesCLI) workspaceKey(s orchestrator.Subject, d orchestrator.Definition, skill Skill) string {
+	profile, _ := json.Marshal(struct {
+		Skill        Skill
+		Workspace    *WorkspaceConfig
+		RuntimeClass string
+	}{skill, k.Config.Workspace, k.Config.RuntimeClass})
+	return workspaceID(s, d, string(profile))
+}
+
+// workspaceLock serializes commands and transfers of one workspace across
+// replicas. A lock is never reused on conflict, even for the same owner.
+func (k *KubernetesCLI) workspaceLock(ctx context.Context, key string, skill Skill) (sessionReservation, error) {
+	return k.workspaceLease(ctx, "workspace-command-"+key, orchestrator.InvocationID(ctx)+"-"+strconv.FormatInt(time.Now().UnixNano(), 10), "", skill.TimeoutSeconds+5)
+}
+
+func (k *KubernetesCLI) releaseWorkspaceLock(ctx context.Context, lock sessionReservation) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return k.deleteWorkspaceLease(cleanup, lock)
+}
+
 func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, args json.RawMessage, credential string, exit *int, stage *string) (output json.RawMessage, err error) {
 	skill, ok := k.Config.Skills[d.RemoteName]
 	if !s.Valid() || credential != "" || d.Target != "cli" || !ok {
@@ -145,22 +173,14 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(skill.TimeoutSeconds)*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	profile, _ := json.Marshal(struct {
-		Skill        Skill
-		Workspace    *WorkspaceConfig
-		RuntimeClass string
-	}{skill, k.Config.Workspace, k.Config.RuntimeClass})
-	key := workspaceID(s, d, string(profile))
+	key := k.workspaceKey(s, d, skill)
 	*stage = orchestrator.StageAdmission
-	// A command lock is never reused on conflict, even for the same owner.
-	lock, err := k.workspaceLease(ctx, "workspace-command-"+key, orchestrator.InvocationID(ctx)+"-"+strconv.FormatInt(time.Now().UnixNano(), 10), "", skill.TimeoutSeconds+5)
+	lock, err := k.workspaceLock(ctx, key, skill)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancel()
-		if cleanupError := k.deleteWorkspaceLease(cleanup, lock); cleanupError != nil {
+		if cleanupError := k.releaseWorkspaceLock(ctx, lock); cleanupError != nil {
 			output, err = nil, cleanupError
 			*stage = orchestrator.StageDispatch
 		}
