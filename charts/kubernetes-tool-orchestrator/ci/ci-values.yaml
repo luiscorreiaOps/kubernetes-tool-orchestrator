@@ -1,0 +1,15 @@
+# Values used by CI to lint and render the chart.
+credentials:
+  existingSecret: kto-files
+config:
+  mode: tool-api
+  auth: {kind: oidc, issuer: "https://idp.example.test/", audience: kto, jwks_url: "https://idp.example.test/keys", tenant: default}
+  registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
+  targets: {}
+serviceAccount:
+  annotations: {azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000001}
+podLabels: {azure.workload.identity/use: "true"}
+networkPolicy:
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agents}}}]
+      ports: [{protocol: TCP, port: 8080}]

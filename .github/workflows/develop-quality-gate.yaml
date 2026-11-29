@@ -18,6 +18,7 @@ concurrency:
 env:
   GOLANGCI_LINT_VERSION: v2.15.0
   GOVULNCHECK_VERSION: v1.10.0
+  HELM_VERSION: v3.20.0
 
 jobs:
   validate:
@@ -54,6 +55,16 @@ jobs:
 
       - name: Vulnerability scan
         run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
+
+      - name: Helm chart
+        run: |
+          base="https://get.helm.sh"
+          archive="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSLO "${base}/${archive}"
+          curl -fsSL "${base}/${archive}.sha256sum" | sha256sum -c -
+          tar -xzf "${archive}" linux-amd64/helm
+          PATH="${PWD}/linux-amd64:${PATH}" scripts/helm-check.sh
+          rm -rf linux-amd64 "${archive}"
 
       - name: Build binaries
         run: make build

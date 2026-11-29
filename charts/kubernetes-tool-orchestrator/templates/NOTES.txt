@@ -1,0 +1,10 @@
+KTO tool API: {{ include "kto.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.ingress) }}
+
+The NetworkPolicy denies all traffic until you add networkPolicy.ingress and
+networkPolicy.egress rules for your runtime, DNS, providers and targets.
+{{- end }}
+
+Check readiness:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "kto.fullname" . }}
