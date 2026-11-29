@@ -63,3 +63,8 @@ their existing discovery path. Enable `batch_events_enabled` on the server for
 the NDJSON route. Prefetch uses existing authorized search and needs no new route;
 `prefetch_for_prompt(prompt)` searches with the user's own sentence, so the
 runtime can call it before its first model call without inventing queries.
+
+Pointed at a `durable-coordinator`, the client sends executions through
+receipts with idempotency keys on its own, so a write resent after a lost
+connection never runs twice; see
+[durable invocations](../../docs/features/durable-invocations.md#runtime-protocol).

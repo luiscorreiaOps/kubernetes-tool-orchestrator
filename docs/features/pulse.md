@@ -165,7 +165,7 @@ A probe:
 | `body` | `inference` only and required: a JSON body up to 4 KiB, sent with `Content-Type: application/json`. |
 | `expected_status` | `http` and `inference`: accepted status codes (default any 2xx). Otherwise 429 → `rate_limited`, 502/503/504 → `unavailable`, others → `error`. |
 | `expected_tools` | `mcp` only: tool names that must be listed (up to 64). Any missing → `degraded` (`missing_tools`). |
-| `headers` | Up to 8. Each is `{"file": "/path"}` (read on every probe, so rotated Secrets apply), optionally with `"prefix": "Bearer "`, or `{"value": "..."}` for non-secret values. Names that look like credentials (containing `auth`, `key`, `token`, `secret`, `cookie`, `pass`, `credential`, `signature`, `session`, `jwt`, or `bearer`) must use `file`. A header file must be a regular file of at most 4 KiB whose trimmed content has no control characters. Framing and protocol headers (`Host`, `Content-Type`, `Accept`, `Mcp-Session-Id`, and similar) are reserved. |
+| `headers` | Up to 8. Each is `{"file": "/path"}` (read on every probe, so rotated Secrets apply), optionally with `"prefix": "Bearer "`, `{"value": "..."}` for non-secret values, or `{"oauth2": {"token_url", "client_id", "client_secret_file", "scope"}}` for an application token (see below). Names that look like credentials (containing `auth`, `key`, `token`, `secret`, `cookie`, `pass`, `credential`, `signature`, `session`, `jwt`, or `bearer`) must use `file`. A header file must be a regular file of at most 4 KiB whose trimmed content has no control characters. Framing and protocol headers (`Host`, `Content-Type`, `Accept`, `Mcp-Session-Id`, and similar) are reserved. |
 | `interval_seconds` | 15–3600 (default 60); `inference` 300–3600 (default 300). A random jitter of up to 10% spreads probes. The first run is delayed by a random time of up to 15 seconds, or up to the whole interval for `inference`, so restarts and crash loops do not add billed calls. |
 | `timeout_seconds` | 1–10 (default 5). |
 | `allow_http` | Permits a plaintext `http://` URL, for in-cluster or local endpoints. |
@@ -235,6 +235,35 @@ similar):
            "body": {"model": "<model>", "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]},
            "headers": {"Authorization": {"file": "/var/run/secrets/llm/api-key", "prefix": "Bearer "}}}}
 ```
+
+**Model gateway with an application token**: when the runtime calls the model
+through a gateway with its own application token (OAuth 2.0 client
+credentials, for example from Okta or Entra ID), the probe can get the same
+kind of token and call the same URL the runtime uses, for example a Bedrock
+Converse stream behind the gateway. The client secret stays in a mounted file;
+the token is requested with the client credentials grant (HTTP Basic client
+authentication) through the outbound policy and cached until a minute before
+it expires:
+
+```json
+{"id": "chat-gateway", "kind": "llm", "accept_reports": true,
+ "probe": {"type": "inference", "url": "https://<gateway>/v2/model/<model-id>/converse-stream", "interval_seconds": 900,
+           "body": {"messages": [{"role": "user", "content": [{"text": "ping"}]}], "inferenceConfig": {"maxTokens": 1}},
+           "headers": {"Authorization": {"prefix": "Bearer ",
+                                         "oauth2": {"token_url": "https://<identity-provider>/oauth2/v1/token",
+                                                    "client_id": "<client-id>",
+                                                    "client_secret_file": "/var/run/secrets/gateway/client-secret",
+                                                    "scope": "<scope>"}},
+                       "user-id": {"value": "kto-probe"}}}}
+```
+
+Only the status code is checked; the streamed answer is read up to 64 KiB and
+discarded. The probe makes one billed call per interval and replica, so keep
+the interval long and `max_tokens`/`maxTokens` at 1. A token the identity
+provider refuses, or an invalid answer from it, fails the probe with cause
+`credential_token`; an unreadable secret file with `credential_file`. Use this
+only when the gateway accepts an application token for this call: a gateway
+that requires the end user's token cannot be probed this way.
 
 **Amazon Bedrock**: Pulse probes are not signed (only execution targets
 support `aws_sigv4`), so Pulse does not probe Bedrock directly. Configure the model as a resource with `accept_reports: true`
@@ -402,7 +431,7 @@ answers from its own view.
 
 A failed probe also sets `last_failure_cause` in the view: `timeout`,
 `connection`, `tls`, `proxy`, `egress_denied`, `credential_file`,
-`request_invalid`, or `http_<status>`. The cause is a fixed code, never error
+`credential_token`, `request_invalid`, or `http_<status>`. The cause is a fixed code, never error
 text, so an offline alert can say whether the proxy, a 403, or a timeout failed.
 
 Resource labels are operator-configured ids, at most 64 plus `orchestrator`, so

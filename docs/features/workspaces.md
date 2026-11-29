@@ -299,8 +299,14 @@ of the node's image store, check that the cached image is the one used.
 Keep the controller unable to modify those approvals. Verify the installed
 RuntimeClass's actual boundary; its name is not proof of isolation.
 
-The base denies all traffic. Add reviewed DNS/proxy egress rules in the
-environment overlay only when network commands are required. The proxy must
+The base denies all traffic (`workspace-deny-all`). When network commands are
+required, add `deploy/workspaces/egress-proxy.example.yaml` to the environment
+overlay with the proxy's own address and port: it opens only the proxy and
+cluster DNS to workspace pods. It is not in the base kustomization on purpose:
+without the proxy address it would only open DNS. A NetworkPolicy is enforced
+only when the network plugin enforces it (for example the Amazon VPC CNI with
+`enableNetworkPolicy=true`); confirm that a direct connection from a workspace
+pod fails before relying on it. The proxy must
 also deny metadata and unauthorized private destinations. Proxy environment
 variables alone do not stop a program from opening direct connections. No
 runtime/user/cloud credentials enter command environments. Filesystem, PID,

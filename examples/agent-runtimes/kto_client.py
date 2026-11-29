@@ -11,6 +11,8 @@ Standard library only; Python 3.10+.
 import json
 import decimal
 import math
+import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
@@ -20,6 +22,8 @@ MAX_TOOL_ROUNDS = 8  # the runtime owns the tool-iteration budget
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024  # never read an unbounded body
 MAX_ERROR_BYTES = 64 * 1024
 PULSE_TOOL = "tool_orchestrator_pulse"
+EXECUTE_TOOL = "tool_orchestrator_execute_tool"
+DURABLE_RESENDS = 2
 ROUTES = {
     "tool_orchestrator_search_tools": "/v1/search",
     "tool_orchestrator_execute_tool": "/v1/execute",
@@ -57,8 +61,12 @@ def _http_error(error):
 class KTOClient:
     """One client per user request; never share one between users or agents."""
 
-    def __init__(self, base_url, user_token, agent_id=None, session_id=None, timeout=30):
+    def __init__(self, base_url, user_token, agent_id=None, session_id=None, timeout=30, durable=None):
         self.base_url = base_url.rstrip("/")
+        # durable: None detects a durable coordinator on the first execution
+        # (it does not serve /v1/execute) and then sends every execution with an
+        # idempotency key; True always does; False never does.
+        self.durable = durable
         self.headers = {"Authorization": "Bearer " + user_token, "Content-Type": "application/json"}
         # The selected product agent and chat session. KTO passes them to your
         # identity service, which verifies the user may use them.
@@ -105,6 +113,17 @@ class KTOClient:
 
     def call(self, name, arguments):
         """Run one meta-tool call made by the model."""
+        if name == EXECUTE_TOOL and self.durable is not False:
+            if self.durable:
+                return self._execute_durable(arguments)
+            try:
+                return self._post(ROUTES[name], arguments)
+            except KTOError as error:
+                # Only a durable coordinator answers this; the call did not run.
+                if not str(error).startswith("inbox_request_unavailable:"):
+                    raise
+            self.durable = True
+            return self._execute_durable(arguments)
         if name in ROUTES:
             return self._post(ROUTES[name], arguments)
         if name == PULSE_TOOL:
@@ -192,6 +211,69 @@ class KTOClient:
         query = query.encode("utf-8", "ignore")[:1024].decode("utf-8", "ignore").strip()
         return self.prefetch_tools([query], limit) if query else []
 
+    # Durable invocations (server in durable-coordinator mode): a call the
+    # runtime may have to send again, such as a write after a lost connection,
+    # goes through a receipt bound to a stable key, so it never runs twice.
+    @staticmethod
+    def new_idempotency_key():
+        """A fresh key for one product tool call; keep it with that call."""
+        return f"{int(time.time())}.{secrets.token_urlsafe(32)}"
+
+    def invoke_durable(self, tool_id, version, arguments, idempotency_key):
+        """Run a call through a durable receipt; resend with the same key and arguments.
+
+        Returns the receipt: id, state (completed, pending, running,
+        indeterminate, ...), expires_at and, when completed, result. A
+        completed repeated call returns its recorded result without running
+        the tool again; changed arguments with the same key are a conflict.
+        """
+        if not isinstance(idempotency_key, str) or not _IDEMPOTENCY_KEY.fullmatch(idempotency_key):
+            raise KTOError("invalid_arguments: idempotency key must be <unix seconds>.<22-64 base64url characters>")
+        if not _bounded_text(tool_id, 256) or not _bounded_text(version, 128) or not isinstance(arguments, dict):
+            raise KTOError("invalid_arguments: tool_id, version and object arguments required")
+        headers = dict(self.headers, **{"Idempotency-Key": idempotency_key})
+        body = json.dumps({"tool_id": tool_id, "version": version, "arguments": arguments}).encode()
+        return self._send(urllib.request.Request(self.base_url + "/v1/invocations", data=body, headers=headers))
+
+    def _execute_durable(self, arguments):
+        """Run the model's execute call through a receipt with a fresh key.
+
+        A lost connection is resent with the same key (at most twice), which
+        can never run the tool a second time. A pending receipt is resumed
+        once. A completed call returns {"result": ...} like /v1/execute; any
+        other state returns the receipt so the runtime can poll or reconcile.
+        """
+        if not isinstance(arguments, dict):
+            raise KTOError("invalid_arguments: execute arguments must be an object")
+        key, attempt = self.new_idempotency_key(), 0
+        while True:
+            try:
+                receipt = self.invoke_durable(arguments.get("tool_id"), arguments.get("version"), arguments.get("arguments"), key)
+                break
+            except (urllib.error.URLError, OSError):
+                if attempt == DURABLE_RESENDS:
+                    raise KTOError("incomplete: connection lost; the outcome may be uncertain") from None
+                time.sleep(0.2 * (2 ** attempt))
+                attempt += 1
+        if isinstance(receipt, dict) and receipt.get("state") == "pending":
+            receipt = self.resume_invocation(receipt["id"])
+        if isinstance(receipt, dict) and receipt.get("state") == "completed":
+            return {"result": receipt.get("result")}
+        return {"receipt": receipt}
+
+    def invocation(self, receipt_id):
+        """The current state of one of this user's durable receipts."""
+        return self._send(urllib.request.Request(self._receipt_url(receipt_id), headers=self.headers))
+
+    def resume_invocation(self, receipt_id):
+        """Resume a pending receipt with the current authentication."""
+        return self._send(urllib.request.Request(self._receipt_url(receipt_id) + "/resume", data=b"{}", headers=self.headers))
+
+    def _receipt_url(self, receipt_id):
+        if not _bounded_text(receipt_id, 128) or not _RECEIPT_ID.fullmatch(receipt_id):
+            raise KTOError("invalid_arguments: invalid receipt id")
+        return self.base_url + "/v1/invocations/" + receipt_id
+
     # Pulse (when enabled): the runtime reports what it saw and asks before it
     # picks a model. KTO never calls or switches models itself.
     def pulse(self, group=None):
@@ -221,6 +303,10 @@ class KTOClient:
 
 MAX_BATCH_EVENT_BYTES = 128 * 1024
 MAX_BATCH_STREAM_BYTES = MAX_BATCH_EVENT_BYTES * 18
+
+
+_IDEMPOTENCY_KEY = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{22,64}")
+_RECEIPT_ID = re.compile(r"[a-f0-9]{64}")
 
 
 def _bounded_text(value, limit):
