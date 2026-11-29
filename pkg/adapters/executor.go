@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -52,6 +53,10 @@ type Target struct {
 	// AWS_IAM inbound authorization. Resolved tool credentials are still sent
 	// in CredentialHeaders.
 	AWSSigV4 *SigV4Target `json:"aws_sigv4,omitempty"`
+	// StreamResults hands an http target's result to the core as it arrives,
+	// so a large result's first page returns before the whole body (requires
+	// large results; the body must still be one JSON document).
+	StreamResults bool `json:"stream_results,omitempty"`
 	// SessionPool optionally reuses initialized MCP sessions (mcp kind only).
 	SessionPool *SessionPool `json:"session_pool,omitempty"`
 	// protocolVersion is the MCP version negotiated for one call.
@@ -156,6 +161,9 @@ func normalizeTarget(id string, t Target) (Target, error) {
 	if t.AWSSigV4 != nil && (t.Kind == targetKindToolOrchestrator || !strings.HasPrefix(t.URL, "https://") || !awssig.ValidScope(t.AWSSigV4.Service, t.AWSSigV4.Region)) {
 		return t, fmt.Errorf("aws_sigv4 needs an https http or mcp target, a service and a region")
 	}
+	if t.StreamResults && t.Kind != targetKindHTTP {
+		return t, fmt.Errorf("stream_results is limited to http targets")
+	}
 	if !validSessionPool(t.Kind, t.SessionPool) {
 		return t, fmt.Errorf("session_pool needs an mcp target, max_sessions 1-1024 and idle_seconds <= max_age_seconds <= 3600")
 	}
@@ -181,23 +189,11 @@ func knownTargetKind(kind string) bool {
 }
 
 func (x *ProxyExecutor) do(ctx context.Context, s orchestrator.Subject, t Target, credential, session, method string, payload any) ([]byte, string, error) {
-	req, body, e := newTargetRequest(ctx, s, t, credential, session, method, payload)
+	resp, e := x.send(ctx, s, t, credential, session, method, payload)
 	if e != nil {
 		return nil, "", e
-	}
-	if e = x.sign(ctx, req, body, t); e != nil {
-		return nil, "", e
-	}
-	resp, e := x.client.Do(req)
-	if e != nil {
-		return nil, "", orchestrator.DownstreamError("unavailable", "downstream connection failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		// The status tells pulse whether the target failed or rejected the
-		// caller's own request; the audit reason stays downstream_rejected.
-		return nil, "", orchestrator.WithDownstreamStatus(resp.StatusCode, orchestrator.DownstreamError(orchestrator.ReasonDownstreamRejected, "downstream rejected request"))
-	}
 	if method == http.MethodDelete {
 		return nil, "", nil
 	}
@@ -206,6 +202,28 @@ func (x *ProxyExecutor) do(ctx context.Context, s orchestrator.Subject, t Target
 		return nil, "", e
 	}
 	return b, resp.Header.Get(mcpSessionHeader), nil
+}
+
+// send returns a successful response with its body unread.
+func (x *ProxyExecutor) send(ctx context.Context, s orchestrator.Subject, t Target, credential, session, method string, payload any) (*http.Response, error) {
+	req, body, e := newTargetRequest(ctx, s, t, credential, session, method, payload)
+	if e != nil {
+		return nil, e
+	}
+	if e = x.sign(ctx, req, body, t); e != nil {
+		return nil, e
+	}
+	resp, e := x.client.Do(req)
+	if e != nil {
+		return nil, orchestrator.DownstreamError("unavailable", "downstream connection failed")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_ = resp.Body.Close()
+		// The status tells pulse whether the target failed or rejected the
+		// caller's own request; the audit reason stays downstream_rejected.
+		return nil, orchestrator.WithDownstreamStatus(resp.StatusCode, orchestrator.DownstreamError(orchestrator.ReasonDownstreamRejected, "downstream rejected request"))
+	}
+	return resp, nil
 }
 
 // newTargetRequest builds one request to an allowlisted target with the
@@ -336,6 +354,45 @@ func (x *ProxyExecutor) Execute(ctx context.Context, s orchestrator.Subject, d o
 	default:
 		return x.executeMCP(ctx, s, t, d, args, credential)
 	}
+}
+
+// StreamsResults reports whether a target's results may be streamed.
+func (x *ProxyExecutor) StreamsResults(target string) bool {
+	return x.targets[target].StreamResults
+}
+
+// ExecuteStream sends an http call and returns its body unread. The target's
+// concurrency slot is held until the body is closed.
+func (x *ProxyExecutor) ExecuteStream(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, args json.RawMessage, credential string) (io.ReadCloser, error) {
+	t, ok := x.targets[d.Target]
+	if !ok || !t.StreamResults {
+		return nil, fmt.Errorf("target not allowlisted for streaming")
+	}
+	select {
+	case x.slots[d.Target] <- struct{}{}:
+	default:
+		return nil, &orchestrator.Error{Code: "overloaded", Message: "execution target capacity reached"}
+	}
+	release := func() { <-x.slots[d.Target] }
+	resp, e := x.send(ctx, s, t, credential, "", http.MethodPost, map[string]any{"name": d.RemoteName, "arguments": args})
+	if e != nil {
+		release()
+		return nil, e
+	}
+	return &slotBody{ReadCloser: resp.Body, release: release}, nil
+}
+
+// slotBody frees the target slot once, when the body is closed.
+type slotBody struct {
+	io.ReadCloser
+	release func()
+	once    sync.Once
+}
+
+func (b *slotBody) Close() error {
+	e := b.ReadCloser.Close()
+	b.once.Do(b.release)
+	return e
 }
 
 func (x *ProxyExecutor) executeToolOrchestrator(ctx context.Context, s orchestrator.Subject, t Target, d orchestrator.Definition, args json.RawMessage, credential string) (json.RawMessage, error) {

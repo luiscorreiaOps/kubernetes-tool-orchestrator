@@ -76,6 +76,41 @@ It applies to HTTP, MCP, and forwarded CLI targets in `tool-api` mode. Without
 The response has `content` (or `matches`), `offset`, `next_offset`,
 `total_bytes`, and `complete`.
 
+## Streamed results (optional)
+
+For an `http` target with `"stream_results": true`, KTO reads the result body
+as it arrives instead of waiting for all of it. A result that ends within the
+inline budget, or before its first redaction window, is answered exactly as
+above. A longer one returns its first page as soon as that text is redacted:
+
+```json
+{"large_result": {"result_ref": "kr1_...", "total_bytes": 32768, "pending": true,
+  "preview": "...", "next_offset": 8192, "...": "..."}}
+```
+
+While `pending` is true, `total_bytes` is the text redacted so far and grows;
+pages and searches cover only that text and report `complete: false`. Read
+again from `next_offset` until a page reports `complete: true`.
+
+- Only redacted text is published. The stream is redacted with the same
+  windows and overlap as a whole result (byte-for-byte the same output), so a
+  value that crosses a network chunk or window boundary is still redacted.
+  A window is published only once its overlap has arrived.
+- The body must still be one JSON document of at most `max_bytes`; this is
+  checked as it arrives without keeping a second copy. Storage for `max_bytes`
+  is reserved against the quotas when streaming starts and released to the real
+  size at the end.
+- The stream ends at the call's deadline, on revocation (`revocation_check_seconds`)
+  or when the stored result is evicted. Leaving before the first page cancels it.
+  The target's concurrency slot is held until the body is read.
+- A stream that fails after its first page (invalid or oversized document,
+  connection loss, deadline, revocation, eviction) keeps no content: reads
+  return `execution_failed` ("the rest of this result failed after its first
+  page; run the tool again"). Each stream ends with a `large-result-stream`
+  audit event (`outcome`, `error_reason`, `result_bytes`).
+- At most 32 streams run in the background per replica; beyond that a result
+  is read whole before the call returns, as without streaming.
+
 ## Security
 
 - A reference is readable only by the same tenant, user, agent, and session, and

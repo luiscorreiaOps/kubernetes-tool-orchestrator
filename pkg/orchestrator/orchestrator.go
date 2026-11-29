@@ -690,6 +690,9 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e := c.checkToolFlags(ctx, s, d.Entry); e != nil {
 		return nil, e
 	}
+	if streamer, ok := c.resultStreamer(d.Target); ok {
+		return c.executeStreaming(ctx, s, d, args, credential, streamer)
+	}
 	started := time.Now()
 	dispatch, unwatch := c.watchRevocation(ctx, s, d)
 	output, e := c.options.Executor.Execute(dispatch, s, d, args, credential)
