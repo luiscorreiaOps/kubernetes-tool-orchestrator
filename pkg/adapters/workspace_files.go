@@ -95,7 +95,7 @@ func (k *KubernetesCLI) transferWorkspace(ctx context.Context, s orchestrator.Su
 	switch {
 	case err != nil && orchestrator.Code(err) == "invalid_arguments":
 		return err
-	case err != nil && ctx.Err() != nil:
+	case err != nil && deadlinePassed(ctx):
 		return &orchestrator.Error{Code: "timeout", Message: "workspace transfer deadline reached"}
 	case err != nil:
 		return &orchestrator.Error{Code: "unavailable", Message: "workspace transfer interrupted"}

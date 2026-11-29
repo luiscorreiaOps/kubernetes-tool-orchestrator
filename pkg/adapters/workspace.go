@@ -266,7 +266,7 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 		defer cancel()
 		_, _, _ = k.api(cleanup, "DELETE", "/"+pod.Metadata.Name, map[string]any{"preconditions": map[string]string{"uid": pod.Metadata.UID}})
 		k.metrics.discarded.Add(1)
-		if ctx.Err() != nil {
+		if deadlinePassed(ctx) {
 			return nil, &orchestrator.Error{Code: "timeout", Message: "workspace execution deadline reached"}
 		}
 		return nil, orchestrator.DownstreamError(orchestrator.ReasonInvalidResult, "workspace execution indeterminate")
