@@ -24,6 +24,9 @@ func Program(ctx context.Context, args []string, directory string, input io.Read
 		<-lease.Done()
 		return 0
 	}
+	if isTransfer(args) {
+		return transfer(args, directory, input, output)
+	}
 	if len(args) != 1 || args[0] != "--request" {
 		return 64
 	}
