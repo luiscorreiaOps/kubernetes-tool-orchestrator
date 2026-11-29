@@ -1,6 +1,6 @@
 # Optional externally managed CLI Jobs
 
-Status: native CLI backend implemented; validation in progress. Live cluster validation is separate from
+Status: native CLI backend implemented. Live cluster validation is separate from
 local protocol, concurrency, fault-injection, schema, and admission checks.
 
 ## Execution contract

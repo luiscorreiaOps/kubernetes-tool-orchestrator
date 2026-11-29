@@ -1,6 +1,7 @@
 # ADR 0004: Optional Kubernetes catalog controller
 
-Status: accepted design; implementation and cluster validation required.
+Status: implemented (`registry.kind: kubernetes`, `deploy/operator`); cluster
+validation required. Status updates on the resources are not implemented.
 
 The default service must work without CRDs, Kubernetes API credentials, or an
 Operator. An explicitly enabled Kubernetes registry provider reconciles
@@ -27,8 +28,7 @@ fallback registry. Invalid individual resources are quarantined so healthy tools
 remain usable; duplicate IDs quarantine every conflicting definition. Missing or
 disabled policies prevent their dependent definitions from being served. Definition deletion and
 policy restriction must change the effective binding revision. Namespace-scoped
-permissions are limited to reading these resources and, if implemented, updating
-their status. The controller must not gain Secret, pod, Job, or cloud privileges.
+permissions are limited to reading these resources (no status updates). The controller must not gain Secret, pod, Job, or cloud privileges.
 
 This catalog controller is separate from isolated execution and Job management.
 Automatic Job selection requires an operator-declared execution profile,

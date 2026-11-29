@@ -60,7 +60,7 @@ invocation ID or alter the verified Subject.
   Their service credential and runtime proof remain independently verified.
 - HTTP/MCP targets receive it only with `propagate_trace_context: true`. Each
   protocol request uses the logical invocation as its parent; KTO does not
-  create/export a separate transport span per request in this increment.
+  create or export a separate transport span per request.
 - Trace headers are reserved and cannot be configured as credential headers.
   Enabling correlation does not forward the runtime proof or service token to
   an ordinary tool target.

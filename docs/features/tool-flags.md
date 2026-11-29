@@ -6,8 +6,7 @@ catalog pauses and negative resource policies still win over an enabled flag.
 This works independently of a memory, HTTP or Kubernetes registry, through the
 shared Core used by API/MCP, CLI controllers, tasks and durable dispatch.
 
-Flags are implemented now. The native secrets broker remains a separate future
-feature; flags neither retrieve secrets nor make credentials visible to models.
+Flags neither retrieve secrets nor make credentials visible to models.
 
 ## Configure a source
 
@@ -237,7 +236,7 @@ A canary pairs a cohort flag with two versions of a tool served by your
 registry:
 
 1. Publish the new version to the registry for the canary cohort only (for
-   example a `percent` cohort rule on the new tool ID or, with one tool ID, a
+   example a cohort rule with `rollout_basis_points` on the new tool ID or, with one tool ID, a
    registry that serves the new definition to that cohort).
 2. Watch `tool_orchestrator_tool_executions_total` by `version`. The reference
    alert `ToolOrchestratorToolVersionsDiverge` fires when two versions of a

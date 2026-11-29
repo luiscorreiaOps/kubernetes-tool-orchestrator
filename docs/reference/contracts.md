@@ -23,7 +23,7 @@ are private trusted integrations, not public model endpoints.
 | `PUT`/`GET /v1/workspace/files` | `tool_id`, `version`, `path` query; raw body with `Content-Length` for `PUT` | Store, return or list files of the chat's workspace (CLI controller with `allow_files`); see [file transfer](../features/workspaces.md#file-transfer-api-attachments-and-generated-files) |
 | `GET /v1/pulse` | Optional `group` query parameter | Resource health, group and MCP aggregates (when `pulse` is enabled) |
 | `GET /v1/pulse/recommend` | `group` query parameter | Recommended member of a fallback group and member states |
-| `POST /v1/pulse/report` | 1–32 `samples` of `resource_id`, `outcome`, `latency_ms`, optional `observed_at` | `accepted` count |
+| `POST /v1/pulse/report` | 1–32 `samples` of `resource_id`, `outcome`, `latency_ms`, optional `observed_at`, `input_tokens`, `output_tokens`, `cost_micros` | `accepted` count |
 | `POST /mcp` | JSON-RPC 2.0 | JSON-response MCP meta-tool facade |
 
 Tool-call bodies cannot contain tenant, actor, agent, session ownership, routes,
@@ -56,6 +56,7 @@ The HTTP registry provider uses authenticated POST requests:
 | `/internet-policy` | Verified Subject and delegation | Entire current scoped policy `chain`, `verified: true` |
 | `/internet-guardrail` | Current policy chain, stage, bounded text | `allowed`, `public_data`, `external_disclosure_approved` |
 | `/storage-capability` | Verified administrative proof, exact scope/key/method and ceilings | Bound expiring S3-compatible/Azure/GCS GET/PUT capability |
+| `/workspace-snapshot-capability` | Service credential only (no runtime proof); `scope`, `key` (`ws-*`/`wsx-*`), `method` `GET` or `PUT`, `maximum_bytes` | Same capability, for [durable workspace](../features/workspaces.md#durable-workspaces-optional) snapshots |
 
 The integrating services must implement these contracts; pointing the adapter
 directly at an unrelated cloud API will not work. Protect service credentials and
@@ -100,4 +101,5 @@ Optional `trace_context` adds `X-Tool-Trace-ID` to authenticated responses and
 bounded correlation IDs to execution events. Incoming trust and target
 propagation are explicit; arbitrary baggage and tracestate are not forwarded.
 See [the supported privacy profile and its limits](../operations/trace-context.md).
-This is log correlation and propagation, not an SDK span exporter.
+This is log correlation and propagation without a tracing SDK; optional span
+export is described in [observability](../operations/observability.md#span-export-otlp).

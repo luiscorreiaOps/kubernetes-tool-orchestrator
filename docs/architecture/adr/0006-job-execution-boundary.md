@@ -45,8 +45,9 @@ must never become an implicit retry mechanism for a non-idempotent tool.
 ## Consequences
 
 Ordinary tool calls retain the existing Pod/HTTP/MCP execution paths by default.
-Automatic general placement, independently networked Job workers, and a reusable
-CLI warm-worker pool remain pending. Optional CLI Jobs preserve offline isolation.
+Automatic general placement, independently networked Job workers, and a
+multi-use CLI worker pool remain pending (single-use warm session pods exist; see
+[warm sessions](../../features/warm-sessions.md)). Optional CLI Jobs preserve offline isolation.
 The durable invocation coordinator protects runtime retries at its own boundary;
 its journal does not deduplicate execution attempts created inside a Job worker.
 

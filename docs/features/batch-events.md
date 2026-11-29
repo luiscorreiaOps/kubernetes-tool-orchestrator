@@ -1,8 +1,8 @@
 # Batch results as they complete
 
 Enable `"batch_events_enabled": true` in the service configuration to expose
-`POST /v1/execute-batch/events`. It is disabled by default (404 after the usual
-request authentication). Existing ordered `/v1/execute-batch` and MCP contracts
+`POST /v1/execute-batch/events`. It is disabled by default (a plain-text 404 after
+the usual request authentication). Existing ordered `/v1/execute-batch` and MCP contracts
 remain available. This is an HTTP NDJSON stream of complete protected results;
 it is not token streaming, result paging, an MCP session, a durable receipt or
 a guarantee of atomic execution.

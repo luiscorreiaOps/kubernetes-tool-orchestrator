@@ -197,7 +197,7 @@ To call CLI tools through the API, add a `toolorchestrator` target with
 ## Checklist
 
 - [ ] The description says when to use the tool; search ranks by it.
-- [ ] The input schema is inline (no remote `$ref`) and as strict as possible.
+- [ ] The input schema is inline (no `$ref`, `$defs` or `$id`) and as strict as possible.
 - [ ] The tool checks access to its own records.
 - [ ] The tool answers within `timeout_seconds`, or large results are enabled.
 - [ ] Credentials use `secret_ref`, never a value in the definition.

@@ -256,4 +256,4 @@ spec:
             severity: warning
           annotations:
             summary: Durable workspace snapshots are failing.
-            description: The CLI controller in {{ $labels.namespace }} could not save or restore workspace snapshots, so chats resume with empty workspaces. Check object storage, the storage capability and max_snapshot_bytes.
+            description: The CLI controller in {{ $labels.namespace }} could not save or restore workspace snapshots, so chats may resume with an older or empty workspace, or without handoff copies. Check object storage, the storage capability and max_snapshot_bytes.

@@ -65,7 +65,7 @@ can delay the result by at most one second while output is drained.
 Independent sandbox validation must also cover detached processes and PID
 limits; process-group cleanup alone is not a hostile-code confinement boundary.
 Without `workspace.durable`, files disappear with the pod; with it, they
-survive idle eviction (see below). Neither mode recovers files after node loss
+survive idle or lifetime eviction (see below). Neither mode recovers files after node loss
 or a pod killed before reclaim.
 
 ## Command and file protocol
@@ -111,10 +111,12 @@ runtime to reach the controller Service in the network policy.
 
 | Request | Effect |
 | --- | --- |
-| `PUT /v1/workspace/files?tool_id=<id>&version=<v>&path=<relative path>` | Store the request body as a new file. `Content-Length` is required (411 otherwise) and must not exceed `workspace.max_file_bytes` (413). Parent directories are created. |
+| `PUT /v1/workspace/files?tool_id=<id>&version=<v>&path=<relative path>` | Store the request body as a new file: `201` with `{"path","bytes"}`. `Content-Length` is required (411 otherwise) and must not exceed `workspace.max_file_bytes` (413). Parent directories are created. |
 | `GET /v1/workspace/files?tool_id=<id>&version=<v>&path=<relative path>` | Return the file bytes (`application/octet-stream`, exact `Content-Length`). |
 | `GET /v1/workspace/files?tool_id=<id>&version=<v>` | List regular files: `{"entries":[{"path":"out/report.pptx","bytes":48213}],"truncated":false}` (at most 256 entries, 8 directory levels). |
 
+`path` is relative, at most 256 bytes. Without `workspace.allow_files`, or for
+a tool that is not a workspace skill, every route returns `403 forbidden`.
 `tool_id` and `version` name the bound workspace tool, as in an execution; the
 transfer reaches the same pod as that chat's commands and waits for its
 command lock. Authorization is the execution path: current binding and version,
@@ -140,13 +142,21 @@ path or content.
 
 ## Durable workspaces (optional)
 
-`workspace.durable` keeps a chat's files across idle eviction. When the
-reconciler reclaims an idle pod it takes the command Lease (so no command is
-running), archives `/workspace` (regular files and directories only; links,
-devices and `.handoff/` are skipped), encrypts the archive with AES-256-GCM and
-stores it in private object storage through the storage capability. The next
-session with the same tenant, user, agent and chat restores it into the new pod
-before the first command.
+`workspace.durable` keeps a chat's files when its pod is reclaimed (idle or
+lifetime expiry). The reconciler takes the command Lease (so no command is
+running), archives `/workspace` (regular files and directories only, at most
+4096 entries; links, devices, `.handoff/` and anything 16 or more directories
+deep are skipped), encrypts the archive with AES-256-GCM and stores it in
+private object storage. The next session with the same tenant, user, agent and
+chat restores it into the new pod before the first command.
+
+The controller requests each object capability from
+`POST <capability_endpoint>/workspace-snapshot-capability` with its service
+credential only (`capability_token_env`), since saves run in the background
+without a user. The request carries `scope`, `key`, `method` (`GET` or `PUT`)
+and `maximum_bytes`; the answer is the capability described in
+[storage](storage.md). Grant this service identity only `GET` and `PUT` of
+`ws-*` and `wsx-*` keys in the configured scope.
 
 ```json
 "workspace": {
@@ -166,21 +176,26 @@ before the first command.
 | Field | Meaning |
 |---|---|
 | `key_file` | Exactly 32 bytes, readable only by its owner (mode 0600 or stricter). The controller does not start with a missing, short or group/world-readable key. |
-| `provider`, `scope`, `allowed_hosts`, `capability_endpoint`, `capability_token_env`, `outbound` | Same object-storage contract as large results. |
-| `max_snapshot_bytes` | Uncompressed content limit per workspace, default 16 MiB, at most 64 MiB. A larger workspace is not saved (`save_failed`) and the pod is still reclaimed. |
-| `handoff` | A new session of another agent in the same chat also receives read-only copies (mode 0400) of up to 3 earlier agents' snapshots under `.handoff/<agent-tag>/`. Copies are never archived again. |
+| `provider`, `scope`, `allowed_hosts`, `capability_endpoint`, `capability_token_env`, `outbound` | Object storage as in [storage](storage.md): provider `s3`, `azure` or `gcs`, at most eight HTTPS hosts; `outbound` applies the proxy and CA policy. |
+| `max_snapshot_bytes` | Uncompressed content limit per workspace, default 16 MiB, at most 64 MiB. A larger workspace, or one with more than 4096 entries, is not saved (`save_failed`). |
+| `handoff` | A new session of another agent of the same user in the same chat also receives read-only copies (mode 0400) of up to 3 earlier agents' snapshots under `.handoff/<agent-tag>/`. Copies are never archived again. |
 
 Object names are derived digests (`ws-<hash>`), never tenant, user, chat or
 file names. A snapshot is written as chunks under a fresh generation and then a
 manifest with the SHA-256 of the archive, so an interrupted save never mixes
 with the previous snapshot; a manifest or chunk that fails decryption or the
-integrity check is ignored and the session starts empty. The encryption binds
+integrity check is not restored (`restore_failed`) and the session starts empty. The encryption binds
 each object to its name, so objects cannot be swapped between workspaces.
 
-Storage failures never block a call: a failed save still reclaims the pod, and
-a failed restore leaves an empty workspace. Both are counted in
-`tool_orchestrator_workspace_snapshots_total{event}` (`saved`, `save_failed`,
-`restored`, `handoff`, `restore_failed`). Retention is the bucket lifecycle
+Storage failures never block a call: a failed save still reclaims the pod (the
+next session gets the previous snapshot, if any), and a failed restore leaves
+the workspace empty or without a handoff copy. Storage, integrity and extraction
+failures are counted in `tool_orchestrator_workspace_snapshots_total{event}`
+(`saved`, `save_failed`, `restored`, `handoff`, `restore_failed`); a workspace
+never saved is not a failure. Object storage serves two operations at a time
+per controller and fails a third at once instead of queueing, so bursts of
+restores can count as `restore_failed`. With durable workspaces a reconcile
+round may take up to 2 minutes (5 seconds otherwise). Retention is the bucket lifecycle
 policy; set it to the period chats may be resumed. Rotating `key_file` makes
 earlier snapshots unreadable (sessions start empty).
 
