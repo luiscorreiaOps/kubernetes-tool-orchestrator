@@ -193,6 +193,8 @@ type HeaderValue struct {
 	File   string `json:"file,omitempty"`
 	Value  string `json:"value,omitempty"`
 	Prefix string `json:"prefix,omitempty"`
+	// OAuth2 obtains the value as an application token (client credentials).
+	OAuth2 *OAuth2ClientCredentials `json:"oauth2,omitempty"`
 }
 
 // GroupConfig lists resources in preference order.
@@ -408,8 +410,17 @@ func validateHeaders(id string, headers map[string]HeaderValue) error {
 }
 
 func validateHeaderValue(id, name string, value HeaderValue) error {
-	if (value.File == "") == (value.Value == "") || len(value.Prefix) > 32 || len(value.Value) > 256 || hasControl(value.Value+value.Prefix) {
-		return configError("resource %q probe header %q needs exactly one of file or value", id, name)
+	sources := 0
+	for _, set := range []bool{value.File != "", value.Value != "", value.OAuth2 != nil} {
+		if set {
+			sources++
+		}
+	}
+	if sources != 1 || len(value.Prefix) > 32 || len(value.Value) > 256 || hasControl(value.Value+value.Prefix) {
+		return configError("resource %q probe header %q needs exactly one of file, value or oauth2", id, name)
+	}
+	if value.OAuth2 != nil && !validOAuth2(value.OAuth2) {
+		return configError("resource %q probe header %q oauth2 needs an https token_url, client_id and client_secret_file", id, name)
 	}
 	if value.Value != "" && sensitiveName(name) {
 		return configError("resource %q probe header %q looks like a credential; read it from a mounted file", id, name)

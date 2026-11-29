@@ -55,7 +55,7 @@ func TestHeaderFileRejectsControlCharacters(t *testing.T) {
 		if e := os.WriteFile(path, []byte(content), 0o600); e != nil {
 			t.Fatal(e)
 		}
-		if _, e := r.prober.headers(map[string]HeaderValue{"Authorization": {File: path}}); e == nil {
+		if _, e := r.prober.headers(t.Context(), map[string]HeaderValue{"Authorization": {File: path}}); e == nil {
 			t.Fatalf("accepted %q", content)
 		}
 	}

@@ -118,6 +118,19 @@ cannot accidentally bypass its persistence boundary.
 
 ## Runtime protocol
 
+The reference client (`examples/agent-runtimes/kto_client.py`) does this by
+default: its first `tool_orchestrator_execute_tool` call to a durable
+coordinator is answered `inbox_request_unavailable` (the coordinator does not
+serve `/v1/execute`, so nothing ran), and from then on every execution goes
+through `POST /v1/invocations` with a fresh key. A lost connection is resent
+with the same key at most twice, so the tool never runs twice; a `pending`
+receipt is resumed once; a completed call returns `{"result": ...}` as
+`/v1/execute` does, and any other state returns `{"receipt": ...}` for the
+runtime to poll or reconcile. Against an ordinary `tool-api` server nothing
+changes. `KTOClient(..., durable=True)` skips the detection and
+`durable=False` turns it off; `invoke_durable`, `invocation` and
+`resume_invocation` are available for runtimes that manage keys themselves.
+
 1. Generate one key for each product tool call and retain it with that call.
    Format: `<UTC Unix seconds>.<22–64 base64url characters>`. Use cryptographic
    randomness; do not let model text generate keys or owners. Reuse the exact
