@@ -365,3 +365,20 @@ func TestCachedFlagDenialDoesNotConsumeDispatchApproval(t *testing.T) {
 		t.Fatal(err, count.Load(), approvals.Load())
 	}
 }
+
+func TestFlagDecisionJSONRejectsAmbiguousIntegrationReplies(t *testing.T) {
+	for _, raw := range []string{`{"allowed":false,"allowed":true}`, `{"unknown":true}`, `{"allowed":"true"}`, `[]`, strings.Repeat(" ", 4097)} {
+		var decision ToolFlagDecision
+		if json.Unmarshal([]byte(raw), &decision) == nil {
+			t.Fatal("invalid decision accepted", raw[:min(len(raw), 120)])
+		}
+	}
+	raw, err := json.Marshal(enabledFlag())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decision ToolFlagDecision
+	if err = json.Unmarshal(raw, &decision); err != nil || !decision.Allowed || decision.Revision != "release-1" {
+		t.Fatal(decision, err)
+	}
+}

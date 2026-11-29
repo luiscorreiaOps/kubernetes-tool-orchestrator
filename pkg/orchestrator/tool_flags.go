@@ -1,7 +1,11 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
 	"time"
 )
 
@@ -57,5 +61,22 @@ func (c *Core) checkToolFlags(ctx context.Context, s Subject, e Entry) error {
 		return staged(ctx, StageAuthorization, &Error{Code: codeUnavailable, Message: "tool availability unavailable", Reason: "feature_flag_unavailable"})
 	}
 	c.flagAllowed.Add(1)
+	return nil
+}
+
+// An integration decision is a small closed envelope. In particular a duplicate
+// allowed/revision field must not depend on a decoder's last-value behavior.
+func (d *ToolFlagDecision) UnmarshalJSON(raw []byte) error {
+	if _, err := jsonlimit.Decode(raw, jsonlimit.Limits{Bytes: 4096, Depth: 2, Nodes: 16, Collection: 8, NumberBytes: 128, Exponent: 1024}); err != nil {
+		return fmt.Errorf("invalid bounded flag decision")
+	}
+	type decision ToolFlagDecision
+	var parsed decision
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&parsed) != nil {
+		return fmt.Errorf("invalid flag decision fields")
+	}
+	*d = ToolFlagDecision(parsed)
 	return nil
 }
