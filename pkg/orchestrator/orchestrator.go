@@ -548,7 +548,7 @@ func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subjec
 	}
 	c.record(outcome, time.Since(started))
 	if trace.target != "" {
-		c.toolMetrics.record(AuditID(call.ToolID), trace.target, outcome, time.Since(started))
+		c.toolMetrics.record(AuditID(call.ToolID), trace.target, AuditID(call.Version), outcome, time.Since(started))
 	}
 	if c.options.Observer != nil {
 		taskID, parentTaskID := taskAuditIDs(ctx)

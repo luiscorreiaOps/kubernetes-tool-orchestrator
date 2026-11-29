@@ -220,6 +220,27 @@ spec:
           annotations:
             summary: Tool feature flag decisions are unavailable.
             description: The flag source in {{ $labels.namespace }} failed or expired; flag-controlled tools are denied until it recovers (fail closed).
+        - alert: ToolOrchestratorToolVersionsDiverge
+          expr: |
+            (
+              max by (namespace, tool) (
+                sum by (namespace, tool, version) (rate(tool_orchestrator_tool_executions_total{outcome=~"execution_failed|timeout|unavailable"}[15m]))
+                /
+                sum by (namespace, tool, version) (rate(tool_orchestrator_tool_executions_total[15m]))
+              )
+              -
+              min by (namespace, tool) (
+                sum by (namespace, tool, version) (rate(tool_orchestrator_tool_executions_total{outcome=~"execution_failed|timeout|unavailable"}[15m]))
+                /
+                sum by (namespace, tool, version) (rate(tool_orchestrator_tool_executions_total[15m]))
+              )
+            ) > 0.1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Two versions of a tool have different failure rates.
+            description: "Versions of {{ $labels.tool }} in {{ $labels.namespace }} differ by more than 10 points in target failures. If a canary is the worse version, roll it back (feature flag cohort or registry); if it is better, promote it."
     - name: tool-orchestrator.workspace
       rules:
         - alert: ToolOrchestratorWorkspaceCleanupFailures

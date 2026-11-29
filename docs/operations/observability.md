@@ -11,8 +11,8 @@ identity; do not expose it on a public ingress.
 | --- | --- |
 | `tool_orchestrator_execution_attempts_total{outcome}` | Attempts split by a fixed set of 12 outcomes |
 | `tool_orchestrator_execution_duration_seconds` | Aggregate execution-duration histogram |
-| `tool_orchestrator_tool_executions_total{tool,target,outcome}` | Executions per authorized tool and target alias. Only tools that passed authorization become labels; beyond 256 tools the rest share `tool="other"` |
-| `tool_orchestrator_tool_execution_duration_seconds{tool,target}` | Duration histogram per authorized tool, same bound |
+| `tool_orchestrator_tool_executions_total{tool,target,version,outcome}` | Executions per authorized tool, target alias and version. Only tools that passed authorization become labels; beyond 256 tools the rest share `tool="other"`, and beyond 4 versions of a tool the rest share `version="other"` |
+| `tool_orchestrator_tool_execution_duration_seconds{tool,target,version}` | Duration histogram per authorized tool and version, same bounds |
 | `tool_orchestrator_catalog_tools{state}`, `tool_orchestrator_catalog_ready`, `tool_orchestrator_catalog_revision_changes_total`, `tool_orchestrator_catalog_unavailable_total` | Kubernetes catalog: served and quarantined definitions, readiness, revision changes and failed reconciliations |
 | `tool_orchestrator_workspace_sessions_total{event}`, `tool_orchestrator_workspace_cleanup_failures_total`, `tool_orchestrator_workspace_transfer_bytes_total{direction}` | CLI controller workspaces: sessions `created`, `reused`, `reclaimed`, `discarded`; cleanup failures; uploaded and downloaded bytes |
 | `tool_orchestrator_tool_flag_checks_total{outcome}` | Fixed `allowed`, `denied`, `unavailable` checks; no tool/cohort labels. See [tool flags](../features/tool-flags.md). |

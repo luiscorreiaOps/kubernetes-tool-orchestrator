@@ -24,10 +24,10 @@ func TestSearchRanksReliableToolsFirstWhenEnabled(t *testing.T) {
 	search := func(rank bool) string {
 		c := fixture(t, registry, func(o *Options) { o.RankByOutcomes = rank })
 		for range 3 {
-			c.toolMetrics.record(AuditID(flaky.ID), "worker", "execution_failed", time.Millisecond)
+			c.toolMetrics.record(AuditID(flaky.ID), "worker", "1", "execution_failed", time.Millisecond)
 		}
-		c.toolMetrics.record(AuditID(flaky.ID), "worker", codeInvalidArguments, time.Millisecond)
-		c.toolMetrics.record(AuditID(steady.ID), "worker", "ok", time.Millisecond)
+		c.toolMetrics.record(AuditID(flaky.ID), "worker", "1", codeInvalidArguments, time.Millisecond)
+		c.toolMetrics.record(AuditID(steady.ID), "worker", "1", "ok", time.Millisecond)
 		found, e := c.Search(context.Background(), subject, "monthly report", 2)
 		if e != nil || len(found) != 2 {
 			t.Fatal(found, e)
@@ -48,14 +48,14 @@ func TestReliabilityIgnoresCallerMistakes(t *testing.T) {
 		t.Fatal("unknown tool penalized")
 	}
 	for range 10 {
-		m.record("t", "w", codeInvalidArguments, time.Millisecond)
-		m.record("t", "w", codeForbidden, time.Millisecond)
+		m.record("t", "w", "1", codeInvalidArguments, time.Millisecond)
+		m.record("t", "w", "1", codeForbidden, time.Millisecond)
 	}
 	if m.reliability("t") != 1 {
 		t.Fatal("caller mistakes lowered reliability", m.reliability("t"))
 	}
-	m.record("t", "w", codeTimeout, time.Millisecond)
-	m.record("t", "w", codeUnavailable, time.Millisecond)
+	m.record("t", "w", "1", codeTimeout, time.Millisecond)
+	m.record("t", "w", "1", codeUnavailable, time.Millisecond)
 	if r := m.reliability("t"); r >= 1 || r < 0.5 {
 		t.Fatal(r)
 	}

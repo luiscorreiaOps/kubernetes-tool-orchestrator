@@ -230,3 +230,21 @@ Execution audit adds `feature_flag_revision`, with controlled reasons
 three fixed outcomes of `tool_orchestrator_tool_flag_checks_total`; they count
 checks rather than calls, without tenant/user/tool/cohort/rule labels. Denials
 before dispatch do not report a target failure to Pulse.
+
+## Canary rollout with version comparison
+
+A canary pairs a cohort flag with two versions of a tool served by your
+registry:
+
+1. Publish the new version to the registry for the canary cohort only (for
+   example a `percent` cohort rule on the new tool ID or, with one tool ID, a
+   registry that serves the new definition to that cohort).
+2. Watch `tool_orchestrator_tool_executions_total` by `version`. The reference
+   alert `ToolOrchestratorToolVersionsDiverge` fires when two versions of a
+   tool differ by more than 10 points in target failures for 15 minutes.
+3. Promote by widening the cohort (new flag revision) or roll back with
+   `catalog-admin flags apply` / the registry. Rollback creates a new revision
+   and never repeats calls; calls already dispatched finish.
+
+Promotion stays an operator decision: KTO compares and alerts but has no write
+path from the serving API to flags or the registry.

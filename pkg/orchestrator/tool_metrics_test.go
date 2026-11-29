@@ -26,10 +26,10 @@ func TestToolMetricsCountOnlyAuthorizedTools(t *testing.T) {
 	c.Metrics(&out)
 	text := out.String()
 	for _, want := range []string{
-		`tool_orchestrator_tool_executions_total{tool="id-a",target="worker",outcome="ok"} 1`,
-		`tool_orchestrator_tool_executions_total{tool="id-a",target="worker",outcome="invalid_arguments"} 1`,
-		`tool_orchestrator_tool_execution_duration_seconds_count{tool="id-a",target="worker"} 2`,
-		`tool_orchestrator_tool_execution_duration_seconds_bucket{tool="id-a",target="worker",le="+Inf"} 2`,
+		`tool_orchestrator_tool_executions_total{tool="id-a",target="worker",version="1",outcome="ok"} 1`,
+		`tool_orchestrator_tool_executions_total{tool="id-a",target="worker",version="1",outcome="invalid_arguments"} 1`,
+		`tool_orchestrator_tool_execution_duration_seconds_count{tool="id-a",target="worker",version="1"} 2`,
+		`tool_orchestrator_tool_execution_duration_seconds_bucket{tool="id-a",target="worker",version="1",le="+Inf"} 2`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatal("missing", want, text)
@@ -43,15 +43,26 @@ func TestToolMetricsCountOnlyAuthorizedTools(t *testing.T) {
 func TestToolMetricsBoundSeries(t *testing.T) {
 	m := newToolMetrics()
 	for i := range maxToolMetricSeries + 10 {
-		m.record("tool-"+strconv.Itoa(i), "target", "ok", time.Millisecond)
+		m.record("tool-"+strconv.Itoa(i), "target", "1", "ok", time.Millisecond)
 	}
-	m.record("tool-0", "target", "timeout", time.Minute)
-	if len(m.tools) != maxToolMetricSeries || m.series[[2]string{otherToolLabel, "target"}].count != 10 {
-		t.Fatal(len(m.tools), m.series[[2]string{otherToolLabel, "target"}])
+	m.record("tool-0", "target", "1", "timeout", time.Minute)
+	if len(m.tools) != maxToolMetricSeries || m.series[[3]string{otherToolLabel, "target", "1"}].count != 10 {
+		t.Fatal(len(m.tools), m.series[[3]string{otherToolLabel, "target", "1"}])
 	}
 	var out bytes.Buffer
 	m.write(&out)
-	if !strings.Contains(out.String(), `tool="other",target="target",outcome="ok"} 10`) || !strings.Contains(out.String(), `tool="tool-0",target="target",outcome="timeout"} 1`) {
+	if !strings.Contains(out.String(), `tool="other",target="target",version="1",outcome="ok"} 10`) || !strings.Contains(out.String(), `tool="tool-0",target="target",version="1",outcome="timeout"} 1`) {
 		t.Fatal(out.String()[:500])
+	}
+}
+
+func TestToolMetricsKeepCanaryVersionsComparable(t *testing.T) {
+	m := newToolMetrics()
+	for _, version := range []string{"1", "2", "3", "4", "5", "6"} {
+		m.record("tool", "target", version, "ok", time.Millisecond)
+	}
+	m.record("tool", "target", "2", "execution_failed", time.Millisecond)
+	if len(m.versions["tool"]) != maxToolVersions || m.series[[3]string{"tool", "target", otherToolLabel}].count != 2 || m.series[[3]string{"tool", "target", "2"}].count != 2 {
+		t.Fatal(m.versions["tool"])
 	}
 }

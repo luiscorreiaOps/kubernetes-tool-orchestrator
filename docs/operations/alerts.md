@@ -28,6 +28,7 @@ Thresholds are starting points; tune them from measured workloads.
 | `ToolOrchestratorForbiddenSurge` | warning | More than 20% of executions are denied for 10 minutes |
 | `ToolOrchestratorVersionConflictSurge` | info | More than 10% of executions use an outdated tool version |
 | `ToolOrchestratorToolFlagSourceUnavailable` | warning | Tool flag decisions are unavailable (flag-controlled tools denied) |
+| `ToolOrchestratorToolVersionsDiverge` | warning | Two versions of a tool differ by more than 10 points in target failures for 15 minutes (canary comparison) |
 | `ToolOrchestratorWorkspaceCleanupFailures` | warning | Workspace locks, pods or slots could not be deleted |
 | `ToolOrchestratorInboxStorageFailures` | critical | The durable coordinator reports journal write or delete failures (`durable-coordinator` mode only) |
 

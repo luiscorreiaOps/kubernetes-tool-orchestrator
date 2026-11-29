@@ -14,6 +14,7 @@ import (
 // maxToolMetricSeries distinct tools, the rest share tool="other".
 const (
 	maxToolMetricSeries = 256
+	maxToolVersions     = 4
 	otherToolLabel      = "other"
 )
 
@@ -26,15 +27,18 @@ type toolSeries struct {
 
 type toolMetrics struct {
 	mu     sync.Mutex
-	series map[[2]string]*toolSeries
+	series map[[3]string]*toolSeries
 	tools  map[string]bool
+	// versions per tool, at most maxToolVersions; later ones share "other",
+	// so a canary and the current version stay comparable.
+	versions map[string]map[string]bool
 	// outcomes per tool: [0] answered, [1] failed by the target (failure,
 	// timeout, unavailable). Caller-attributable outcomes are not counted.
 	outcomes map[string]*[2]uint64
 }
 
 func newToolMetrics() *toolMetrics {
-	return &toolMetrics{series: map[[2]string]*toolSeries{}, tools: map[string]bool{}, outcomes: map[string]*[2]uint64{}}
+	return &toolMetrics{series: map[[3]string]*toolSeries{}, tools: map[string]bool{}, versions: map[string]map[string]bool{}, outcomes: map[string]*[2]uint64{}}
 }
 
 // targetFailure reports outcomes caused by the tool's target, not the caller.
@@ -54,7 +58,7 @@ func (m *toolMetrics) reliability(tool string) float64 {
 	return 0.5 + 0.5*float64(counts[0]+1)/float64(counts[0]+counts[1]+1)
 }
 
-func (m *toolMetrics) record(tool, target, outcome string, elapsed time.Duration) {
+func (m *toolMetrics) record(tool, target, version, outcome string, elapsed time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.tools[tool] {
@@ -73,7 +77,19 @@ func (m *toolMetrics) record(tool, target, outcome string, elapsed time.Duration
 			counts[1]++
 		}
 	}
-	key := [2]string{tool, target}
+	versions := m.versions[tool]
+	if versions == nil {
+		versions = map[string]bool{}
+		m.versions[tool] = versions
+	}
+	if !versions[version] {
+		if len(versions) >= maxToolVersions {
+			version = otherToolLabel
+		} else {
+			versions[version] = true
+		}
+	}
+	key := [3]string{tool, target, version}
 	series := m.series[key]
 	if series == nil {
 		series = &toolSeries{}
@@ -92,23 +108,25 @@ func (m *toolMetrics) record(tool, target, outcome string, elapsed time.Duration
 func (m *toolMetrics) write(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	keys := make([][2]string, 0, len(m.series))
+	keys := make([][3]string, 0, len(m.series))
 	for key := range m.series {
 		keys = append(keys, key)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i][0]+"\x00"+keys[i][1] < keys[j][0]+"\x00"+keys[j][1] })
+	sort.Slice(keys, func(i, j int) bool {
+		return keys[i][0]+"\x00"+keys[i][1]+"\x00"+keys[i][2] < keys[j][0]+"\x00"+keys[j][1]+"\x00"+keys[j][2]
+	})
 	_, _ = fmt.Fprintln(w, "# TYPE tool_orchestrator_tool_executions_total counter")
 	for _, key := range keys {
 		for i, count := range m.series[key].outcomes {
 			if count > 0 {
-				_, _ = fmt.Fprintf(w, "tool_orchestrator_tool_executions_total{tool=%q,target=%q,outcome=%q} %d\n", key[0], key[1], metricOutcomes[i], count)
+				_, _ = fmt.Fprintf(w, "tool_orchestrator_tool_executions_total{tool=%q,target=%q,version=%q,outcome=%q} %d\n", key[0], key[1], key[2], metricOutcomes[i], count)
 			}
 		}
 	}
 	_, _ = fmt.Fprintln(w, "# TYPE tool_orchestrator_tool_execution_duration_seconds histogram")
 	for _, key := range keys {
 		series := m.series[key]
-		labels := fmt.Sprintf("tool=%q,target=%q", key[0], key[1])
+		labels := fmt.Sprintf("tool=%q,target=%q,version=%q", key[0], key[1], key[2])
 		for i, bound := range durationBounds {
 			_, _ = fmt.Fprintf(w, "tool_orchestrator_tool_execution_duration_seconds_bucket{%s,le=%q} %d\n", labels, fmt.Sprintf("%g", bound.Seconds()), series.buckets[i])
 		}
