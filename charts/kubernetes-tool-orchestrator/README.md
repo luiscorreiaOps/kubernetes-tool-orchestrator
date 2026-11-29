@@ -1,5 +1,8 @@
 # Kubernetes Tool Orchestrator (KTO) — tool API
 
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kubernetes-tool-orchestrator)](https://artifacthub.io/packages/search?repo=kubernetes-tool-orchestrator)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator/blob/main/LICENSE)
+
 Governed tool execution for AI agents: agents discover and call only the tools
 bound to them, with the user's verified identity, schema validation, limits,
 audit and optional approval of writes. This chart installs the KTO tool API
