@@ -53,7 +53,15 @@ func (k *KubernetesCLI) reconcileWorkspaces(ctx context.Context) (int, error) {
 				if expires > time.Now().UnixMilli() {
 					continue
 				}
+				release := func() {}
+				if kind == 0 {
+					var proceed bool
+					if release, proceed = k.snapshotBeforeReclaim(ctx, object); !proceed {
+						continue // a command holds the workspace; reclaim on a later pass
+					}
+				}
 				status, _, err = k.resourceAPI(ctx, "DELETE", path+"/"+metadata.Name, map[string]any{"preconditions": map[string]string{"uid": metadata.UID}})
+				release()
 				if err != nil || (status != 200 && status != 202 && status != 404) {
 					k.metrics.cleanupFailures.Add(1)
 					return count, fmt.Errorf("workspace cleanup failed")

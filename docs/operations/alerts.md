@@ -30,6 +30,7 @@ Thresholds are starting points; tune them from measured workloads.
 | `ToolOrchestratorToolFlagSourceUnavailable` | warning | Tool flag decisions are unavailable (flag-controlled tools denied) |
 | `ToolOrchestratorToolVersionsDiverge` | warning | Two versions of a tool differ by more than 10 points in target failures for 15 minutes (canary comparison) |
 | `ToolOrchestratorWorkspaceCleanupFailures` | warning | Workspace locks, pods or slots could not be deleted |
+| `ToolOrchestratorWorkspaceSnapshotFailures` | warning | Durable workspace snapshots could not be saved or restored (chats resume empty) |
 | `ToolOrchestratorInboxStorageFailures` | critical | The durable coordinator reports journal write or delete failures (`durable-coordinator` mode only) |
 
 Rate-based alerts require a minimum request rate so that idle clusters do not

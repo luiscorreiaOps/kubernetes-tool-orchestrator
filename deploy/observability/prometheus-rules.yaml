@@ -250,3 +250,10 @@ spec:
           annotations:
             summary: Workspace locks, pods or slots could not be cleaned up.
             description: The CLI controller in {{ $labels.namespace }} failed to delete workspace objects. Stale locks expire, but check controller RBAC and API availability.
+        - alert: ToolOrchestratorWorkspaceSnapshotFailures
+          expr: sum by (namespace) (increase(tool_orchestrator_workspace_snapshots_total{event=~"save_failed|restore_failed"}[30m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Durable workspace snapshots are failing.
+            description: The CLI controller in {{ $labels.namespace }} could not save or restore workspace snapshots, so chats resume with empty workspaces. Check object storage, the storage capability and max_snapshot_bytes.

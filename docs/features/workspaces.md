@@ -64,8 +64,9 @@ or change the result. A process that left the group (for example with `setsid`)
 can delay the result by at most one second while output is drained.
 Independent sandbox validation must also cover detached processes and PID
 limits; process-group cleanup alone is not a hostile-code confinement boundary.
-Files disappear with the
-pod; this profile does not promise recovery after idle eviction or node loss.
+Without `workspace.durable`, files disappear with the pod; with it, they
+survive idle eviction (see below). Neither mode recovers files after node loss
+or a pod killed before reclaim.
 
 ## Command and file protocol
 
@@ -136,6 +137,52 @@ memory-backed volume, so stored files count toward the pod memory limit.
 `max_file_bytes` defaults to 16 MiB (at most 64 MiB). Each transfer is a
 `workspace-file` audit event with `operation` and `result_bytes`, never the
 path or content.
+
+## Durable workspaces (optional)
+
+`workspace.durable` keeps a chat's files across idle eviction. When the
+reconciler reclaims an idle pod it takes the command Lease (so no command is
+running), archives `/workspace` (regular files and directories only; links,
+devices and `.handoff/` are skipped), encrypts the archive with AES-256-GCM and
+stores it in private object storage through the storage capability. The next
+session with the same tenant, user, agent and chat restores it into the new pod
+before the first command.
+
+```json
+"workspace": {
+  "durable": {
+    "key_file": "/var/run/kto/workspace-key",
+    "provider": "s3",
+    "scope": "workspaces",
+    "allowed_hosts": ["<bucket-host>"],
+    "capability_endpoint": "https://storage-capability.internal.example",
+    "capability_token_env": "KTO_STORAGE_TOKEN",
+    "max_snapshot_bytes": 16777216,
+    "handoff": true
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `key_file` | Exactly 32 bytes, readable only by its owner (mode 0600 or stricter). The controller does not start with a missing, short or group/world-readable key. |
+| `provider`, `scope`, `allowed_hosts`, `capability_endpoint`, `capability_token_env`, `outbound` | Same object-storage contract as large results. |
+| `max_snapshot_bytes` | Uncompressed content limit per workspace, default 16 MiB, at most 64 MiB. A larger workspace is not saved (`save_failed`) and the pod is still reclaimed. |
+| `handoff` | A new session of another agent in the same chat also receives read-only copies (mode 0400) of up to 3 earlier agents' snapshots under `.handoff/<agent-tag>/`. Copies are never archived again. |
+
+Object names are derived digests (`ws-<hash>`), never tenant, user, chat or
+file names. A snapshot is written as chunks under a fresh generation and then a
+manifest with the SHA-256 of the archive, so an interrupted save never mixes
+with the previous snapshot; a manifest or chunk that fails decryption or the
+integrity check is ignored and the session starts empty. The encryption binds
+each object to its name, so objects cannot be swapped between workspaces.
+
+Storage failures never block a call: a failed save still reclaims the pod, and
+a failed restore leaves an empty workspace. Both are counted in
+`tool_orchestrator_workspace_snapshots_total{event}` (`saved`, `save_failed`,
+`restored`, `handoff`, `restore_failed`). Retention is the bucket lifecycle
+policy; set it to the period chats may be resumed. Rotating `key_file` makes
+earlier snapshots unreadable (sessions start empty).
 
 ## Image and deployment
 

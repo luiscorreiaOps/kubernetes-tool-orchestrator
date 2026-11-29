@@ -24,12 +24,17 @@ type WorkspaceConfig struct {
 	UserNamespaces  bool   `json:"user_namespaces,omitempty"`
 	// MaxFileBytes bounds one transferred file (allow_files); default 16 MiB.
 	MaxFileBytes int64 `json:"max_file_bytes,omitempty"`
+	// Durable keeps workspaces across idle eviction in encrypted storage.
+	Durable *DurableConfig `json:"durable,omitempty"`
 }
 
 func validateWorkspaceConfig(c CLIConfig) error {
 	w := c.Workspace
 	if c.ExecutionBackend != "workspace" || c.RuntimeClass == "" || c.Namespace == "tool-orchestrator-sessions" || w.IdleSeconds < 60 || w.LifetimeSeconds < w.IdleSeconds || w.LifetimeSeconds > 3600 {
 		return fmt.Errorf("workspace requires a separate namespace, sandbox RuntimeClass and bounded lease")
+	}
+	if err := validateDurable(w.Durable); err != nil {
+		return err
 	}
 	if w.MaxFileBytes < 0 || w.MaxFileBytes > workspace.MaxTransferBytes {
 		return fmt.Errorf("workspace max_file_bytes must be 0 (default) to 64 MiB")
@@ -113,6 +118,16 @@ func (k *KubernetesCLI) deleteWorkspaceLease(ctx context.Context, reservation se
 }
 
 func (k *KubernetesCLI) workspacePod(s orchestrator.Subject, skill Skill, key string, slot sessionReservation) map[string]any {
+	pod := k.workspacePodSpec(s, skill, key, slot)
+	if k.durable != nil {
+		base, index, agent := durableNames(s)
+		annotations := pod["metadata"].(map[string]any)["annotations"].(map[string]string)
+		annotations[workspaceSnapshotKey], annotations[workspaceIndexKey], annotations[workspaceAgentKey] = base, index, agent
+	}
+	return pod
+}
+
+func (k *KubernetesCLI) workspacePodSpec(s orchestrator.Subject, skill Skill, key string, slot sessionReservation) map[string]any {
 	w := k.Config.Workspace
 	now := time.Now()
 	env := []map[string]string{{"name": "HOME", "value": "/workspace"}, {"name": "TMPDIR", "value": "/tmp"}}
@@ -223,7 +238,7 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 	return raw, nil
 }
 
-func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subject, skill Skill, key string) error {
+func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subject, skill Skill, key string) (bool, error) {
 	var slot sessionReservation
 	var err error
 	for i := range k.Config.MaxPodsPerUser {
@@ -232,20 +247,20 @@ func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subj
 			break
 		}
 		if orchestrator.Code(err) != "overloaded" {
-			return err
+			return false, err
 		}
 	}
 	if err != nil {
-		return &orchestrator.Error{Code: "overloaded", Message: "workspace user capacity reached"}
+		return false, &orchestrator.Error{Code: "overloaded", Message: "workspace user capacity reached"}
 	}
 	status, _, err := k.api(ctx, "POST", "", k.workspacePod(s, skill, key, slot))
 	if err != nil || (status != 201 && status != 409) {
-		return fmt.Errorf("workspace pod unavailable")
+		return false, fmt.Errorf("workspace pod unavailable")
 	}
 	if status == 201 {
 		k.metrics.created.Add(1)
 	}
-	return nil
+	return status == 201, nil
 }
 
 func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, skill Skill, key string) (workspaceObject, error) {
@@ -256,8 +271,9 @@ func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subj
 	if err != nil || (status != 200 && status != 404) {
 		return workspaceObject{}, &orchestrator.Error{Code: "unavailable", Message: "workspace pod identity unavailable"}
 	}
+	created := false
 	if status == 404 {
-		if err := k.createWorkspace(ctx, s, skill, key); err != nil {
+		if created, err = k.createWorkspace(ctx, s, skill, key); err != nil {
 			return workspaceObject{}, err
 		}
 	} else {
@@ -284,6 +300,9 @@ func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subj
 			status, _, err = k.api(ctx, "PATCH", "/"+name, patch)
 			if err != nil || status != 200 {
 				return pod, fmt.Errorf("workspace lease renewal failed")
+			}
+			if created && k.durable != nil {
+				k.restoreWorkspace(ctx, s, pod.Metadata.Name)
 			}
 			return pod, nil
 		}

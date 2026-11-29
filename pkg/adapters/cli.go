@@ -69,6 +69,7 @@ type KubernetesCLI struct {
 	Maintenance      func(MaintenanceEvent)
 	warmWake         chan struct{}
 	metrics          workspaceMetrics
+	durable          *durableWorkspaces
 }
 
 var readClusterFile = os.ReadFile
@@ -85,9 +86,15 @@ func NewKubernetesCLI(config CLIConfig) (*KubernetesCLI, error) {
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("invalid Kubernetes CA")
 	}
+	var durable *durableWorkspaces
+	if config.Workspace != nil {
+		if durable, e = newDurable(config.Workspace.Durable, readPrivateKey); e != nil {
+			return nil, e
+		}
+	}
 	transport := boundedTransport()
 	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	return &KubernetesCLI{Config: config, warmWake: make(chan struct{}, 1), API: "https://" + os.Getenv("KUBERNETES_SERVICE_HOST") + ":" + os.Getenv("KUBERNETES_SERVICE_PORT"), Client: &http.Client{Timeout: 3 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Token: func() (string, error) {
+	return &KubernetesCLI{durable: durable, Config: config, warmWake: make(chan struct{}, 1), API: "https://" + os.Getenv("KUBERNETES_SERVICE_HOST") + ":" + os.Getenv("KUBERNETES_SERVICE_PORT"), Client: &http.Client{Timeout: 3 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, Token: func() (string, error) {
 		b, e := readClusterFile("/var/run/secrets/kubernetes.io/serviceaccount/token")
 		return string(b), e
 	}}, nil

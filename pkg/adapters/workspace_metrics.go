@@ -12,6 +12,8 @@ type workspaceMetrics struct {
 	created, reused, reclaimed, discarded atomic.Uint64
 	cleanupFailures                       atomic.Uint64
 	uploaded, downloaded                  atomic.Uint64
+	snapshots, snapshotFailed             atomic.Uint64
+	restored, restoreFailed, handoffs     atomic.Uint64
 }
 
 // WriteMetrics exposes the controller's workspace series on the metrics endpoint.
@@ -26,8 +28,15 @@ func (k *KubernetesCLI) WriteMetrics(w io.Writer) {
 		"tool_orchestrator_workspace_cleanup_failures_total %d\n"+
 		"# TYPE tool_orchestrator_workspace_transfer_bytes_total counter\n"+
 		"tool_orchestrator_workspace_transfer_bytes_total{direction=\"upload\"} %d\n"+
-		"tool_orchestrator_workspace_transfer_bytes_total{direction=\"download\"} %d\n",
-		m.created.Load(), m.reused.Load(), m.reclaimed.Load(), m.discarded.Load(), m.cleanupFailures.Load(), m.uploaded.Load(), m.downloaded.Load())
+		"tool_orchestrator_workspace_transfer_bytes_total{direction=\"download\"} %d\n"+
+		"# TYPE tool_orchestrator_workspace_snapshots_total counter\n"+
+		"tool_orchestrator_workspace_snapshots_total{event=\"saved\"} %d\n"+
+		"tool_orchestrator_workspace_snapshots_total{event=\"save_failed\"} %d\n"+
+		"tool_orchestrator_workspace_snapshots_total{event=\"restored\"} %d\n"+
+		"tool_orchestrator_workspace_snapshots_total{event=\"handoff\"} %d\n"+
+		"tool_orchestrator_workspace_snapshots_total{event=\"restore_failed\"} %d\n",
+		m.created.Load(), m.reused.Load(), m.reclaimed.Load(), m.discarded.Load(), m.cleanupFailures.Load(), m.uploaded.Load(), m.downloaded.Load(),
+		m.snapshots.Load(), m.snapshotFailed.Load(), m.restored.Load(), m.handoffs.Load(), m.restoreFailed.Load())
 }
 
 // countingWriter counts the bytes a download delivered.
