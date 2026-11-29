@@ -123,7 +123,8 @@ kubectl apply -f deploy/resources.yaml
 kubectl apply -k examples/kubernetes/api
 ```
 
-Or install the tool API with Helm (chart published with each release):
+Or install with Helm: the tool API, plus optional Internet tools, CLI
+controller and durable coordinator ([chart README](charts/kubernetes-tool-orchestrator/README.md)):
 
 ```bash
 helm install kto oci://registry-1.docker.io/rickdevops/kubernetes-tool-orchestrator -n kto -f my-values.yaml

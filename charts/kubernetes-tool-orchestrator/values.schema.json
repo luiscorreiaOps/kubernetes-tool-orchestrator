@@ -1,39 +1,338 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
-  "required": ["image", "credentials"],
+  "required": [
+    "image",
+    "credentials"
+  ],
   "properties": {
     "image": {
       "type": "object",
       "properties": {
-        "repository": {"type": "string", "minLength": 1},
-        "tag": {"type": "string"},
-        "digest": {"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"},
-        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[a-f0-9]{64})?$"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
       },
-      "required": ["repository"]
+      "required": [
+        "repository"
+      ]
     },
-    "config": {"type": "object"},
-    "existingConfigMap": {"type": "string"},
+    "config": {
+      "type": "object"
+    },
+    "existingConfigMap": {
+      "type": "string"
+    },
     "credentials": {
       "type": "object",
-      "properties": {"existingSecret": {"type": "string"}},
-      "required": ["existingSecret"]
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "existingSecret"
+      ]
     },
-    "replicaCount": {"type": "integer", "minimum": 1},
-    "service": {"type": "object", "properties": {"port": {"type": "integer", "minimum": 1, "maximum": 65535}}},
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
     "autoscaling": {
       "type": "object",
       "properties": {
-        "enabled": {"type": "boolean"},
-        "minReplicas": {"type": "integer", "minimum": 1},
-        "maxReplicas": {"type": "integer", "minimum": 1},
-        "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 1, "maximum": 100}
+        "enabled": {
+          "type": "boolean"
+        },
+        "minReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "targetCPUUtilizationPercentage": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
       }
     },
     "networkPolicy": {
       "type": "object",
-      "properties": {"enabled": {"type": "boolean"}, "ingress": {"type": "array"}, "egress": {"type": "array"}}
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingress": {
+          "type": "array"
+        },
+        "egress": {
+          "type": "array"
+        },
+        "dns": {
+          "type": "boolean"
+        }
+      }
+    },
+    "common": {
+      "type": "object",
+      "properties": {
+        "config": {
+          "type": "object"
+        }
+      }
+    },
+    "internet": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "object"
+        },
+        "credentials": {
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            }
+          }
+        },
+        "env": {
+          "type": "array"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "ingress": {
+              "type": "array"
+            },
+            "egress": {
+              "type": "array"
+            }
+          }
+        },
+        "blockedDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+          }
+        }
+      }
+    },
+    "cli": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "object"
+        },
+        "credentials": {
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            }
+          }
+        },
+        "env": {
+          "type": "array"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "ingress": {
+              "type": "array"
+            },
+            "egress": {
+              "type": "array"
+            }
+          }
+        },
+        "backend": {
+          "enum": [
+            "pod",
+            "workspace"
+          ]
+        },
+        "session": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "string",
+              "pattern": "^([^\\s@]+@sha256:[a-f0-9]{64})?$"
+            },
+            "seccompProfile": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]+\\.json$"
+            },
+            "runtimeClass": {
+              "type": "string"
+            }
+          }
+        },
+        "workspace": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "string",
+              "pattern": "^([^\\s@]+@sha256:[a-f0-9]{64})?$"
+            },
+            "runtimeClass": {
+              "type": "string"
+            },
+            "idleSeconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "lifetimeSeconds": {
+              "type": "integer",
+              "maximum": 3600
+            },
+            "proxyURL": {
+              "type": "string"
+            },
+            "caFile": {
+              "type": "string"
+            },
+            "userNamespaces": {
+              "type": "boolean"
+            },
+            "storage": {
+              "enum": [
+                "memory",
+                "disk"
+              ]
+            },
+            "diskMi": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2048
+            }
+          }
+        },
+        "admission": {
+          "type": "object",
+          "properties": {
+            "install": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "durable": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "object"
+        },
+        "credentials": {
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            }
+          }
+        },
+        "env": {
+          "type": "array"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "ingress": {
+              "type": "array"
+            },
+            "egress": {
+              "type": "array"
+            }
+          }
+        },
+        "inboxKeySecret": {
+          "type": "string"
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "size": {
+              "type": "string"
+            },
+            "storageClassName": {
+              "type": "string"
+            },
+            "accessMode": {
+              "enum": [
+                "ReadWriteOncePod",
+                "ReadWriteOnce"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "proxy": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(https?://[^\\s/@?#]+/?)?$"
+        },
+        "cidr": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "caFile": {
+          "type": "string"
+        },
+        "authorizationFile": {
+          "type": "string"
+        },
+        "bypassHosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

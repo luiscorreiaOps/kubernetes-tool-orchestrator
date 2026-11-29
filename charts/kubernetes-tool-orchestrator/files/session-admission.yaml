@@ -1,0 +1,159 @@
+# Install the approved-image ConfigMap separately, before enabling this binding.
+# Its data must contain image (an approved digest) and seccompProfile (a local file).
+#
+# Two session shapes are admitted:
+# - cold: tool-orchestrator-session-<owner>-<slot>, created with its owner and argv;
+# - warm: tool-orchestrator-warm-<pool>-<index>, created idle with no owner or argv,
+#   then updated exactly once (idle -> assigned) with an owner label and one
+#   assignment annotation that the runtime reads through a downward API file.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tool-orchestrator-session-boundary
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  variables:
+    - name: warm
+      expression: object.metadata.name.startsWith('tool-orchestrator-warm-')
+    - name: labels
+      expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
+    - name: annotations
+      expression: 'has(object.metadata.annotations) ? object.metadata.annotations : {}'
+    - name: assignmentKey
+      expression: "'tool-orchestrator.dev/assignment'"
+  validations:
+    - expression: >-
+        variables.labels['app'] == 'tool-orchestrator-session' &&
+        size(variables.labels) <= 8 &&
+        (!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+        (variables.warm ?
+          object.metadata.name.matches('^tool-orchestrator-warm-[a-f0-9]{8}-[0-7]$') &&
+          variables.labels['tool-orchestrator-pool'] == object.metadata.name.split('-')[3] &&
+          (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0) &&
+          (request.operation == 'CREATE' ?
+            variables.labels['tool-orchestrator-state'] == 'idle' &&
+            !('tool-orchestrator-owner' in variables.labels) &&
+            !(variables.assignmentKey in variables.annotations) :
+            variables.labels['tool-orchestrator-state'] == 'assigned' &&
+            variables.labels['tool-orchestrator-owner'].matches('^[a-f0-9]{32}$')) :
+          variables.labels['tool-orchestrator-owner'].matches('^[a-f0-9]{32}$') &&
+          object.metadata.name.matches('^tool-orchestrator-session-[a-f0-9]{32}-[0-7]$') &&
+          object.metadata.name.startsWith('tool-orchestrator-session-' + variables.labels['tool-orchestrator-owner'] + '-') &&
+          (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0 ||
+           (size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences.all(o,
+            o.apiVersion == 'batch/v1' && o.kind == 'Job' && o.name == object.metadata.name &&
+            size(o.uid) > 0 && size(o.uid) <= 128 && has(o.controller) && o.controller &&
+            (!has(o.blockOwnerDeletion) || !o.blockOwnerDeletion))))) &&
+        size(variables.annotations) <= 8 && variables.annotations.all(k, size(k) <= 128 &&
+          (k == variables.assignmentKey && variables.warm ?
+            size(variables.annotations[k]) <= 20480 : size(variables.annotations[k]) <= 256))
+      message: Session ownership, names, and metadata must stay inside the reviewed envelope.
+    - expression: >-
+        !variables.warm || request.operation == 'CREATE' ||
+        (variables.labels == oldObject.metadata.labels &&
+         variables.annotations == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})) ||
+        (oldObject.metadata.labels['tool-orchestrator-state'] == 'idle' &&
+         !('tool-orchestrator-owner' in oldObject.metadata.labels) &&
+         (!has(oldObject.metadata.annotations) || !(variables.assignmentKey in oldObject.metadata.annotations)) &&
+         variables.assignmentKey in variables.annotations)
+      # Updates that keep labels and annotations (for example the garbage
+      # collector removing the foregroundDeletion finalizer) must stay allowed.
+      message: A warm session accepts exactly one assignment, only while idle.
+    - expression: >-
+        params != null && 'image' in params.data &&
+        params.data.image.matches('^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$') &&
+        size(object.spec.containers) == 1 &&
+        object.spec.containers[0].image == params.data.image
+      message: Only the independently approved session image digest is allowed.
+    - expression: >-
+        object.spec.serviceAccountName == 'tool-orchestrator-session-sa' &&
+        has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken &&
+        has(object.spec.hostUsers) && !object.spec.hostUsers &&
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC)
+      message: Session identity and host isolation cannot be changed.
+    - expression: >-
+        (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) &&
+        (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0) &&
+        (!has(object.spec.imagePullSecrets) || size(object.spec.imagePullSecrets) == 0) &&
+        object.spec.containers.all(c,
+          c.name == 'tool-orchestrator-session-runtime' &&
+          c.command == ['/tool-orchestrator-session-runtime'] &&
+          (variables.warm ?
+            size(c.args) == 3 && c.args[0] == '--await-assignment' &&
+            c.args[1] == '--idle-deadline-unix-ms' && c.args[2].matches('^[0-9]{13}$') :
+            size(c.args) >= 4 && size(c.args) <= 35 &&
+            c.args[0] == '--deadline-unix-ms' && c.args[2] == '--') &&
+          (!has(c.env) || size(c.env) == 0) &&
+          (!has(c.envFrom) || size(c.envFrom) == 0) &&
+          !has(c.lifecycle) && !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe) &&
+          (!has(c.stdin) || !c.stdin) && (!has(c.tty) || !c.tty) &&
+          c.securityContext.allowPrivilegeEscalation == false &&
+          c.securityContext.readOnlyRootFilesystem == true &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          c.securityContext.capabilities.drop == ['ALL'] &&
+          (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser == 65532) &&
+          (!has(c.securityContext.runAsGroup) || c.securityContext.runAsGroup == 65532) &&
+          (!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot) &&
+          (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
+      message: Extra executables, credentials, hooks, and elevated containers are forbidden.
+    - expression: >-
+        size(object.spec.volumes) == (variables.warm ? 3 : 2) &&
+        object.spec.volumes.all(v,
+          (v.name in ['work', 'result'] && has(v.emptyDir) && v.emptyDir.medium == 'Memory') ||
+          (variables.warm && v.name == 'assignment' && has(v.downwardAPI) &&
+           size(v.downwardAPI.items) == 1 && v.downwardAPI.items[0].path == 'request' &&
+           has(v.downwardAPI.items[0].fieldRef) &&
+           v.downwardAPI.items[0].fieldRef.fieldPath == "metadata.annotations['tool-orchestrator.dev/assignment']" &&
+           !has(v.downwardAPI.items[0].resourceFieldRef))) &&
+        object.spec.containers.all(c,
+          size(c.volumeMounts) == (variables.warm ? 3 : 2) && c.volumeMounts.all(m,
+            (m.name == 'work' && m.mountPath == '/work' ||
+             m.name == 'result' && m.mountPath == '/result' ||
+             variables.warm && m.name == 'assignment' && m.mountPath == '/assignment' &&
+             has(m.readOnly) && m.readOnly) &&
+            !has(m.subPath) && !has(m.subPathExpr) && !has(m.mountPropagation)))
+      message: Only the bounded in-memory workspace, result, and warm assignment mounts are allowed.
+    - expression: >-
+        object.spec.securityContext.runAsNonRoot == true &&
+        object.spec.securityContext.runAsUser == 65532 &&
+        object.spec.securityContext.runAsGroup == 65532 &&
+        (!has(object.spec.securityContext.sysctls) || size(object.spec.securityContext.sysctls) == 0) &&
+        object.spec.securityContext.seccompProfile.type == 'Localhost' &&
+        object.spec.securityContext.seccompProfile.localhostProfile == params.data.seccompProfile &&
+        object.spec.containers.all(c, !has(c.securityContext.seccompProfile)) &&
+        (request.operation != 'CREATE' || !has(object.spec.nodeName) || object.spec.nodeName == '') &&
+        (('runtimeClass' in params.data && has(object.spec.runtimeClassName) &&
+          object.spec.runtimeClassName == params.data.runtimeClass) ||
+         (!('runtimeClass' in params.data) && !has(object.spec.runtimeClassName))) &&
+        object.spec.nodeSelector['tool-orchestrator.dev/session-profile-ready'] == 'true' &&
+        object.spec.activeDeadlineSeconds > 0 &&
+        object.spec.activeDeadlineSeconds <= (variables.warm ? 425 : 120) &&
+        object.spec.restartPolicy == 'Never'
+      message: The reviewed syscall boundary, node profile, and deadline are mandatory.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tool-orchestrator-session-boundary
+spec:
+  policyName: tool-orchestrator-session-boundary
+  validationActions: [Deny]
+  paramRef:
+    name: tool-orchestrator-approved-session-image
+    namespace: tool-orchestrator-system
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: tool-orchestrator-sessions
