@@ -161,6 +161,9 @@ type Options struct {
 	Credentials       Credentials
 	Executor          Executor
 	Observer          Observer
+	// RankByOutcomes orders search results by text relevance weighted by each
+	// tool's observed target failures on this replica.
+	RankByOutcomes bool
 	// AuditRequired refuses an execution when its audit event cannot be
 	// reserved; Observer must implement AuditReserver.
 	AuditRequired          bool
@@ -403,7 +406,11 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 	if e != nil {
 		return nil, e
 	}
-	matches := rankEntries(entries, query)
+	var weight func(Entry) float64
+	if c.options.RankByOutcomes {
+		weight = func(e Entry) float64 { return c.toolMetrics.reliability(AuditID(e.ID)) }
+	}
+	matches := rankEntries(entries, query, weight)
 	out := []Discovered{}
 	budget := len(`{"tools":[]}`)
 	for i := 0; i < len(matches) && i < limit; i++ {
@@ -768,14 +775,16 @@ func (c *Core) LargeResultPeer(ctx context.Context, address string) bool {
 
 type rankedEntry struct {
 	entry Entry
-	score int
+	score float64
 }
 
-func rankEntries(entries []Entry, query string) []rankedEntry {
+// rankEntries orders entries by text relevance, multiplied by weight(entry)
+// when weight is not nil (for example the tool's observed reliability).
+func rankEntries(entries []Entry, query string, weight func(Entry) float64) []rankedEntry {
 	matches := []rankedEntry{}
 	queryTerms := terms.FindAllString(strings.ToLower(query), -1)
 	for _, t := range entries {
-		score := 0
+		score := 0.0
 		name, description := strings.ToLower(t.Name), strings.ToLower(t.Description)
 		for _, term := range queryTerms {
 			if strings.Contains(name, term) {
@@ -784,6 +793,9 @@ func rankEntries(entries []Entry, query string) []rankedEntry {
 			if strings.Contains(description, term) {
 				score++
 			}
+		}
+		if score > 0 && weight != nil {
+			score *= weight(t)
 		}
 		if score > 0 {
 			matches = append(matches, rankedEntry{t, score})

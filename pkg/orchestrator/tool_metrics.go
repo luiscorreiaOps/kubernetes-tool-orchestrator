@@ -28,10 +28,30 @@ type toolMetrics struct {
 	mu     sync.Mutex
 	series map[[2]string]*toolSeries
 	tools  map[string]bool
+	// outcomes per tool: [0] answered, [1] failed by the target (failure,
+	// timeout, unavailable). Caller-attributable outcomes are not counted.
+	outcomes map[string]*[2]uint64
 }
 
 func newToolMetrics() *toolMetrics {
-	return &toolMetrics{series: map[[2]string]*toolSeries{}, tools: map[string]bool{}}
+	return &toolMetrics{series: map[[2]string]*toolSeries{}, tools: map[string]bool{}, outcomes: map[string]*[2]uint64{}}
+}
+
+// targetFailure reports outcomes caused by the tool's target, not the caller.
+func targetFailure(outcome string) bool {
+	return outcome == "execution_failed" || outcome == codeTimeout || outcome == codeUnavailable
+}
+
+// reliability is in [0.5, 1]: 1 for a tool without target failures (or no
+// executions yet), lower as its share of target failures grows.
+func (m *toolMetrics) reliability(tool string) float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := m.outcomes[tool]
+	if counts == nil {
+		return 1
+	}
+	return 0.5 + 0.5*float64(counts[0]+1)/float64(counts[0]+counts[1]+1)
 }
 
 func (m *toolMetrics) record(tool, target, outcome string, elapsed time.Duration) {
@@ -42,6 +62,15 @@ func (m *toolMetrics) record(tool, target, outcome string, elapsed time.Duration
 			tool = otherToolLabel
 		} else {
 			m.tools[tool] = true
+			m.outcomes[tool] = &[2]uint64{}
+		}
+	}
+	if counts := m.outcomes[tool]; counts != nil {
+		switch {
+		case outcome == "ok":
+			counts[0]++
+		case targetFailure(outcome):
+			counts[1]++
 		}
 	}
 	key := [2]string{tool, target}

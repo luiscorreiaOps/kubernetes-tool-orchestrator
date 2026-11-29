@@ -21,6 +21,7 @@ itself. Unknown or out-of-range values stop startup.
 | `per_actor_concurrency` | `concurrency/4` (`max_pods_per_user` in `cli-controller`) | Running calls one tenant+actor may hold in this replica, so one user cannot occupy every slot. |
 | `batch_parallelism` | `concurrency` (capped) | Parallel calls inside one `/v1/execute-batch` request. |
 | `batch_events_enabled` | `false` | Optional HTTP NDJSON delivery of batch results by completion. See [batch events](../features/batch-events.md). |
+| `search_rank_by_outcomes` | `false` | Multiply each search match's text score by the tool's observed reliability on this replica (0.5–1): target failures, timeouts and unavailability lower it; invalid arguments and denials do not, so a caller cannot sink a tool with bad calls. Tools without executions keep full weight. |
 | `audit_required` | `false` | Refuse an execution (503 `unavailable`) when its audit event cannot be reserved in the audit queue, instead of running it without a record. The queue writes to stdout; durable retention is the log pipeline's job. |
 | `timeout_seconds` | `5` | Per-call deadline, at most 120 seconds. |
 | `memory_target_mib` | `96` | Go soft memory target (32–8192); keep it below the container memory limit. |
