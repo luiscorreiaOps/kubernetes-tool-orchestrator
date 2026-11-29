@@ -1,4 +1,5 @@
 {
+  "backend": "aws",
   "tenant_id": "default",
   "runtime_proof": {
     "mode": "oidc",
@@ -54,14 +55,14 @@
   "kto": {"write_policy": "deny"},
   "execution": {
     "mode": "gateway",
-    "gateway": {"target": "agentcore-gateway", "secret_ref": "user-token"},
+    "gateway": {"target": "mcp-gateway", "secret_ref": "user-token"},
     "function": {
-      "target": "lambda-tools",
+      "target": "function-tools",
       "auth": {"mode": "ticket", "secret_ref": "execution-ticket", "key_file": "/var/run/bridge/ticket-key", "ttl_seconds": 60},
       "timeout_seconds": 30,
       "functions": {"http": {"name": "http-tools", "qualifier": null}, "mcp": {"name": "mcp-tools", "qualifier": null}},
       "payload": "{arguments}",
-      "client_context": {"bedrockAgentCoreToolName": "{gateway_tool_name}"},
+      "client_context": {"tool_name": "{gateway_tool_name}"},
       "response": {"result_path": "", "parse_json_string": true, "status_path": null, "error_path": null, "function_error": "fail"}
     }
   },

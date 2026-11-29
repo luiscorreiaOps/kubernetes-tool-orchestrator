@@ -78,7 +78,7 @@ its interceptor keep routing and authorization.
   invoke the Gateway; the user token still goes in `X-User-Token`.
 - KTO negotiates the MCP protocol version and reads event-stream responses.
 - See [`examples/registry-bridge`](../../examples/registry-bridge/README.md)
-  for a catalog bridge over DynamoDB tables.
+  for a catalog bridge over Amazon DynamoDB or Azure Cosmos DB.
 
 ## Long or slow tools
 
