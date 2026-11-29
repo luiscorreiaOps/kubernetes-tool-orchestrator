@@ -20,7 +20,7 @@ are private trusted integrations, not public model endpoints.
 | `POST /v1/tasks/execute` | Bounded request-scoped hierarchy | Correlated results; private task policy required |
 | `POST /v1/results/read` | `result_ref`, `offset`/`limit` or `query` | One page or search matches of a large result (when `large_results` is enabled) |
 | `GET /v1/budget` | none | The caller's chat usage against `session_budget`: `tokens`, `cost_micros`, limits, `exhausted`, `resets_at` (404 when not configured) |
-| `PUT`/`GET /v1/workspace/files` | `tool_id`, `version`, `path` query; raw body with `Content-Length` for `PUT` | Store, return or list files of the chat's workspace (CLI controller with `allow_files`); see [file transfer](../features/workspaces.md#file-transfer-api-attachments-and-generated-files) |
+| `PUT`/`GET /v1/workspace/files` | `tool_id`, `version`, `path` query (`replace=true` on `PUT` to swap an existing file atomically); raw body with `Content-Length` for `PUT` | Store, return or list files of the chat's workspace (CLI controller with `allow_files`); see [file transfer](../features/workspaces.md#file-transfer-api-attachments-and-generated-files) |
 | `GET /v1/pulse` | Optional `group` query parameter | Resource health, group and MCP aggregates (when `pulse` is enabled) |
 | `GET /v1/pulse/recommend` | `group` query parameter | Recommended member of a fallback group and member states |
 | `POST /v1/pulse/report` | 1–32 `samples` of `resource_id`, `outcome`, `latency_ms`, optional `observed_at`, `input_tokens`, `output_tokens`, `cost_micros` | `accepted` count |
@@ -56,7 +56,7 @@ The HTTP registry provider uses authenticated POST requests:
 | `/internet-policy` | Verified Subject and delegation | Entire current scoped policy `chain`, `verified: true` |
 | `/internet-guardrail` | Current policy chain, stage, bounded text | `allowed`, `public_data`, `external_disclosure_approved` |
 | `/storage-capability` | Verified administrative proof, exact scope/key/method and ceilings | Bound expiring S3-compatible/Azure/GCS GET/PUT capability |
-| `/workspace-snapshot-capability` | Service credential only (no runtime proof); `scope`, `key` (`ws-*`/`wsx-*`), `method` `GET` or `PUT`, `maximum_bytes` | Same capability, for [durable workspace](../features/workspaces.md#durable-workspaces-optional) snapshots |
+| `/workspace-snapshot-capability` | Service credential only (no runtime proof); `scope`, `key` (`ws-*`/`wsx-*`), `method` `GET` or `PUT`, `maximum_bytes` | Same capability, for [durable workspace](../features/workspaces.md#durable-workspaces-optional) snapshots; not called when `durable.s3` signs requests with the workload identity |
 
 The integrating services must implement these contracts; pointing the adapter
 directly at an unrelated cloud API will not work. Protect service credentials and

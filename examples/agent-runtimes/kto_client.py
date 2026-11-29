@@ -178,6 +178,20 @@ class KTOClient:
                     return selected
         return selected
 
+    def prefetch_for_prompt(self, prompt, limit=5):
+        """Prefetch with the user's own sentence as the single search query.
+
+        The runtime does not have to invent queries: the server ignores short
+        words unless they are all the query has. Control characters become
+        spaces and the text is cut at 1024 UTF-8 bytes without splitting a
+        character. A prompt with no searchable text returns no candidates.
+        """
+        if not isinstance(prompt, str):
+            raise KTOError("invalid_arguments: prompt must be text")
+        query = " ".join("".join(" " if ord(c) < 32 or c == "\x7f" else c for c in prompt).split())
+        query = query.encode("utf-8", "ignore")[:1024].decode("utf-8", "ignore").strip()
+        return self.prefetch_tools([query], limit) if query else []
+
     # Pulse (when enabled): the runtime reports what it saw and asks before it
     # picks a model. KTO never calls or switches models itself.
     def pulse(self, group=None):

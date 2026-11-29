@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -75,6 +77,29 @@ func WriteFile(root *os.Root, name string, r io.Reader, size int64) error {
 	return nil
 }
 
+// ReplaceFile stores exactly size bytes of r as name, replacing an existing
+// regular file or link entry in one rename: a reader sees the old file or the
+// new one, never a partial file. The new content is written to a temporary
+// file in the same directory first, so a failed or short upload leaves the
+// old file intact. A directory is never replaced (the rename fails and the
+// temporary file is removed), and the read-only handoff copies cannot be.
+func ReplaceFile(root *os.Root, name string, r io.Reader, size int64) error {
+	if !safePath(name) || name == HandoffDirectory || strings.HasPrefix(name, HandoffDirectory+"/") {
+		return errRejected
+	}
+	random := make([]byte, 8)
+	_, _ = rand.Read(random)
+	temporary := path.Join(path.Dir(name), ".kto-upload-"+hex.EncodeToString(random))
+	if err := WriteFile(root, temporary, r, size); err != nil {
+		return err
+	}
+	if err := root.Rename(temporary, name); err != nil {
+		_ = root.Remove(temporary)
+		return errRejected
+	}
+	return nil
+}
+
 // ReadFile copies the regular file name to w when it is at most limit bytes.
 func ReadFile(root *os.Root, name string, w io.Writer, limit int64) error {
 	if !safePath(name) || limit < 1 || limit > MaxTransferBytes {
@@ -126,7 +151,7 @@ func listFS(fsys fs.FS) (Listing, error) {
 	return listing, err
 }
 
-// transfer runs one --write, --read or --list request against directory.
+// transfer runs one --write, --replace, --read or --list request against directory.
 func transfer(args []string, directory string, input io.Reader, output io.Writer) int {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
@@ -144,9 +169,12 @@ func transfer(args []string, directory string, input io.Reader, output io.Writer
 	if err != nil {
 		return ExitRejected
 	}
-	if args[0] == "--write" {
+	switch args[0] {
+	case "--write":
 		err = WriteFile(root, args[1], input, limit)
-	} else {
+	case "--replace":
+		err = ReplaceFile(root, args[1], input, limit)
+	default:
 		err = ReadFile(root, args[1], output, limit)
 	}
 	switch {
@@ -161,5 +189,5 @@ func transfer(args []string, directory string, input io.Reader, output io.Writer
 
 // isTransfer reports whether args select a transfer mode.
 func isTransfer(args []string) bool {
-	return (len(args) == 1 && args[0] == "--list") || (len(args) == 3 && (args[0] == "--write" || args[0] == "--read"))
+	return (len(args) == 1 && args[0] == "--list") || (len(args) == 3 && (args[0] == "--write" || args[0] == "--replace" || args[0] == "--read"))
 }

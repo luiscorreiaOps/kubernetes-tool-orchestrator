@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -21,8 +24,14 @@ func Program(ctx context.Context, args []string, directory string, input io.Read
 		}
 		lease, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 		defer cancel()
+		// As the container's first process, the lease holder also reaps the
+		// background supervisors and escaped descendants reparented to it.
+		go reapChildren(lease)
 		<-lease.Done()
 		return 0
+	}
+	if len(args) == 2 && args[0] == "--supervise" {
+		return supervise(ctx, args[1])
 	}
 	if isTransfer(args) {
 		return transfer(args, directory, input, output)
@@ -52,4 +61,29 @@ func Program(ctx context.Context, args []string, directory string, input io.Read
 		return 74
 	}
 	return 0
+}
+
+// reapChildren collects exited children on every SIGCHLD until ctx ends, so
+// finished background supervisors do not accumulate as zombies.
+func reapChildren(ctx context.Context) {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGCHLD)
+	defer signal.Stop(signals)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-signals:
+			reap()
+		}
+	}
+}
+
+func reap() {
+	for {
+		var status syscall.WaitStatus
+		if pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil); pid <= 0 || err != nil {
+			return
+		}
+	}
 }

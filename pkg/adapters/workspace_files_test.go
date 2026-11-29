@@ -29,7 +29,7 @@ func TestWorkspaceFilesRoundTripBinaryAndShareTheCommandWorkspace(t *testing.T) 
 	f := filesFixture(t)
 	d := workspaceDefinition()
 	payload := bytes.Repeat([]byte{0, 0xff, '+', '5', '5', '1', '1', '9', '8', '7', '6', '5', '4', '3', '2', '@'}, 10_000)
-	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "in/deck.pptx", int64(len(payload)), bytes.NewReader(payload)); err != nil {
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "in/deck.pptx", int64(len(payload)), bytes.NewReader(payload), false); err != nil {
 		t.Fatal(err)
 	}
 	out, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "wc -c < in/deck.pptx > out.txt"}})
@@ -66,13 +66,20 @@ func (r *shortReader) Read(p []byte) (int, error) {
 func TestWorkspaceFileRejections(t *testing.T) {
 	f := filesFixture(t)
 	d := workspaceDefinition()
-	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.txt", 2, strings.NewReader("hi")); err != nil {
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.txt", 2, strings.NewReader("hi"), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.txt", 2, strings.NewReader("hi")); orchestrator.Code(err) != "invalid_arguments" {
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.txt", 2, strings.NewReader("hi"), false); orchestrator.Code(err) != "invalid_arguments" {
 		t.Fatal("existing file replaced", err)
 	}
-	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "cut.bin", 10, &shortReader{data: []byte("12345")}); orchestrator.Code(err) != "invalid_arguments" {
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.txt", 3, strings.NewReader("hey"), true); err != nil {
+		t.Fatal("replace refused", err)
+	}
+	var replaced bytes.Buffer
+	if err := f.cli.DownloadWorkspaceFile(t.Context(), testSubject, d, "a.txt", &replaced); err != nil || replaced.String() != "hey" {
+		t.Fatal("replace not applied", replaced.String(), err)
+	}
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "cut.bin", 10, &shortReader{data: []byte("12345")}, false); orchestrator.Code(err) != "invalid_arguments" {
 		t.Fatal("interrupted upload accepted", err)
 	}
 	if err := f.cli.DownloadWorkspaceFile(t.Context(), testSubject, d, "cut.bin", io.Discard); orchestrator.Code(err) != "invalid_arguments" {
@@ -134,7 +141,7 @@ func (failingOutput) Write([]byte) (int, error) { return 0, errors.New("client g
 func TestWorkspaceStreamOutputFailures(t *testing.T) {
 	f := filesFixture(t)
 	d := workspaceDefinition()
-	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.txt", 5, strings.NewReader("hello")); err != nil {
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.txt", 5, strings.NewReader("hello"), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.cli.DownloadWorkspaceFile(t.Context(), testSubject, d, "a.txt", failingOutput{}); orchestrator.Code(err) != "unavailable" {
@@ -163,7 +170,7 @@ func TestWorkspaceTransferTimeoutAndLockFailures(t *testing.T) {
 	t.Cleanup(func() { close(f.pause) })
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if err := f.cli.UploadWorkspaceFile(ctx, testSubject, d, "slow", 1, strings.NewReader("x")); orchestrator.Code(err) != "timeout" {
+	if err := f.cli.UploadWorkspaceFile(ctx, testSubject, d, "slow", 1, strings.NewReader("x"), false); orchestrator.Code(err) != "timeout" {
 		t.Fatal(err)
 	}
 	k := fakeCLI(func(r *http.Request) (int, string, error) {
@@ -173,7 +180,7 @@ func TestWorkspaceTransferTimeoutAndLockFailures(t *testing.T) {
 		return 200, `{"spec":{"holderIdentity":"someone-else"},"metadata":{"uid":"u"}}`, nil
 	})
 	k.Config = workspaceConfig()
-	if err := k.UploadWorkspaceFile(t.Context(), testSubject, d, "x", 1, strings.NewReader("x")); orchestrator.Code(err) != "overloaded" {
+	if err := k.UploadWorkspaceFile(t.Context(), testSubject, d, "x", 1, strings.NewReader("x"), false); orchestrator.Code(err) != "overloaded" {
 		t.Fatal("transfer ran during a command", err)
 	}
 	k = fakeCLI(func(r *http.Request) (int, string, error) {
@@ -187,7 +194,7 @@ func TestWorkspaceTransferTimeoutAndLockFailures(t *testing.T) {
 		}
 	})
 	k.Config = workspaceConfig()
-	if err := k.UploadWorkspaceFile(t.Context(), testSubject, d, "x", 1, strings.NewReader("x")); orchestrator.Code(err) != "unavailable" {
+	if err := k.UploadWorkspaceFile(t.Context(), testSubject, d, "x", 1, strings.NewReader("x"), false); orchestrator.Code(err) != "unavailable" {
 		t.Fatal("pod failure not reported", err)
 	}
 }
@@ -195,7 +202,7 @@ func TestWorkspaceTransferTimeoutAndLockFailures(t *testing.T) {
 func TestWorkspaceLockReleaseFailureIsReported(t *testing.T) {
 	f := filesFixture(t)
 	d := workspaceDefinition()
-	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a", 1, strings.NewReader("a")); err != nil {
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a", 1, strings.NewReader("a"), false); err != nil {
 		t.Fatal(err)
 	}
 	original := f.cli.Client.Transport
@@ -226,7 +233,7 @@ func TestWorkspaceInputSendFailures(t *testing.T) {
 			}
 			return original(connection, value)
 		}
-		if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "f"+string(rune('a'+failOn%26)), 1, strings.NewReader("x")); orchestrator.Code(err) != "unavailable" {
+		if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "f"+string(rune('a'+failOn%26)), 1, strings.NewReader("x"), false); orchestrator.Code(err) != "unavailable" {
 			t.Fatal(failOn, err)
 		}
 	}
@@ -243,7 +250,7 @@ func TestWorkspaceCommandRunnerExitFailure(t *testing.T) {
 func TestWorkspaceMetricsCountLifecycleAndTransfers(t *testing.T) {
 	f := filesFixture(t)
 	d := workspaceDefinition()
-	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.bin", 4, strings.NewReader("data")); err != nil {
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.bin", 4, strings.NewReader("data"), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.cli.DownloadWorkspaceFile(t.Context(), testSubject, d, "a.bin", io.Discard); err != nil {

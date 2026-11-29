@@ -18,6 +18,7 @@ identity; do not expose it on a public ingress.
 | `tool_orchestrator_workspace_sessions_total{event}`, `tool_orchestrator_workspace_cleanup_failures_total`, `tool_orchestrator_workspace_transfer_bytes_total{direction}` | CLI controller workspaces: sessions `created`, `reused`, `reclaimed`, `discarded`; cleanup failures; uploaded and downloaded bytes |
 | `tool_orchestrator_workspace_snapshots_total{event}` | Durable workspaces: snapshots `saved`, `save_failed`, `restored`, `handoff`, `restore_failed` |
 | `tool_orchestrator_mcp_sessions_total{target,event}`, `tool_orchestrator_mcp_sessions_idle{target}` | MCP targets with `session_pool`: sessions `opened`, `reused`, `expired`, `evicted`, `not_found` (server forgot the session; reopened once); idle sessions kept |
+| `tool_orchestrator_otlp_spans_total{result}`, `tool_orchestrator_otlp_export_retries_total` | With `otlp`: spans `exported`, `dropped`, `failed`, and batch resends after a transient export failure. See [span export](#span-export-otlp) |
 | `tool_orchestrator_tool_flag_checks_total{outcome}` | Fixed `allowed`, `denied`, `unavailable` checks; no tool/cohort labels. See [tool flags](../features/tool-flags.md). |
 | `tool_orchestrator_schema_cache_*` | Ten unlabelled series for hits, misses, compilation, eviction, expiry, bypass and resident occupancy; enabled only with [schema cache](../features/schema-compilation.md#aggregate-cache-metrics) |
 | `tool_orchestrator_active_executions` | Currently occupied execution slots |
@@ -124,6 +125,9 @@ events), `kto.target`, `kto.target_kind`, `kto.error_stage`, `kto.error_reason`,
 `kto.version` and `kto.result_bytes`; never arguments, results, prompts or credentials.
 `headers_file` holds `Name: value` lines (for example an API key), read on each
 export. Spans are batched (up to 64, every 2 seconds) from a 1,024-span queue;
-a full queue drops spans instead of slowing executions, and failed exports are
-not retried. `tool_orchestrator_otlp_spans_total{result="exported|dropped|failed"}`
-counts them.
+a full queue drops spans instead of slowing executions. A batch whose export
+gets no answer, 408, 429 or a 5xx is sent again up to twice (after 250 ms and
+1 s) in the exporter's own goroutine, never holding an execution; other
+answers and malformed header files fail at once.
+`tool_orchestrator_otlp_spans_total{result="exported|dropped|failed"}` counts
+spans and `tool_orchestrator_otlp_export_retries_total` counts resends.

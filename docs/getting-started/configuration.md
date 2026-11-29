@@ -26,6 +26,7 @@ itself. Unknown keys and out-of-range values stop startup.
 | `session_budget` | none | Per-chat usage cap: `max_tokens` and/or `max_cost_micros` within `window_seconds` (default 86400, 60–604800). Usage comes from Pulse reports of the verified caller (requires `pulse`). Over a limit, that chat's tool executions are refused with `limit_exceeded` (413) and `GET /v1/budget` returns `exhausted: true` so the runtime stops calling models. Enforced per replica, at most 4,096 chats tracked (the least recently active is forgotten first). |
 | `search_rank_by_outcomes` | `false` | Multiply each search match's text score by the tool's observed reliability on this replica (0.5–1): target failures, timeouts and unavailability lower it; invalid arguments and denials do not, so a caller cannot sink a tool with bad calls. Tools without executions keep full weight. |
 | `audit_required` | `false` | Refuse an execution (503 `unavailable`) when its audit event cannot be reserved in the audit queue, instead of running it without a record. The queue writes to stdout; durable retention is the log pipeline's job. |
+| `audit_required_for` | `all` | With `audit_required`: `all` reserves for every execution; `write` only for tools whose effect is `write`, so a read still runs when the queue is full (its event then counts as dropped). Needs `audit_required: true`. |
 | `timeout_seconds` | `5` | Per-call deadline, at most 120 seconds. |
 | `memory_target_mib` | `96` | Go soft memory target (32–8192); keep it below the container memory limit. |
 | `metrics_token_file` | none | File with the collector bearer for `/metrics`, 24-256 characters. Without it, or with a shorter or longer token, `/metrics` is closed. |
@@ -182,7 +183,8 @@ named by the target's `credential_headers` (default `Authorization`).
 | `skills` | Up to 64 skills. |
 | `skills.<name>.image` | Reviewed image pinned by digest. |
 | `skills.<name>.commands` | 1–64 allowed `argv[0]` values. No shell is ever used. |
-| `skills.<name>.timeout_seconds`, `memory_mi`, `cpu_milli`, `disk_mi` | Per-session bounds. |
+| `skills.<name>.timeout_seconds`, `memory_mi`, `cpu_milli`, `disk_mi` | Per-session bounds: 1–120 s, 32–512 MiB, 10–2000 m, 1–64 MiB (up to 2048 MiB with `workspace.storage: "disk"`). |
+| `skills.<name>.background_seconds` | Workspace backend only: lets `start` run a command in the background for up to this long (1–900, within `workspace.lifetime_seconds`). See [background commands](../features/workspaces.md#background-commands). |
 | `skills.<name>.warm` | Optional warm pool; see [warm sessions](../features/warm-sessions.md). |
 
 The CLI tool definition uses `"target": "cli"` and `remote_name` equal to the

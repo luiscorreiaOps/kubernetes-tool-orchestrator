@@ -26,12 +26,22 @@ type WorkspaceConfig struct {
 	MaxFileBytes int64 `json:"max_file_bytes,omitempty"`
 	// Durable keeps workspaces across idle eviction in encrypted storage.
 	Durable *DurableConfig `json:"durable,omitempty"`
+	// Storage places /workspace in node memory ("memory", the default) or on
+	// node disk ("disk"). On disk, files do not count against the pod memory
+	// limit and a skill may declare up to MaxWorkspaceDiskMi.
+	Storage string `json:"storage,omitempty"`
 }
+
+// MaxWorkspaceDiskMi bounds disk_mi of a skill on a disk-backed workspace.
+const MaxWorkspaceDiskMi = 2048
 
 func validateWorkspaceConfig(c CLIConfig) error {
 	w := c.Workspace
 	if c.ExecutionBackend != "workspace" || c.RuntimeClass == "" || c.Namespace == "tool-orchestrator-sessions" || w.IdleSeconds < 60 || w.LifetimeSeconds < w.IdleSeconds || w.LifetimeSeconds > 3600 {
 		return fmt.Errorf("workspace requires a separate namespace, sandbox RuntimeClass and bounded lease")
+	}
+	if w.Storage != "" && w.Storage != "memory" && w.Storage != "disk" {
+		return fmt.Errorf("workspace storage must be memory or disk")
 	}
 	if err := validateDurable(w.Durable); err != nil {
 		return err
@@ -48,6 +58,9 @@ func validateWorkspaceConfig(c CLIConfig) error {
 	for _, skill := range c.Skills {
 		if skill.Warm != nil {
 			return fmt.Errorf("workspace cannot use single-use warm pools")
+		}
+		if skill.BackgroundSeconds < 0 || skill.BackgroundSeconds > min(workspace.MaxBackgroundSeconds, w.LifetimeSeconds) {
+			return fmt.Errorf("skill background_seconds must be 0..900 and within the workspace lifetime")
 		}
 	}
 	return nil
@@ -139,11 +152,22 @@ func (k *KubernetesCLI) workspacePodSpec(s orchestrator.Subject, skill Skill, ke
 			env = append(env, map[string]string{"name": name, "value": w.CAFile})
 		}
 	}
+	// In memory, workspace files count against the memory limit; on disk,
+	// against an ephemeral-storage request and limit sized for them.
+	files := map[string]any{"medium": "Memory", "sizeLimit": fmt.Sprintf("%dMi", skill.DiskMi)}
+	requests := map[string]string{"cpu": fmt.Sprintf("%dm", skill.CPUMilli), "memory": fmt.Sprintf("%dMi", skill.MemoryMi)}
+	limits := map[string]string{"cpu": fmt.Sprintf("%dm", skill.CPUMilli), "memory": fmt.Sprintf("%dMi", skill.MemoryMi), "ephemeral-storage": "32Mi"}
+	if w.Storage == "disk" {
+		files = map[string]any{"sizeLimit": fmt.Sprintf("%dMi", skill.DiskMi)}
+		requests["ephemeral-storage"] = fmt.Sprintf("%dMi", skill.DiskMi)
+		limits["ephemeral-storage"] = fmt.Sprintf("%dMi", skill.DiskMi+32)
+	}
+	resources := map[string]any{"requests": requests, "limits": limits}
 	return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "workspace-" + key, "labels": map[string]string{"app": workspaceApp, "tool-orchestrator-owner": sessionOwner(s), workspaceKey: key}, "annotations": map[string]string{workspaceExpires: strconv.FormatInt(now.Add(time.Duration(w.LifetimeSeconds)*time.Second).UnixMilli(), 10), workspaceIdle: strconv.FormatInt(now.Add(time.Duration(w.IdleSeconds+skill.TimeoutSeconds)*time.Second).UnixMilli(), 10), workspaceSlot: slot.Name, workspaceSlotUID: slot.UID, "ad.datadoghq.com/logs_exclude": "true"}}, "spec": map[string]any{
 		"serviceAccountName": k.Config.ServiceAccount, "automountServiceAccountToken": false, "enableServiceLinks": false, "restartPolicy": "Never", "hostUsers": !w.UserNamespaces, "hostNetwork": false, "hostPID": false, "hostIPC": false, "runtimeClassName": k.Config.RuntimeClass, "activeDeadlineSeconds": w.LifetimeSeconds, "terminationGracePeriodSeconds": 1,
 		"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532, "seccompProfile": map[string]string{"type": "RuntimeDefault"}},
-		"containers":      []any{map[string]any{"name": "workspace", "image": skill.Image, "imagePullPolicy": k.Config.ImagePullPolicy, "command": []string{"/workspace-runtime"}, "args": []string{"--serve", strconv.Itoa(w.LifetimeSeconds)}, "workingDir": "/workspace", "env": env, "securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []string{"ALL"}}}, "resources": map[string]any{"requests": map[string]string{"cpu": fmt.Sprintf("%dm", skill.CPUMilli), "memory": fmt.Sprintf("%dMi", skill.MemoryMi)}, "limits": map[string]string{"cpu": fmt.Sprintf("%dm", skill.CPUMilli), "memory": fmt.Sprintf("%dMi", skill.MemoryMi), "ephemeral-storage": "32Mi"}}, "volumeMounts": []any{map[string]string{"name": "workspace", "mountPath": "/workspace"}, map[string]string{"name": "tmp", "mountPath": "/tmp"}}}},
-		"volumes":         []any{map[string]any{"name": "workspace", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": fmt.Sprintf("%dMi", skill.DiskMi)}}, map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "16Mi"}}},
+		"containers":      []any{map[string]any{"name": "workspace", "image": skill.Image, "imagePullPolicy": k.Config.ImagePullPolicy, "command": []string{"/workspace-runtime"}, "args": []string{"--serve", strconv.Itoa(w.LifetimeSeconds)}, "workingDir": "/workspace", "env": env, "securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []string{"ALL"}}}, "resources": resources, "volumeMounts": []any{map[string]string{"name": "workspace", "mountPath": "/workspace"}, map[string]string{"name": "tmp", "mountPath": "/tmp"}}}},
+		"volumes":         []any{map[string]any{"name": "workspace", "emptyDir": files}, map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "16Mi"}}},
 	}}
 }
 
@@ -183,8 +207,15 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 	if err != nil {
 		return nil, orchestrator.WithDownstreamStatus(http.StatusBadRequest, err)
 	}
-	if (request.Operation == "" || request.Operation == "run") && !slices.Contains(skill.Commands, request.Argv[0]) {
+	if (request.Operation == "" || request.Operation == "run" || request.Operation == "start") && !slices.Contains(skill.Commands, request.Argv[0]) {
 		return nil, &orchestrator.Error{Code: "forbidden", Message: "workspace command outside skill allowlist"}
+	}
+	hold := time.Duration(skill.TimeoutSeconds) * time.Second
+	if request.Operation == "start" {
+		if skill.BackgroundSeconds == 0 {
+			return nil, &orchestrator.Error{Code: "forbidden", Message: "background commands disabled for this skill"}
+		}
+		hold = time.Duration(skill.BackgroundSeconds) * time.Second
 	}
 	if (request.Operation == "import" || request.Operation == "export") && !k.Config.Workspace.AllowFiles {
 		return nil, &orchestrator.Error{Code: "forbidden", Message: "workspace files disabled"}
@@ -205,7 +236,7 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 		}
 	}()
 	*stage = orchestrator.StageDispatch
-	pod, err := k.ensureWorkspace(ctx, s, d, skill, key)
+	pod, err := k.ensureWorkspaceFor(ctx, s, d, skill, key, hold)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +247,12 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 	// Reserve time for the runner to kill the command and acknowledge completion
 	// before the control stream expires. Confirmed timeouts preserve the pod.
 	request.Deadline = deadline.Add(-min(2*time.Second, remaining/4)).UnixMilli()
+	if request.Operation == "start" {
+		// A background command ends before the pod lease does; the idle
+		// deadline already covers it, so reclaim never cuts it short.
+		expires, _ := strconv.ParseInt(pod.Metadata.Annotations[workspaceExpires], 10, 64)
+		request.Deadline = min(time.Now().Add(hold).UnixMilli(), expires-1000)
+	}
 	payload, _ := json.Marshal(request)
 	*stage = orchestrator.StageDownstream
 	invoke := k.WorkspaceCommand
@@ -264,6 +301,14 @@ func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subj
 }
 
 func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, skill Skill, key string) (workspaceObject, error) {
+	return k.ensureWorkspaceFor(ctx, s, d, skill, key, time.Duration(skill.TimeoutSeconds)*time.Second)
+}
+
+// ensureWorkspaceFor returns the chat's ready pod, creating it when missing,
+// and keeps it from idle reclaim for at least hold plus the idle period. The
+// idle deadline never moves earlier, so a short command does not shorten the
+// time a running background command was given.
+func (k *KubernetesCLI) ensureWorkspaceFor(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, skill Skill, key string, hold time.Duration) (workspaceObject, error) {
 	name := "workspace-" + key
 	// A live session pod already holds its user slot: reusing it must not take
 	// a second slot that would stay leased until the first one expires.
@@ -295,7 +340,10 @@ func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subj
 			if e != nil || expires <= time.Now().UnixMilli() {
 				return pod, fmt.Errorf("workspace lease expired")
 			}
-			idle := min(expires, time.Now().Add(time.Duration(skill.TimeoutSeconds+k.Config.Workspace.IdleSeconds)*time.Second).UnixMilli())
+			idle := min(expires, time.Now().Add(hold+time.Duration(k.Config.Workspace.IdleSeconds)*time.Second).UnixMilli())
+			if current, e := strconv.ParseInt(pod.Metadata.Annotations[workspaceIdle], 10, 64); e == nil {
+				idle = max(idle, min(current, expires))
+			}
 			patch := []any{map[string]any{"op": "test", "path": "/metadata/uid", "value": pod.Metadata.UID}, map[string]any{"op": "replace", "path": "/metadata/annotations/tool-orchestrator.dev~1idle-until", "value": strconv.FormatInt(idle, 10)}}
 			status, _, err = k.api(ctx, "PATCH", "/"+name, patch)
 			if err != nil || status != 200 {

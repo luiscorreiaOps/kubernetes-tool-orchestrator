@@ -12,12 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"time"
 
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/awssig"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/storage"
@@ -41,6 +43,16 @@ type DurableConfig struct {
 	Handoff            bool     `json:"handoff,omitempty"`
 	// Outbound applies the proxy and CA policy to storage and capability calls.
 	Outbound egress.Config `json:"outbound,omitempty"`
+	// S3 writes snapshots straight to a bucket with the controller's workload
+	// identity (IRSA or EKS Pod Identity) instead of capability_endpoint.
+	S3 *DurableS3 `json:"s3,omitempty"`
+}
+
+// DurableS3 names the bucket, its region and the key prefix of snapshots.
+type DurableS3 struct {
+	Bucket string `json:"bucket"`
+	Region string `json:"region"`
+	Prefix string `json:"prefix"`
 }
 
 const (
@@ -96,8 +108,8 @@ func validateDurable(c *DurableConfig) error {
 	if c == nil {
 		return nil
 	}
-	if c.KeyFile == "" || c.CapabilityEndpoint == "" || c.MaxSnapshotBytes < 0 || c.MaxSnapshotBytes > workspace.MaxArchiveBytes {
-		return fmt.Errorf("workspace durable needs key_file, object storage, a capability endpoint and max_snapshot_bytes up to 64 MiB")
+	if c.KeyFile == "" || (c.CapabilityEndpoint == "") == (c.S3 == nil) || c.MaxSnapshotBytes < 0 || c.MaxSnapshotBytes > workspace.MaxArchiveBytes {
+		return fmt.Errorf("workspace durable needs key_file, either a capability endpoint or s3, and max_snapshot_bytes up to 64 MiB")
 	}
 	return nil
 }
@@ -113,15 +125,32 @@ func newDurable(c *DurableConfig, readKey func(string) ([]byte, error)) (*durabl
 		return nil, fmt.Errorf("workspace durable key must be a private 32-byte file")
 	}
 	defer clear(key)
-	remote, err := NewRemoteWithEgress(c.CapabilityEndpoint, c.CapabilityTokenEnv, c.Outbound)
-	if err != nil {
-		return nil, err
-	}
-	store, err := storage.NewObject(storage.ObjectConfig{Provider: c.Provider, Scope: c.Scope, AllowedHosts: c.AllowedHosts, Outbound: c.Outbound}, snapshotCapabilities{remote})
+	store, err := durableStore(c)
 	if err != nil {
 		return nil, err
 	}
 	return newDurableStore(store, key, cmpOr(c.MaxSnapshotBytes, defaultSnapshotBytes), c.Handoff)
+}
+
+// durableStore is the bucket of snapshots: signed directly with the workload
+// identity when s3 is set, otherwise through per-object capabilities.
+func durableStore(c *DurableConfig) (*storage.Object, error) {
+	if c.S3 != nil {
+		client, err := identityClient(c.Outbound)
+		if err != nil {
+			return nil, err
+		}
+		credentials, err := awssig.FromEnvironment(client, c.S3.Region, awsEnvironment)
+		if err != nil {
+			return nil, err
+		}
+		return storage.NewS3Object(storage.S3Config{Bucket: c.S3.Bucket, Region: c.S3.Region, Prefix: c.S3.Prefix, Outbound: c.Outbound}, credentials)
+	}
+	remote, err := NewRemoteWithEgress(c.CapabilityEndpoint, c.CapabilityTokenEnv, c.Outbound)
+	if err != nil {
+		return nil, err
+	}
+	return storage.NewObject(storage.ObjectConfig{Provider: c.Provider, Scope: c.Scope, AllowedHosts: c.AllowedHosts, Outbound: c.Outbound}, snapshotCapabilities{remote})
 }
 
 // snapshotCapabilities requests object capabilities for workspace snapshots
@@ -361,4 +390,16 @@ func (k *KubernetesCLI) snapshotBeforeReclaim(ctx context.Context, pod workspace
 		k.metrics.snapshots.Add(1)
 	}
 	return release, true
+}
+
+// identityClient reaches the workload-identity endpoint (STS or the Pod
+// Identity agent) through the same egress policy as the storage itself.
+func identityClient(outbound egress.Config) (*http.Client, error) {
+	transport := boundedTransport()
+	policy, err := egress.New(outbound)
+	if err != nil {
+		return nil, err
+	}
+	policy.Apply(transport)
+	return &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
