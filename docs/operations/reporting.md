@@ -36,7 +36,9 @@ value. Use them as parsed fields at query time instead.
 With `audit_required: true`, each tool execution reserves its event in the
 queue before it runs and is refused with `unavailable` when no capacity is
 left, so no execution runs without its `tool-execution` event reaching the sink
-(stdout). Control-plane, Pulse and session events stay best effort. Otherwise
+(stdout). With `audit_required_for: "write"` only executions of tools whose
+effect is `write` reserve and are refused; reads run with best-effort events.
+Control-plane, Pulse and session events stay best effort. Otherwise
 the queue is best effort and is not a compliance store. Reports built from it
 are accurate when the drop counter stays at zero; check it for the report period
 before publishing numbers.

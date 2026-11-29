@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xeipuuv/gojsonschema"
 )
@@ -171,7 +172,10 @@ type Options struct {
 	RankByOutcomes bool
 	// AuditRequired refuses an execution when its audit event cannot be
 	// reserved; Observer must implement AuditReserver.
-	AuditRequired          bool
+	AuditRequired bool
+	// AuditWritesOnly limits AuditRequired to tools whose effect is write; a
+	// read then runs, with its event counted as dropped when the queue is full.
+	AuditWritesOnly        bool
 	Policy                 Policy
 	DispatchGuard          DispatchGuard
 	ResultCache            *CacheOptions
@@ -530,7 +534,7 @@ func (c *Core) auditEmitter() (func(Event), error) {
 	if c.options.Observer == nil {
 		return nil, nil
 	}
-	if !c.options.AuditRequired {
+	if !c.options.AuditRequired || c.options.AuditWritesOnly {
 		return c.options.Observer.Observe, nil
 	}
 	emit, ok := c.options.Observer.(AuditReserver).Reserve()
@@ -541,6 +545,9 @@ func (c *Core) auditEmitter() (func(Event), error) {
 }
 
 func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subject, call Call, trace *executionTrace, output json.RawMessage, err error, emit func(Event)) {
+	if trace.emit != nil {
+		emit = trace.emit
+	}
 	outcome := "ok"
 	if err != nil {
 		outcome = Code(err)
@@ -621,6 +628,13 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 	}
 	if e = c.authorizeEffect(ctx, s, d, call.Arguments); e != nil {
 		return nil, staged(ctx, StageAuthorization, e)
+	}
+	if c.options.AuditRequired && c.options.AuditWritesOnly && d.Effect == "write" {
+		emit, ok := c.options.Observer.(AuditReserver).Reserve()
+		if !ok {
+			return nil, staged(ctx, StageAdmission, fail(codeUnavailable, "audit capacity unavailable; write refused"))
+		}
+		trace.emit = emit
 	}
 	return c.executeWithCache(ctx, s, d, binding, revision, call.Arguments)
 }
@@ -809,21 +823,58 @@ type rankedEntry struct {
 	score float64
 }
 
+// shortTerm is the length below which a term only adds to an entry that a
+// longer term already matched, so the articles and prepositions of a whole
+// user sentence used as the query do not match every tool.
+const shortTerm = 3
+
+// queryTerms returns the distinct lowercase terms of query; a repeated word
+// counts once.
+func queryTerms(query string) (long, short []string) {
+	seen := map[string]bool{}
+	for _, term := range terms.FindAllString(strings.ToLower(query), -1) {
+		if seen[term] {
+			continue
+		}
+		seen[term] = true
+		if utf8.RuneCountInString(term) < shortTerm {
+			short = append(short, term)
+		} else {
+			long = append(long, term)
+		}
+	}
+	return long, short
+}
+
+// termScore weighs a term found in the name above one in the description.
+func termScore(name, description string, terms []string) float64 {
+	score := 0.0
+	for _, term := range terms {
+		if strings.Contains(name, term) {
+			score += 5
+		}
+		if strings.Contains(description, term) {
+			score++
+		}
+	}
+	return score
+}
+
 // rankEntries orders entries by text relevance, multiplied by weight(entry)
 // when weight is not nil (for example the tool's observed reliability).
+// When the query has terms of at least three letters, an entry must match
+// one of them; shorter terms then only refine the order. A query made only
+// of short terms (such as "s3") matches on them as before.
 func rankEntries(entries []Entry, query string, weight func(Entry) float64) []rankedEntry {
 	matches := []rankedEntry{}
-	queryTerms := terms.FindAllString(strings.ToLower(query), -1)
+	long, short := queryTerms(query)
 	for _, t := range entries {
-		score := 0.0
 		name, description := strings.ToLower(t.Name), strings.ToLower(t.Description)
-		for _, term := range queryTerms {
-			if strings.Contains(name, term) {
-				score += 5
-			}
-			if strings.Contains(description, term) {
-				score++
-			}
+		var score float64
+		if len(long) == 0 {
+			score = termScore(name, description, short)
+		} else if score = termScore(name, description, long); score > 0 {
+			score += termScore(name, description, short)
 		}
 		if score > 0 && weight != nil {
 			score *= weight(t)

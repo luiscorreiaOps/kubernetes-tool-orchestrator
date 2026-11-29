@@ -59,3 +59,20 @@ func TestDispatchGuardRejectsAmbiguousConfigurationBeforeInheritance(t *testing.
 		}
 	}
 }
+
+func TestAuditRequiredForWrites(t *testing.T) {
+	for _, invalid := range []orchestrator.ServiceConfig{{AuditRequiredFor: "reads"}, {AuditRequiredFor: "write"}} {
+		config := configFixture(t)
+		config.AuditRequired, config.AuditRequiredFor = invalid.AuditRequired, invalid.AuditRequiredFor
+		if _, err := build(config); err == nil {
+			t.Fatal("invalid audit_required_for accepted", invalid.AuditRequiredFor)
+		}
+	}
+	for _, scope := range []string{"", "all", "write"} {
+		config := configFixture(t)
+		config.AuditRequired, config.AuditRequiredFor = true, scope
+		if _, err := build(config); err != nil {
+			t.Fatal(scope, err)
+		}
+	}
+}

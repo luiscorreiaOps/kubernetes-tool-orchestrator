@@ -73,7 +73,8 @@ task success against the existing runtime. Measure with the actual foundation
 model before declaring an end-to-end improvement.
 
 A runtime may prefetch a small authorized search result using the user's request
-and provide those schemas as context before inference. Retain search as a fallback
+(`prefetch_for_prompt` in the reference client) and provide those schemas as
+context before inference. Retain search as a fallback
 when the candidates do not cover the task. Avoid treating lexical ranking as a
 semantic router: the reference ranking is lexical. Router decisions and actual
 record/document authorization remain outside this ranking.

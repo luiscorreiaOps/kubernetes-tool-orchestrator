@@ -52,7 +52,14 @@ type OTLPExporter struct {
 	exported atomic.Uint64
 	dropped  atomic.Uint64
 	failed   atomic.Uint64
+	retries  atomic.Uint64
 }
+
+// otlpBackoff is the wait before each retry of a batch whose export failed
+// transiently (no answer, 408, 429 or 5xx). Retries run in the exporter's own
+// goroutine and never delay an execution; spans that arrive meanwhile queue
+// up to otlpQueue and are dropped (and counted) beyond it.
+var otlpBackoff = []time.Duration{250 * time.Millisecond, time.Second}
 
 // NewOTLPExporter validates config; client should apply the egress policy.
 func NewOTLPExporter(config OTLPConfig, client *http.Client) (*OTLPExporter, error) {
@@ -121,26 +128,41 @@ func (x *OTLPExporter) Run(ctx context.Context) {
 
 func (x *OTLPExporter) export(events []Event) {
 	body, _ := json.Marshal(x.payload(events))
+	for attempt := 0; ; attempt++ {
+		retry, ok := x.send(body)
+		if ok {
+			x.exported.Add(uint64(len(events)))
+			return
+		}
+		if !retry || attempt == len(otlpBackoff) {
+			x.failed.Add(uint64(len(events)))
+			return
+		}
+		x.retries.Add(1)
+		time.Sleep(otlpBackoff[attempt])
+	}
+}
+
+// send posts one batch; retry reports whether a failure is transient.
+func (x *OTLPExporter) send(body []byte) (retry, ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), otlpTimeout)
 	defer cancel()
 	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, x.config.Endpoint, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	if err := x.headers(request.Header); err != nil {
-		x.failed.Add(uint64(len(events)))
-		return
+		return false, false
 	}
 	response, err := x.client.Do(request)
 	if err != nil {
-		x.failed.Add(uint64(len(events)))
-		return
+		return true, false
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	_ = response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		x.failed.Add(uint64(len(events)))
-		return
+	status := response.StatusCode
+	if status >= 200 && status <= 299 {
+		return false, true
 	}
-	x.exported.Add(uint64(len(events)))
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500, false
 }
 
 func (x *OTLPExporter) headers(header http.Header) error {
@@ -238,5 +260,5 @@ func span(e Event) map[string]any {
 
 // WriteMetrics exposes export counters.
 func (x *OTLPExporter) WriteMetrics(w io.Writer) {
-	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_otlp_spans_total counter\ntool_orchestrator_otlp_spans_total{result=\"exported\"} %d\ntool_orchestrator_otlp_spans_total{result=\"dropped\"} %d\ntool_orchestrator_otlp_spans_total{result=\"failed\"} %d\n", x.exported.Load(), x.dropped.Load(), x.failed.Load())
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_otlp_spans_total counter\ntool_orchestrator_otlp_spans_total{result=\"exported\"} %d\ntool_orchestrator_otlp_spans_total{result=\"dropped\"} %d\ntool_orchestrator_otlp_spans_total{result=\"failed\"} %d\n# TYPE tool_orchestrator_otlp_export_retries_total counter\ntool_orchestrator_otlp_export_retries_total %d\n", x.exported.Load(), x.dropped.Load(), x.failed.Load(), x.retries.Load())
 }

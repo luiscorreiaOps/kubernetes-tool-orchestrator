@@ -33,6 +33,19 @@ decisions bounded by the namespace budget. A completed Job cannot execute the
 next tool call. Validate the rendered manifests and actual node/runtime behavior
 before enabling this optional profile in a cluster.
 
+## Workspace image cache on every node
+
+`deploy/prewarming/workspace-image-cache.yaml` is a separate optional DaemonSet
+in its own namespace (`tool-orchestrator-image-cache`, Pod Security
+`restricted`, deny-all network policy). On each node with the selected labels
+it pulls the reviewed workspace image in an init container that only runs
+`--healthcheck`, then idles in a pinned pause image (1m CPU, 8 MiB request).
+Unlike the Job above, it covers every eligible node, including nodes an
+autoscaler adds later, and keeps the image referenced so image garbage
+collection keeps it while the pod runs. It holds no workspace, user, chat or
+credential and is never used to run a command. It is not part of the
+kustomization; apply it on purpose with both digests replaced.
+
 ## Supported design boundaries
 
 `deploy/internet-worker-pool` keeps one native Internet HTTP worker ready by

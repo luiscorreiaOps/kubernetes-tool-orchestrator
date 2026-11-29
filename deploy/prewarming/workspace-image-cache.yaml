@@ -1,0 +1,90 @@
+# Keeps the reviewed workspace image on every eligible node, including nodes
+# added later, so the first command of a chat does not wait for an image pull.
+# The init container only pulls the image and runs its health check; the pod
+# then idles in a minimal pause container. No workspace, user, chat or
+# credential is ever present here, and no pod is shared with a session.
+# Apply this as a separate optional component; it is not in the kustomization.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tool-orchestrator-image-cache
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    istio-injection: disabled
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tool-orchestrator-image-cache-sa
+  namespace: tool-orchestrator-image-cache
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-orchestrator-image-cache-deny-all
+  namespace: tool-orchestrator-image-cache
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tool-orchestrator-workspace-image-cache
+  namespace: tool-orchestrator-image-cache
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-workspace-image-cache}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 25%}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tool-orchestrator-workspace-image-cache, kuma.io/sidecar-injection: disabled, sidecar.istio.io/inject: 'false'}
+      annotations:
+        sidecar.istio.io/inject: 'false'
+    spec:
+      serviceAccountName: tool-orchestrator-image-cache-sa
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 0
+      # Match the nodes where workspace pods can be scheduled (same labels and
+      # tolerations as the workspace RuntimeClass scheduling section).
+      nodeSelector:
+        kubernetes.io/os: linux
+        tool-orchestrator.dev/session-profile-ready: 'true'
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: pull-workspace-image
+          # The same digest as the workspace skill image and the approved profile.
+          image: registry.invalid/workspace@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command: [/workspace-runtime]
+          args: [--healthcheck]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi, ephemeral-storage: 8Mi}
+            limits: {cpu: 50m, memory: 32Mi, ephemeral-storage: 8Mi}
+      containers:
+        - name: idle
+          # A reviewed pause image, pinned by digest.
+          image: registry.invalid/pause@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 1m, memory: 8Mi, ephemeral-storage: 1Mi}
+            limits: {cpu: 10m, memory: 16Mi, ephemeral-storage: 1Mi}

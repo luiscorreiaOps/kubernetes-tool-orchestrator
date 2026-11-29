@@ -44,13 +44,21 @@ type ObjectConfig struct {
 type Object struct {
 	config ObjectConfig
 	source CapabilitySource
+	direct *s3Direct
 	client *http.Client
 	now    func() time.Time
 	slots  chan struct{}
 }
 
 func NewObject(config ObjectConfig, source CapabilitySource) (*Object, error) {
-	if source == nil || !slices.Contains([]string{"s3", "azure", "gcs"}, config.Provider) || len(config.Scope) < 1 || len(config.Scope) > 128 || strings.ContainsAny(config.Scope, "\r\n\x00") || len(config.AllowedHosts) < 1 || len(config.AllowedHosts) > 8 {
+	if source == nil {
+		return nil, fmt.Errorf("invalid private object-storage configuration")
+	}
+	return newObject(config, source, nil)
+}
+
+func newObject(config ObjectConfig, source CapabilitySource, direct *s3Direct) (*Object, error) {
+	if !slices.Contains([]string{"s3", "azure", "gcs"}, config.Provider) || len(config.Scope) < 1 || len(config.Scope) > 128 || strings.ContainsAny(config.Scope, "\r\n\x00") || len(config.AllowedHosts) < 1 || len(config.AllowedHosts) > 8 {
 		return nil, fmt.Errorf("invalid private object-storage configuration")
 	}
 	for _, host := range config.AllowedHosts {
@@ -65,13 +73,16 @@ func NewObject(config ObjectConfig, source CapabilitySource) (*Object, error) {
 		return nil, e
 	}
 	policy.Apply(transport)
-	return &Object{config: config, source: source, client: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, now: time.Now, slots: make(chan struct{}, 2)}, nil
+	return &Object{config: config, source: source, direct: direct, client: &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, now: time.Now, slots: make(chan struct{}, 2)}, nil
 }
 func (s *Object) Close() { s.client.CloseIdleConnections() }
 
 func (s *Object) request(ctx context.Context, key, method string, body []byte) (*http.Response, error) {
 	if !ValidKey(key) || ctx.Err() != nil {
 		return nil, fmt.Errorf("object operation denied")
+	}
+	if s.direct != nil {
+		return s.directRequest(ctx, key, method, body)
 	}
 	capability, e := s.source.ResolveStorageCapability(ctx, s.config.Scope, key, method)
 	if e != nil || !s.validCapability(capability, key, method) {

@@ -17,8 +17,9 @@ type WorkspaceFiles interface {
 	// WorkspaceFileLimit returns the largest file accepted for the tool and
 	// whether file transfer is enabled for it.
 	WorkspaceFileLimit(Definition) (int64, bool)
-	// UploadWorkspaceFile stores exactly size bytes of body as a new file.
-	UploadWorkspaceFile(ctx context.Context, s Subject, d Definition, name string, size int64, body io.Reader) error
+	// UploadWorkspaceFile stores exactly size bytes of body as a new file or,
+	// with replace, atomically in place of an existing regular file.
+	UploadWorkspaceFile(ctx context.Context, s Subject, d Definition, name string, size int64, body io.Reader, replace bool) error
 	DownloadWorkspaceFile(ctx context.Context, s Subject, d Definition, name string, w io.Writer) error
 	ListWorkspaceFiles(ctx context.Context, s Subject, d Definition) (json.RawMessage, error)
 }
@@ -90,8 +91,8 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// workspaceFiles serves PUT (upload), GET with path (download) and GET without
-// path (listing). Bytes are raw: no JSON envelope, no redaction, no model
+// workspaceFiles serves PUT (upload, or replace with replace=true), GET with
+// path (download) and GET without path (listing). Bytes are raw: no JSON envelope, no redaction, no model
 // context. A download is buffered up to the tool's limit so a failed transfer
 // is reported with a status code instead of a truncated body.
 func (s *Server) workspaceFiles(w http.ResponseWriter, r *http.Request, subject Subject) {
@@ -102,12 +103,20 @@ func (s *Server) workspaceFiles(w http.ResponseWriter, r *http.Request, subject 
 	toolID, version, name := query.Get("tool_id"), query.Get("version"), query.Get("path")
 	operation := "download"
 	switch {
+	case r.Method == http.MethodPut && query.Get("replace") == "true":
+		operation = "replace"
 	case r.Method == http.MethodPut:
 		operation = "upload"
 	case name == "":
 		operation = "list"
 	}
 	started := time.Now()
+	if value, present := query["replace"]; present && (operation != "replace" || len(value) != 1) {
+		e := fail(codeInvalidArguments, "replace must be true, once, on a PUT")
+		s.Core.observeTransfer(ctx, subject, toolID, operation, started, 0, e)
+		respondError(w, e)
+		return
+	}
 	files, d, limit, release, e := s.Core.workspaceTransfer(ctx, subject, toolID, version, operation, name)
 	if e != nil {
 		s.Core.observeTransfer(ctx, subject, toolID, operation, started, 0, e)
@@ -117,7 +126,7 @@ func (s *Server) workspaceFiles(w http.ResponseWriter, r *http.Request, subject 
 	defer release()
 	var size int64
 	switch operation {
-	case "upload":
+	case "upload", "replace":
 		// The server read timeout is sized for JSON requests; an upload may
 		// take until the call deadline.
 		switch {
@@ -129,7 +138,7 @@ func (s *Server) workspaceFiles(w http.ResponseWriter, r *http.Request, subject 
 			deadline, _ := ctx.Deadline()
 			_ = http.NewResponseController(w).SetReadDeadline(deadline)
 			body := &countingReader{Reader: http.MaxBytesReader(w, r.Body, r.ContentLength)}
-			e = files.UploadWorkspaceFile(ctx, subject, d, name, r.ContentLength, body)
+			e = files.UploadWorkspaceFile(ctx, subject, d, name, r.ContentLength, body, operation == "replace")
 			size = body.n
 		}
 		if e == nil {

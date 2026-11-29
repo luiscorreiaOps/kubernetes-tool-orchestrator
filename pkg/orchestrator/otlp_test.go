@@ -75,7 +75,48 @@ func TestOTLPExporterSendsBoundedSpans(t *testing.T) {
 	}
 }
 
+func fastOTLPRetries(t *testing.T) {
+	t.Helper()
+	original := otlpBackoff
+	otlpBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { otlpBackoff = original })
+}
+
+func TestOTLPExporterRetriesTransientFailuresOnly(t *testing.T) {
+	fastOTLPRetries(t)
+	event := Event{Component: "tool-execution", Timestamp: time.Now(), Outcome: "ok"}
+	for _, c := range []struct {
+		replies  []int
+		attempts int
+		exported uint64
+	}{
+		{[]int{503, 200}, 2, 1},
+		{[]int{429, 408, 200}, 3, 1},
+		{[]int{502, 502, 502, 200}, 3, 0},
+		{[]int{400, 200}, 1, 0},
+	} {
+		attempts := 0
+		x, _ := NewOTLPExporter(OTLPConfig{Endpoint: "https://collector.example"}, &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			status := c.replies[attempts]
+			attempts++
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(""))}, nil
+		})})
+		x.export([]Event{event})
+		if attempts != c.attempts || x.exported.Load() != c.exported || x.failed.Load() != 1-c.exported || x.retries.Load() != uint64(c.attempts-1) {
+			t.Fatal(c.replies, attempts, x.exported.Load(), x.failed.Load(), x.retries.Load())
+		}
+	}
+	var metrics strings.Builder
+	x, _ := NewOTLPExporter(OTLPConfig{Endpoint: "https://collector.example"}, http.DefaultClient)
+	x.retries.Add(2)
+	x.WriteMetrics(&metrics)
+	if !strings.Contains(metrics.String(), "tool_orchestrator_otlp_export_retries_total 2\n") {
+		t.Fatal(metrics.String())
+	}
+}
+
 func TestOTLPExporterFailuresAreCountedNotBlocking(t *testing.T) {
+	fastOTLPRetries(t)
 	collector := &otlpCollector{status: 500}
 	server := httptest.NewServer(collector)
 	defer server.Close()

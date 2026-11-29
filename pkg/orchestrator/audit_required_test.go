@@ -72,3 +72,46 @@ func TestAuditReservationKeepsCapacityAndHandlesShutdown(t *testing.T) {
 		t.Fatal("audit_required accepted without a reserving queue")
 	}
 }
+
+func TestAuditRequiredForWritesOnly(t *testing.T) {
+	events := make(chan Event, 4)
+	queue, err := NewAuditQueue(1, ObserverFunc(func(e Event) { events <- e }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	effect := "read"
+	registry := &fakeRegistry{definition: func(string) (Definition, error) {
+		d := definition
+		d.Effect = effect
+		return d, nil
+	}}
+	executed := 0
+	c := fixture(t, registry, func(o *Options) {
+		o.Observer, o.AuditRequired, o.AuditWritesOnly = queue, true, true
+		o.Policy = policyFunc(func(context.Context, Subject, Definition, json.RawMessage) error { return nil })
+		o.Executor = executeFunc(func(context.Context, Subject, Definition, json.RawMessage, string) (json.RawMessage, error) {
+			executed++
+			return json.RawMessage(`{"ok":true}`), nil
+		})
+	})
+	queue.Observe(Event{Component: "filler"})
+	if _, e := c.Execute(t.Context(), subject, call); e != nil || executed != 1 {
+		t.Fatal("a read must run when the audit queue is full", e, executed)
+	}
+	effect = "write"
+	if _, e := c.Execute(t.Context(), subject, call); Code(e) != codeUnavailable || executed != 1 {
+		t.Fatal("write executed without audit capacity", e, executed)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go queue.Run(ctx)
+	if e := <-events; e.Component != "filler" {
+		t.Fatal(e)
+	}
+	if _, e := c.Execute(t.Context(), subject, call); e != nil || executed != 2 {
+		t.Fatal(e, executed)
+	}
+	if e := <-events; e.Component != "tool-execution" || e.Outcome != "ok" {
+		t.Fatal("reserved write event lost", e)
+	}
+}

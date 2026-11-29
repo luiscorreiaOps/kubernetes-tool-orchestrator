@@ -60,3 +60,29 @@ func TestReliabilityIgnoresCallerMistakes(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestRankEntriesUsesAWholeSentenceAsQuery(t *testing.T) {
+	entries := []Entry{
+		{ID: "a-noise", Name: "calendar", Description: "a list of events"},
+		{ID: "b-s3", Name: "s3", Description: "objects of a bucket"},
+		{ID: "c-report", Name: "report", Description: "builds a sales report of a month"},
+	}
+	ids := func(query string) []string {
+		out := []string{}
+		for _, m := range rankEntries(entries, query, nil) {
+			out = append(out, m.entry.ID)
+		}
+		return out
+	}
+	if got := ids("Please, build a report of the sales of a month"); len(got) != 1 || got[0] != "c-report" {
+		t.Fatal("short words of a sentence matched unrelated tools", got)
+	}
+	if got := ids("S3"); len(got) != 1 || got[0] != "b-s3" {
+		t.Fatal("a query of only short terms must still match", got)
+	}
+	repeated := rankEntries(entries, "report report REPORT", nil)
+	single := rankEntries(entries, "report", nil)
+	if len(repeated) != 1 || repeated[0].score != single[0].score {
+		t.Fatal("a repeated term must count once", repeated, single)
+	}
+}
