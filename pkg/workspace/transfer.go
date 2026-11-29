@@ -29,6 +29,10 @@ const (
 
 var errRejected = errors.New("workspace transfer rejected")
 
+// nonBlockNoFollow opens without waiting on FIFOs and without following a
+// final symlink.
+const nonBlockNoFollow = syscall.O_NONBLOCK | syscall.O_NOFOLLOW
+
 // Entry is a regular file in the workspace, relative to its root.
 type Entry struct {
 	Path  string `json:"path"`
@@ -76,7 +80,7 @@ func ReadFile(root *os.Root, name string, w io.Writer, limit int64) error {
 	if !safePath(name) || limit < 1 || limit > MaxTransferBytes {
 		return errRejected
 	}
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	file, err := root.OpenFile(name, os.O_RDONLY|nonBlockNoFollow, 0)
 	if err != nil {
 		return errRejected
 	}
