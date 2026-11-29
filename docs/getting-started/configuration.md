@@ -27,6 +27,7 @@ itself. Unknown or out-of-range values stop startup.
 | `outbound` | direct | Optional corporate proxy for outbound calls; see [corporate proxy](../deployment/corporate-proxy.md). |
 | `schema_cache` | disabled | Optional bounded compilation reuse; never caches grants or credentials. See [schema compilation](../features/schema-compilation.md). |
 | `trace_context` | disabled | Optional bounded traceparent correlation; incoming trust and per-target propagation are explicit. See [trace context](../operations/trace-context.md). |
+| `tool_flags` | absent | Restrictive flags by tool/context/cohort, native private journal or generic HTTP source. See [tool flags](../features/tool-flags.md). |
 | `dispatch_guard` | absent | Optional final invocation-bound approval/audit gate; see [dispatch authorization](../features/dispatch-authorization.md). |
 | `result_cache` | disabled | Optional result cache for public read tools; see [cache](../reference/cache.md). |
 | `large_results` | disabled | Page results above a size budget instead of rejecting them; see [large results](../features/large-results.md). |

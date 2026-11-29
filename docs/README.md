@@ -40,6 +40,7 @@
 - [Pulse: health of models, MCP servers, and tools](features/pulse.md)
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
+- [Tool availability flags, rollout and operator history](features/tool-flags.md)
 - [Final dispatch authorization](features/dispatch-authorization.md)
 - [Bounded schema compilation reuse](features/schema-compilation.md)
 - [Internet tools](features/internet-tools.md)

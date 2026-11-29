@@ -51,6 +51,7 @@ func (c *Core) Metrics(w io.Writer) {
 		_, _ = fmt.Fprintf(w, "tool_orchestrator_execution_duration_seconds_bucket{le=%q} %d\n", fmt.Sprintf("%g", bound.Seconds()), c.durations[i].Load())
 	}
 	_, _ = fmt.Fprintf(w, "tool_orchestrator_execution_duration_seconds_bucket{le=\"+Inf\"} %d\ntool_orchestrator_execution_duration_seconds_sum %g\ntool_orchestrator_execution_duration_seconds_count %d\n", c.requests.Load(), float64(c.durationNS.Load())/float64(time.Second), c.requests.Load())
+	c.toolFlagMetrics(w)
 	c.schemaCacheMetrics(w)
 	c.largeResultMetrics(w)
 	if c.options.Pulse != nil {
@@ -102,4 +103,11 @@ func (c *Core) schemaCacheMetrics(w io.Writer) {
 	}{{"resident_entries", s.entries.Load()}, {"schema_bytes", s.bytes.Load()}} {
 		_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schema_cache_%s gauge\ntool_orchestrator_schema_cache_%s %d\n", metric.name, metric.name, metric.value)
 	}
+}
+
+func (c *Core) toolFlagMetrics(w io.Writer) {
+	if c.options.ToolFlags == nil && len(c.requiredFlags) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_tool_flag_checks_total counter\ntool_orchestrator_tool_flag_checks_total{outcome=\"allowed\"} %d\ntool_orchestrator_tool_flag_checks_total{outcome=\"denied\"} %d\ntool_orchestrator_tool_flag_checks_total{outcome=\"unavailable\"} %d\n", c.flagAllowed.Load(), c.flagDenied.Load(), c.flagUnavailable.Load())
 }

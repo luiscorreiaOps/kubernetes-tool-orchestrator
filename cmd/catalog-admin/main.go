@@ -151,6 +151,9 @@ func writeFile(file outputFile, body []byte) error {
 }
 
 func execute(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "flags" {
+		return executeFlags(ctx, args[1:], os.Stdout)
+	}
 	if len(args) != 2 || (args[0] != "backup" && args[0] != "restore" && args[0] != "verify") {
 		return fmt.Errorf("usage: catalog-admin backup|restore|verify CONFIG.json")
 	}

@@ -99,25 +99,26 @@ type Policy interface {
 	Authorize(context.Context, Subject, Definition, json.RawMessage) error
 }
 type Event struct {
-	BatchID       string    `json:"batch_id,omitempty"`
-	TraceID       string    `json:"trace_id,omitempty"`
-	SpanID        string    `json:"span_id,omitempty"`
-	ParentSpanID  string    `json:"parent_span_id,omitempty"`
-	Component     string    `json:"component"`
-	Timestamp     time.Time `json:"timestamp"`
-	InvocationID  string    `json:"invocation_id"`
-	TenantID      string    `json:"tenant_id"`
-	ActorID       string    `json:"actor_id"`
-	AgentID       string    `json:"agent_id"`
-	SessionID     string    `json:"session_id"`
-	ToolID        string    `json:"tool_id"`
-	Version       string    `json:"version"`
-	TaskID        string    `json:"task_id,omitempty"`
-	ParentTaskID  string    `json:"parent_task_id,omitempty"`
-	Outcome       string    `json:"outcome"`
-	DurationMS    int64     `json:"duration_ms"`
-	ExitCode      *int      `json:"exit_code,omitempty"`
-	ResourceCount int       `json:"resource_count,omitempty"`
+	FeatureFlagRevision string    `json:"feature_flag_revision,omitempty"`
+	BatchID             string    `json:"batch_id,omitempty"`
+	TraceID             string    `json:"trace_id,omitempty"`
+	SpanID              string    `json:"span_id,omitempty"`
+	ParentSpanID        string    `json:"parent_span_id,omitempty"`
+	Component           string    `json:"component"`
+	Timestamp           time.Time `json:"timestamp"`
+	InvocationID        string    `json:"invocation_id"`
+	TenantID            string    `json:"tenant_id"`
+	ActorID             string    `json:"actor_id"`
+	AgentID             string    `json:"agent_id"`
+	SessionID           string    `json:"session_id"`
+	ToolID              string    `json:"tool_id"`
+	Version             string    `json:"version"`
+	TaskID              string    `json:"task_id,omitempty"`
+	ParentTaskID        string    `json:"parent_task_id,omitempty"`
+	Outcome             string    `json:"outcome"`
+	DurationMS          int64     `json:"duration_ms"`
+	ExitCode            *int      `json:"exit_code,omitempty"`
+	ResourceCount       int       `json:"resource_count,omitempty"`
 	// Resource, FromState, ToState and Reason describe a pulse state change.
 	Resource  string `json:"resource,omitempty"`
 	FromState string `json:"from_state,omitempty"`
@@ -145,6 +146,8 @@ type Event struct {
 // Observers receive neither credentials, arguments nor tool output.
 type Observer interface{ Observe(Event) }
 type Options struct {
+	ToolFlags              ToolFlags
+	RequiredFlagTools      []string
 	SchemaCache            *SchemaCacheOptions
 	TraceContext           bool
 	Registry               Registry
@@ -169,19 +172,22 @@ type Options struct {
 	Pulse *pulse.Registry
 }
 type Core struct {
-	schemas            *schemaCache
-	closed             atomic.Bool
-	closeOnce          sync.Once
-	options            Options
-	cache              *resultCache
-	large              *largeResults
-	slots, pending     chan struct{}
-	taskWorkers        chan struct{}
-	actors             *actorAdmission
-	requests, failures atomic.Uint64
-	outcomes           [12]atomic.Uint64
-	durations          [13]atomic.Uint64
-	durationNS         atomic.Uint64
+	flagNow                                  func() time.Time
+	requiredFlags                            map[string]bool
+	flagAllowed, flagDenied, flagUnavailable atomic.Uint64
+	schemas                                  *schemaCache
+	closed                                   atomic.Bool
+	closeOnce                                sync.Once
+	options                                  Options
+	cache                                    *resultCache
+	large                                    *largeResults
+	slots, pending                           chan struct{}
+	taskWorkers                              chan struct{}
+	actors                                   *actorAdmission
+	requests, failures                       atomic.Uint64
+	outcomes                                 [12]atomic.Uint64
+	durations                                [13]atomic.Uint64
+	durationNS                               atomic.Uint64
 }
 type Error struct {
 	Code    string
@@ -221,6 +227,16 @@ func New(o Options) (*Core, error) {
 	if o.Registry == nil || o.Executor == nil {
 		return nil, fmt.Errorf("registry and executor required")
 	}
+	requiredFlags := map[string]bool{}
+	if len(o.RequiredFlagTools) > MaxTools {
+		return nil, fmt.Errorf("too many flag-controlled tools")
+	}
+	for _, id := range o.RequiredFlagTools {
+		if !ValidText(id, MaxIdentifierBytes) || requiredFlags[id] {
+			return nil, fmt.Errorf("invalid flag-controlled tool ID")
+		}
+		requiredFlags[id] = true
+	}
 	o = withDefaults(o)
 	if e := validateLimits(o); e != nil {
 		return nil, e
@@ -239,7 +255,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -323,6 +339,11 @@ func bound(b AgentBindings, id string) (Binding, bool) {
 	return Binding{}, false
 }
 func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
+	if c.options.ToolFlags != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.options.Timeout)
+		defer cancel()
+	}
 	b, e := c.bindings(ctx, s)
 	if e != nil {
 		return nil, e
@@ -340,6 +361,12 @@ func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
 			return nil, fail(codeLimitExceeded, "catalog metadata entry invalid or oversized")
 		}
 		if _, ok := bound(b, t.ID); ok {
+			if err := c.checkToolFlags(ctx, s, t); err != nil {
+				if Code(err) == codeForbidden {
+					continue
+				}
+				return nil, err
+			}
 			out = append(out, t)
 		}
 	}
@@ -350,6 +377,11 @@ func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
 var terms = regexp.MustCompile(`[\p{L}\p{N}]+`)
 
 func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) ([]Discovered, error) {
+	if c.options.ToolFlags != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.options.Timeout)
+		defer cancel()
+	}
 	if strings.TrimSpace(query) == "" || len(query) > 1024 || limit < 1 || limit > 5 {
 		return nil, fail(codeInvalidArguments, "query required; limit must be 1..5")
 	}
@@ -367,6 +399,9 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 		}
 		if d.ID != matches[i].entry.ID || d.Version != matches[i].entry.Version {
 			return nil, fail(codeVersionConflict, "catalog changed; repeat discovery")
+		}
+		if e = c.checkToolFlags(ctx, s, d.Entry); e != nil {
+			return nil, e
 		}
 		if _, e = c.compiledSchema(ctx, s, d); e != nil {
 			return nil, schemaValidationFailure(e, "selected schema invalid or oversized")
@@ -447,6 +482,7 @@ func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subjec
 	if c.options.Observer != nil {
 		taskID, parentTaskID := taskAuditIDs(ctx)
 		event := Event{Component: "tool-execution", Timestamp: time.Now().UTC(), InvocationID: InvocationID(ctx), TenantID: AuditID(s.TenantID), ActorID: AuditID(s.ActorID), AgentID: AuditID(s.AgentID), SessionID: AuditID(s.SessionID), ToolID: AuditID(call.ToolID), Version: AuditID(call.Version), TaskID: taskID, ParentTaskID: parentTaskID, Outcome: metricOutcomes[outcomeIndex(outcome)], DurationMS: time.Since(started).Milliseconds()}
+		event.FeatureFlagRevision = trace.flagRevision
 		event.BatchID, _ = ctx.Value(batchEventKey{}).(string)
 		event.TraceID, event.SpanID, event.ParentSpanID = TraceContextIDs(ctx)
 		trace.apply(&event, output, err)
@@ -473,6 +509,9 @@ func (c *Core) authorizedDefinition(ctx context.Context, s Subject, call Call) (
 		return Definition{}, Binding{}, "", fail(codeForbidden, "individual remote tool is not bound to product agent")
 	}
 
+	if e = c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return Definition{}, Binding{}, "", e
+	}
 	return d, binding, bindings.Revision, nil
 }
 func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawMessage, error) {
@@ -492,6 +531,9 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 		return nil, staged(ctx, StageAdmission, e)
 	}
 	defer release()
+	if e = c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return nil, e
+	}
 	if e = c.validateArguments(ctx, s, d, call.Arguments); e != nil {
 		return nil, staged(ctx, StageValidation, e)
 	}
@@ -551,6 +593,9 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e := authorizeTask(ctx, c, s, d.ID); e != nil {
 		return nil, staged(ctx, StageAuthorization, e)
 	}
+	if e := c.checkToolFlags(ctx, s, d.Entry); e != nil {
+		return nil, e
+	}
 	expires, guardError := c.authorizeDispatch(ctx, s, d, args)
 	if guardError != nil {
 		return nil, guardError
@@ -561,6 +606,9 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 		}
 	}
 	if e := checkDispatchDeadline(ctx, expires); e != nil {
+		return nil, e
+	}
+	if e := c.checkToolFlags(ctx, s, d.Entry); e != nil {
 		return nil, e
 	}
 	started := time.Now()

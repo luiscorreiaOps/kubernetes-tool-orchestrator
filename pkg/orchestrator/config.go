@@ -15,6 +15,7 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 
 // Configuration files contain references/metadata, never credential values.
 type ServiceConfig struct {
+	ToolFlags           json.RawMessage     `json:"tool_flags,omitempty"`
 	BatchEventsEnabled  bool                `json:"batch_events_enabled,omitempty"`
 	SchemaCache         *SchemaCacheConfig  `json:"schema_cache,omitempty"`
 	TraceContext        *TraceContextConfig `json:"trace_context,omitempty"`
