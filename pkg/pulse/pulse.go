@@ -22,9 +22,13 @@ const (
 	OutcomeTimeout
 	OutcomeRateLimited
 	OutcomeUnavailable
+	// OutcomeToolError is a functional failure answered by a reachable
+	// target (an MCP isError result or JSON-RPC error). It is counted
+	// separately and does not mark the target unhealthy by itself.
+	OutcomeToolError
 )
 
-var outcomeNames = [...]string{"ok", "error", "timeout", "rate_limited", "unavailable"}
+var outcomeNames = [...]string{"ok", "error", "timeout", "rate_limited", "unavailable", "tool_error"}
 
 func (o Outcome) String() string { return outcomeNames[o] }
 
@@ -53,6 +57,7 @@ const (
 	ReasonNoRecentSamples     = "no_recent_samples"
 	ReasonConsecutiveFailures = "consecutive_failures"
 	ReasonErrorRate           = "error_rate"
+	ReasonFunctionalErrors    = "functional_errors"
 	ReasonRateLimited         = "rate_limited"
 	ReasonLatency             = "latency"
 	ReasonMissingTools        = "missing_tools"
@@ -100,6 +105,16 @@ type sample struct {
 	at      time.Time
 	latency time.Duration
 	outcome Outcome
+	usage   Usage
+	cause   string
+}
+
+// Usage totals what reports declared for a resource, for example model tokens
+// and cost; KTO never reads a provider account.
+type Usage struct {
+	InputTokens  uint64 `json:"input_tokens"`
+	OutputTokens uint64 `json:"output_tokens"`
+	CostMicros   uint64 `json:"cost_micros"`
 }
 
 type resource struct {
@@ -110,6 +125,7 @@ type resource struct {
 	degradedLatency time.Duration
 	offlineAfter    int
 	errorRate       float64
+	functionalRate  float64
 	window          time.Duration
 	probeType       string
 	expectedTools   []string
@@ -132,6 +148,8 @@ type resource struct {
 	toolsCount   int
 	missingTools []string
 	truncated    bool
+	usage        Usage
+	failureCause string
 }
 
 type group struct {
@@ -255,6 +273,7 @@ func applyThresholds(res *resource, t Thresholds) {
 	if t.ErrorRateDegraded > 0 {
 		res.errorRate = t.ErrorRateDegraded
 	}
+	res.functionalRate = t.FunctionalErrorRateDegraded
 	res.window = seconds(t.WindowSeconds, res.window)
 }
 
@@ -418,8 +437,11 @@ func (res *resource) push(s sample) {
 	res.samples[res.head] = s
 	res.head = (res.head + 1) % MaxSamples
 	res.count = min(res.count+1, MaxSamples)
+	res.usage.InputTokens += s.usage.InputTokens
+	res.usage.OutputTokens += s.usage.OutputTokens
+	res.usage.CostMicros += s.usage.CostMicros
 	switch s.outcome {
-	case OutcomeOK:
+	case OutcomeOK, OutcomeToolError:
 		res.consecutive = 0
 		res.lastOK = later(res.lastOK, s.at)
 	case OutcomeRateLimited:
@@ -427,6 +449,9 @@ func (res *resource) push(s sample) {
 	default:
 		res.consecutive++
 		res.lastFailure = later(res.lastFailure, s.at)
+	}
+	if s.cause != "" {
+		res.failureCause = s.cause
 	}
 }
 
@@ -438,8 +463,8 @@ func later(a, b time.Time) time.Time {
 }
 
 type windowStats struct {
-	samples, failures, limited int
-	p50, p95                   time.Duration
+	samples, failures, limited, functional int
+	p50, p95                               time.Duration
 }
 
 func (res *resource) stats(now time.Time) windowStats {
@@ -455,6 +480,8 @@ func (res *resource) stats(now time.Time) windowStats {
 		latencies = append(latencies, s.latency)
 		switch s.outcome {
 		case OutcomeOK:
+		case OutcomeToolError:
+			st.functional++
 		case OutcomeRateLimited:
 			st.limited++
 		default:
@@ -492,6 +519,8 @@ func (res *resource) decide(st windowStats) (State, string) {
 		return StateDegraded, ReasonErrorRate
 	case rate(st.limited, st.samples) >= res.errorRate:
 		return StateDegraded, ReasonRateLimited
+	case res.functionalRate > 0 && rate(st.functional, st.samples) >= res.functionalRate:
+		return StateDegraded, ReasonFunctionalErrors
 	case st.p95 >= res.degradedLatency:
 		return StateDegraded, ReasonLatency
 	}

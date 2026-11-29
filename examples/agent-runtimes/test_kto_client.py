@@ -118,13 +118,15 @@ class ClientTest(unittest.TestCase):
                 self.kto.call("tool_orchestrator_execute_tool", {})
 
     def test_pulse_helpers(self):
-        Script.replies = [reply({"resources": []}), reply({"resources": []}), reply({"recommended": "m1"}), reply({"accepted": 1})]
+        Script.replies = [reply({"resources": []}), reply({"resources": []}), reply({"recommended": "m1"}), reply({"accepted": 1}), reply({"accepted": 1})]
         self.kto.pulse()
         self.kto.pulse(group="chat")
         self.assertEqual(self.kto.recommend("chat"), {"recommended": "m1"})
         self.kto.report("m1", "ok", 12.7)
         self.assertEqual([s["path"] for s in Script.seen], ["/v1/pulse", "/v1/pulse?group=chat", "/v1/pulse/recommend?group=chat", "/v1/pulse/report"])
         self.assertEqual(Script.seen[3]["body"], {"samples": [{"resource_id": "m1", "outcome": "ok", "latency_ms": 12}]})
+        self.kto.report("m1", "ok", 900, input_tokens=1200, output_tokens=300, cost_micros=4500)
+        self.assertEqual(Script.seen[4]["body"], {"samples": [{"resource_id": "m1", "outcome": "ok", "latency_ms": 900, "input_tokens": 1200, "output_tokens": 300, "cost_micros": 4500}]})
 
 
 if __name__ == "__main__":

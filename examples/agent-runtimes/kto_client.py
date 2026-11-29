@@ -188,9 +188,16 @@ class KTOClient:
         """The member of a fallback group to use now; recommended is None if none is usable."""
         return self._get("/v1/pulse/recommend", group=group)
 
-    def report(self, resource_id, outcome, latency_ms):
-        """Report one model or provider call: outcome is ok, error, timeout, rate_limited or unavailable."""
+    def report(self, resource_id, outcome, latency_ms, input_tokens=0, output_tokens=0, cost_micros=0):
+        """Report one model or provider call.
+
+        outcome is ok, error, timeout, rate_limited, unavailable or tool_error.
+        Optional usage (tokens, cost in millionths of the currency unit) is summed
+        per resource by Pulse.
+        """
         sample = {"resource_id": resource_id, "outcome": outcome, "latency_ms": int(latency_ms)}
+        usage = {"input_tokens": input_tokens, "output_tokens": output_tokens, "cost_micros": cost_micros}
+        sample.update({name: int(value) for name, value in usage.items() if value})
         return self._post("/v1/pulse/report", {"samples": [sample]})
 
 

@@ -11,6 +11,8 @@ identity; do not expose it on a public ingress.
 | --- | --- |
 | `tool_orchestrator_execution_attempts_total{outcome}` | Attempts split by a fixed set of 12 outcomes |
 | `tool_orchestrator_execution_duration_seconds` | Aggregate execution-duration histogram |
+| `tool_orchestrator_tool_executions_total{tool,target,outcome}` | Executions per authorized tool and target alias. Only tools that passed authorization become labels; beyond 256 tools the rest share `tool="other"` |
+| `tool_orchestrator_tool_execution_duration_seconds{tool,target}` | Duration histogram per authorized tool, same bound |
 | `tool_orchestrator_tool_flag_checks_total{outcome}` | Fixed `allowed`, `denied`, `unavailable` checks; no tool/cohort labels. See [tool flags](../features/tool-flags.md). |
 | `tool_orchestrator_schema_cache_*` | Ten unlabelled series for hits, misses, compilation, eviction, expiry, bypass and resident occupancy; enabled only with [schema cache](../features/schema-compilation.md#aggregate-cache-metrics) |
 | `tool_orchestrator_active_executions` | Currently occupied execution slots |

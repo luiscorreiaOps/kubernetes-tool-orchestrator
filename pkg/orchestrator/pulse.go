@@ -75,7 +75,9 @@ func pulseOutcome(ctx context.Context, e error) (pulse.Outcome, bool) {
 }
 
 // answerOutcome maps the HTTP status of a downstream answer. A 2xx with a tool
-// error, or a 4xx other than 408 and 429, answers the caller's own request.
+// error is a functional failure of a reachable target: counted as tool_error,
+// not as unhealthy. A 4xx other than 408 and 429 answers the caller's own
+// request and is not a sample.
 func answerOutcome(status int) (pulse.Outcome, bool) {
 	switch {
 	case status == http.StatusRequestTimeout:
@@ -84,7 +86,9 @@ func answerOutcome(status int) (pulse.Outcome, bool) {
 		return pulse.OutcomeRateLimited, true
 	case status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout:
 		return pulse.OutcomeUnavailable, true
-	case status < 300 || (status >= 400 && status < 500):
+	case status < 300:
+		return pulse.OutcomeToolError, true
+	case status >= 400 && status < 500:
 		return 0, false
 	}
 	return pulse.OutcomeError, true

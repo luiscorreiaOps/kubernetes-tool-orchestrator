@@ -27,7 +27,9 @@ func TestPulseIgnoresCallerAttributableFailures(t *testing.T) {
 		{background, WithDownstreamStatus(http.StatusBadRequest, rejected), 0, false},
 		{background, WithDownstreamStatus(http.StatusUnauthorized, rejected), 0, false},
 		{background, WithDownstreamStatus(http.StatusNotFound, rejected), 0, false},
-		{background, WithDownstreamStatus(http.StatusOK, rejected), 0, false},
+		// A functional tool error is counted as tool_error; by default it does
+		// not change health, so bad input cannot poison the shared state.
+		{background, WithDownstreamStatus(http.StatusOK, rejected), pulse.OutcomeToolError, true},
 		{background, WithDownstreamStatus(http.StatusRequestTimeout, rejected), pulse.OutcomeTimeout, true},
 		{background, WithDownstreamStatus(http.StatusTooManyRequests, rejected), pulse.OutcomeRateLimited, true},
 		{background, WithDownstreamStatus(http.StatusServiceUnavailable, rejected), pulse.OutcomeUnavailable, true},

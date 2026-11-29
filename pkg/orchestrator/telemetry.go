@@ -52,6 +52,7 @@ func (c *Core) Metrics(w io.Writer) {
 	}
 	_, _ = fmt.Fprintf(w, "tool_orchestrator_execution_duration_seconds_bucket{le=\"+Inf\"} %d\ntool_orchestrator_execution_duration_seconds_sum %g\ntool_orchestrator_execution_duration_seconds_count %d\n", c.requests.Load(), float64(c.durationNS.Load())/float64(time.Second), c.requests.Load())
 	c.toolFlagMetrics(w)
+	c.toolMetrics.write(w)
 	c.schemaCacheMetrics(w)
 	c.largeResultMetrics(w)
 	if c.options.Pulse != nil {

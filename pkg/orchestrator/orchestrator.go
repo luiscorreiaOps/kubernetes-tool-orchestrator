@@ -187,6 +187,7 @@ type Core struct {
 	taskWorkers                              chan struct{}
 	actors                                   *actorAdmission
 	requests, failures                       atomic.Uint64
+	toolMetrics                              *toolMetrics
 	outcomes                                 [12]atomic.Uint64
 	durations                                [13]atomic.Uint64
 	durationNS                               atomic.Uint64
@@ -257,7 +258,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -481,6 +482,9 @@ func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subjec
 		c.failures.Add(1)
 	}
 	c.record(outcome, time.Since(started))
+	if trace.target != "" {
+		c.toolMetrics.record(AuditID(call.ToolID), trace.target, outcome, time.Since(started))
+	}
 	if c.options.Observer != nil {
 		taskID, parentTaskID := taskAuditIDs(ctx)
 		event := Event{Component: "tool-execution", Timestamp: time.Now().UTC(), InvocationID: InvocationID(ctx), TenantID: AuditID(s.TenantID), ActorID: AuditID(s.ActorID), AgentID: AuditID(s.AgentID), SessionID: AuditID(s.SessionID), ToolID: AuditID(call.ToolID), Version: AuditID(call.Version), TaskID: taskID, ParentTaskID: parentTaskID, Outcome: metricOutcomes[outcomeIndex(outcome)], DurationMS: time.Since(started).Milliseconds()}

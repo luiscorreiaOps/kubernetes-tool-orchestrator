@@ -2,6 +2,8 @@ package pulse
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -190,11 +192,15 @@ func TestClassify(t *testing.T) {
 	cases := []struct {
 		ctx  context.Context
 		e    error
-		want Outcome
+		want probeResult
 	}{
-		{cancelled, errors.New("x"), OutcomeTimeout}, {background, context.DeadlineExceeded, OutcomeTimeout},
-		{background, statusError(429), OutcomeRateLimited}, {background, &egress.Error{Reason: "denied", Denied: true}, OutcomeError},
-		{background, &net.OpError{Op: "dial", Err: timeoutError{}}, OutcomeTimeout}, {background, errors.New("refused"), OutcomeUnavailable},
+		{cancelled, errors.New("x"), probeResult{OutcomeTimeout, CauseTimeout}}, {background, context.DeadlineExceeded, probeResult{OutcomeTimeout, CauseTimeout}},
+		{background, statusError(429), probeResult{OutcomeRateLimited, "http_429"}}, {background, &egress.Error{Reason: "denied", Denied: true}, probeResult{OutcomeError, CauseEgressDenied}},
+		{background, &egress.Error{Reason: "proxy unreachable"}, probeResult{OutcomeUnavailable, CauseProxy}},
+		{background, &tls.CertificateVerificationError{Err: errors.New("bad")}, probeResult{OutcomeUnavailable, CauseTLS}},
+		{background, x509.UnknownAuthorityError{}, probeResult{OutcomeUnavailable, CauseTLS}},
+		{background, tls.RecordHeaderError{Msg: "not tls"}, probeResult{OutcomeUnavailable, CauseTLS}},
+		{background, &net.OpError{Op: "dial", Err: timeoutError{}}, probeResult{OutcomeTimeout, CauseTimeout}}, {background, errors.New("refused"), probeResult{OutcomeUnavailable, CauseConnection}},
 	}
 	for i, tc := range cases {
 		if got := classify(tc.ctx, tc.e); got != tc.want {

@@ -62,7 +62,17 @@ Thresholds are per resource. Zero values select the defaults.
 | `degraded_latency_ms` | 5000 | 1–600000 |
 | `offline_after_failures` | 3 | 1–100 |
 | `error_rate_degraded` | 0.2 | (0, 1] |
+| `functional_error_rate_degraded` | 0 (off: rate reported only) | [0, 1] |
 | `window_seconds` | `pulse.window_seconds` (300) | 30–3600 |
+
+A `tool_error` sample is a functional failure answered by a reachable target:
+an MCP `isError` result, a JSON-RPC `error`, or a report with that outcome. It
+resets `consecutive_failures` (the target answered) and is not part of
+`error_rate`; it appears as `functional_error_rate`. Because a caller can cause
+tool errors with bad input, it only changes the state when
+`functional_error_rate_degraded` is set (reason `functional_errors`); enable it
+only for resources whose callers are trusted, since otherwise one user's bad
+calls could mark a tool degraded for everyone.
 
 The state is decided in this order:
 
@@ -271,10 +281,14 @@ return 404 `not_found`.
 | --- | --- | --- |
 | `GET /v1/pulse` | optional `?group=<id>` | `resources` with state, metrics, last change and history; `groups`; `mcp`; `replicas`; `partial` |
 | `GET /v1/pulse/recommend` | `?group=<id>` | `recommended` (id or `null`), `reason`, `members` |
-| `POST /v1/pulse/report` | `{"samples": [{"resource_id", "outcome", "latency_ms", "observed_at"?}]}` | `{"accepted": n}` |
+| `POST /v1/pulse/report` | `{"samples": [{"resource_id", "outcome", "latency_ms", "observed_at"?, "input_tokens"?, "output_tokens"?, "cost_micros"?}]}` | `{"accepted": n}` |
 
 Views never include URLs, headers, file paths, or report contents. A report
-holds 1–32 samples and is all-or-nothing. `latency_ms` is 0–600000;
+holds 1–32 samples and is all-or-nothing. `outcome` is `ok`, `error`,
+`timeout`, `rate_limited`, `unavailable`, or `tool_error`. Optional usage:
+`input_tokens` and `output_tokens` 0–10,000,000 and `cost_micros` (millionths
+of the deployment's currency unit) 0–1,000,000,000; KTO sums them per resource
+(`usage` in the view) and never reads a provider account. `latency_ms` is 0–600000;
 `observed_at` (RFC 3339, optional) must lie inside the resource window and at
 most 30 seconds in the future. Each tenant+actor may report 32 samples per
 second with bursts of 128 per replica (`report_limits`), and every caller
@@ -372,6 +386,14 @@ answers from its own view.
 | `tool_orchestrator_pulse_state{resource,state}` | 1 for the current state of each resource, 0 for the other three states |
 | `tool_orchestrator_pulse_latency_p95_seconds{resource}` | p95 latency over the resource window |
 | `tool_orchestrator_pulse_transitions_total{resource}` | State changes since the process started |
+| `tool_orchestrator_pulse_functional_error_rate{resource}` | Share of `tool_error` samples in the window |
+| `tool_orchestrator_pulse_reported_tokens_total{resource,direction}` | Reported `input` and `output` tokens since the process started |
+| `tool_orchestrator_pulse_reported_cost_micros_total{resource}` | Reported cost since the process started |
+
+A failed probe also sets `last_failure_cause` in the view: `timeout`,
+`connection`, `tls`, `proxy`, `egress_denied`, `credential_file`,
+`request_invalid`, or `http_<status>`. The cause is a fixed code, never error
+text, so an offline alert can say whether the proxy, a 403, or a timeout failed.
 
 Resource labels are operator-configured ids, at most 64 plus `orchestrator`, so
 cardinality is bounded. The reference rules in
