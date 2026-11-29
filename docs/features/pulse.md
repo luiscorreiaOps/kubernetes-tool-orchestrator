@@ -274,6 +274,11 @@ meta-tool summarize all MCP resources, for example
 and every group, for example `"summary": "1/2 models available"`. Available
 means `operational` or `degraded`.
 
+The probe sends only the headers configured for the resource: it does not sign
+with `aws_sigv4` nor add an `azure_entra` token. Do not enable
+`probe_mcp_targets` for targets that require either; their passive samples from
+real calls still apply.
+
 ## API
 
 All routes require the normal runtime authentication. With Pulse disabled they

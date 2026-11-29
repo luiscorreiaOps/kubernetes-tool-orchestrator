@@ -19,6 +19,7 @@ import (
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/awssig"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/entra"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 )
 
@@ -53,6 +54,11 @@ type Target struct {
 	// AWS_IAM inbound authorization. Resolved tool credentials are still sent
 	// in CredentialHeaders.
 	AWSSigV4 *SigV4Target `json:"aws_sigv4,omitempty"`
+	// AzureEntra adds a Microsoft Entra ID access token to every request,
+	// obtained without a stored secret from the pod's Azure Workload Identity:
+	// the application's own token or, with on_behalf_of, a token that acts as
+	// the verified user.
+	AzureEntra *EntraTarget `json:"azure_entra,omitempty"`
 	// StreamResults hands an http target's result to the core as it arrives,
 	// so a large result's first page returns before the whole body (requires
 	// large results; the body must still be one JSON document).
@@ -61,6 +67,19 @@ type Target struct {
 	SessionPool *SessionPool `json:"session_pool,omitempty"`
 	// protocolVersion is the MCP version negotiated for one call.
 	protocolVersion string
+}
+
+// EntraTarget selects the Entra token sent to a target.
+type EntraTarget struct {
+	// Scope is what the token is for, such as "<resource-app-id>/.default".
+	Scope string `json:"scope"`
+	// OnBehalfOf exchanges the caller's verified bearer, which must be an
+	// Entra access token issued to this service's client ID, for a token that
+	// acts as that user; otherwise the service's own token is used.
+	OnBehalfOf bool `json:"on_behalf_of,omitempty"`
+	// Header carries the token: "Authorization" (default, "Bearer <token>")
+	// or another header name receiving the raw token.
+	Header string `json:"header,omitempty"`
 }
 
 // SigV4Target is the signing scope of a target.
@@ -72,6 +91,9 @@ type SigV4Target struct {
 // awsEnvironment is where workload identity is read; tests replace it.
 var awsEnvironment = awssig.Environment{}
 
+// entraEnvironment is where Azure Workload Identity is read; tests replace it.
+var entraEnvironment = entra.Environment{}
+
 // ProxyExecutor talks to HTTP workers/proxies and MCP Streamable HTTP servers
 // in JSON-response mode. SSE responses are explicitly unsupported.
 type ProxyExecutor struct {
@@ -82,6 +104,8 @@ type ProxyExecutor struct {
 	resultLimit int
 	// signers holds one workload-identity credential provider per region.
 	signers map[string]*awssig.Provider
+	// entra issues Entra tokens for targets with azure_entra.
+	entra *entra.Provider
 	// sessions holds the MCP session pool of targets that enable one.
 	sessions map[string]*mcpSessions
 }
@@ -143,6 +167,16 @@ func NewProxyExecutorWithEgress(targets map[string]Target, outbound egress.Confi
 		}
 		x.signers[t.AWSSigV4.Region] = provider
 	}
+	for _, t := range x.targets {
+		if t.AzureEntra == nil || x.entra != nil {
+			continue
+		}
+		provider, e := entra.FromEnvironment(x.client, entraEnvironment)
+		if e != nil {
+			return nil, fmt.Errorf("azure_entra target requires Azure workload identity: %w", e)
+		}
+		x.entra = provider
+	}
 	return x, nil
 }
 
@@ -160,6 +194,9 @@ func normalizeTarget(id string, t Target) (Target, error) {
 	}
 	if t.AWSSigV4 != nil && (t.Kind == targetKindToolOrchestrator || !strings.HasPrefix(t.URL, "https://") || !awssig.ValidScope(t.AWSSigV4.Service, t.AWSSigV4.Region)) {
 		return t, fmt.Errorf("aws_sigv4 needs an https http or mcp target, a service and a region")
+	}
+	if e := validEntraTarget(t); e != nil {
+		return t, e
 	}
 	if t.StreamResults && t.Kind != targetKindHTTP {
 		return t, fmt.Errorf("stream_results is limited to http targets")
@@ -249,8 +286,12 @@ func newTargetRequest(ctx context.Context, s orchestrator.Subject, t Target, cre
 	return req, raw, nil
 }
 
-// sign adds the SigV4 signature for targets configured with aws_sigv4.
+// sign adds the SigV4 signature for targets configured with aws_sigv4 and
+// the Entra token for targets configured with azure_entra.
 func (x *ProxyExecutor) sign(ctx context.Context, req *http.Request, body []byte, t Target) error {
+	if t.AzureEntra != nil {
+		return x.entraToken(ctx, req, *t.AzureEntra)
+	}
 	if t.AWSSigV4 == nil {
 		return nil
 	}
