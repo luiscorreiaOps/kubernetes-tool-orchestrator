@@ -86,3 +86,9 @@ func TestInjectedArgumentsFailClosed(t *testing.T) {
 		t.Fatal("non-object arguments", e)
 	}
 }
+
+func TestValidateArgumentsMatchesExecutionValidation(t *testing.T) {
+	if ValidateArguments(definition.Schema, json.RawMessage(`{"message":"hi"}`)) != nil || ValidateArguments(definition.Schema, json.RawMessage(`{"message":7}`)) == nil || ValidateArguments(json.RawMessage(`{"type":"array"}`), json.RawMessage(`{}`)) == nil {
+		t.Fatal("contract validation differs from execution validation")
+	}
+}

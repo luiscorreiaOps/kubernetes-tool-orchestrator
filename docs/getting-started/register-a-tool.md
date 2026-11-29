@@ -201,3 +201,4 @@ To call CLI tools through the API, add a `toolorchestrator` target with
 - [ ] The tool checks access to its own records.
 - [ ] The tool answers within `timeout_seconds`, or large results are enabled.
 - [ ] Credentials use `secret_ref`, never a value in the definition.
+- [ ] For MCP tools, `catalog-admin contract-check` passes in the publication pipeline ([contract check](../features/catalog-administration.md#contract-check-before-publishing-a-tool)).

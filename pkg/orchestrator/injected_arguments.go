@@ -38,3 +38,9 @@ func injectArguments(d Definition, arguments json.RawMessage) (json.RawMessage, 
 	}
 	return merged, nil
 }
+
+// ValidateArguments checks arguments against a tool schema exactly as an
+// execution does, for tools outside the serving path (contract checks).
+func ValidateArguments(schema, arguments json.RawMessage) error {
+	return validateCallArguments(Definition{Schema: schema}, arguments)
+}
