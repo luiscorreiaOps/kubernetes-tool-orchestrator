@@ -8,7 +8,9 @@ tool-orchestrator /etc/tool-orchestrator/config.json
 
 The file holds references and metadata only. Credential values come from
 mounted files or environment variables named in the file, never from the file
-itself. Unknown keys and out-of-range values stop startup.
+itself. Unknown keys and out-of-range values stop startup. For a checklist of
+what each environment supplies (blocks per mode, mounted files, environment
+variables, manifest placeholders), see [what to fill in](environment.md).
 
 ## Service
 

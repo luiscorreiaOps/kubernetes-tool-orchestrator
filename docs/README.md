@@ -5,6 +5,7 @@
 - [Quickstart: register one HTTP tool](../examples/quickstart/README.md)
 - [Register a tool](getting-started/register-a-tool.md): HTTP, MCP, and CLI; config file, your registry, or CRDs
 - [Configuration reference](getting-started/configuration.md)
+- [What to fill in per environment](getting-started/environment.md): configuration blocks, mounted files, environment variables and manifest placeholders
 - [Runtime integration](getting-started/integration.md): verified context, meta-tools, registration and removal
 - Agent runtimes: [Amazon Bedrock AgentCore](getting-started/agentcore.md), [Microsoft Foundry hosted agents](getting-started/foundry.md) ([examples](../examples/agent-runtimes/README.md))
 - [Tool registry bridge](../examples/registry-bridge/README.md): provider for tools, bindings and access rules kept in Amazon DynamoDB or Azure Cosmos DB, executed through an MCP gateway, AWS Lambda, or Azure Functions
