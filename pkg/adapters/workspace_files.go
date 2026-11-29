@@ -32,13 +32,22 @@ func (k *KubernetesCLI) WorkspaceFileLimit(d orchestrator.Definition) (int64, bo
 // UploadWorkspaceFile stores body, which must deliver exactly size bytes
 // (the declared Content-Length), as a new file in the chat's workspace.
 func (k *KubernetesCLI) UploadWorkspaceFile(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, name string, size int64, body io.Reader) error {
-	return k.transferWorkspace(ctx, s, d, []string{"--write", name, strconv.FormatInt(size, 10)}, body, io.Discard, 0)
+	err := k.transferWorkspace(ctx, s, d, []string{"--write", name, strconv.FormatInt(size, 10)}, body, io.Discard, 0)
+	if err == nil {
+		k.metrics.uploaded.Add(uint64(size))
+	}
+	return err
 }
 
 // DownloadWorkspaceFile copies a regular workspace file to w.
 func (k *KubernetesCLI) DownloadWorkspaceFile(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, name string, w io.Writer) error {
 	limit, _ := k.WorkspaceFileLimit(d)
-	return k.transferWorkspace(ctx, s, d, []string{"--read", name, strconv.FormatInt(limit, 10)}, bytes.NewReader(nil), w, limit)
+	counted := &countingWriter{Writer: w}
+	err := k.transferWorkspace(ctx, s, d, []string{"--read", name, strconv.FormatInt(limit, 10)}, bytes.NewReader(nil), counted, limit)
+	if err == nil {
+		k.metrics.downloaded.Add(counted.n)
+	}
+	return err
 }
 
 // ListWorkspaceFiles returns the bounded listing of regular workspace files.

@@ -239,3 +239,25 @@ func TestWorkspaceCommandRunnerExitFailure(t *testing.T) {
 		t.Fatal("runner failure accepted as a command result")
 	}
 }
+
+func TestWorkspaceMetricsCountLifecycleAndTransfers(t *testing.T) {
+	f := filesFixture(t)
+	d := workspaceDefinition()
+	if err := f.cli.UploadWorkspaceFile(t.Context(), testSubject, d, "a.bin", 4, strings.NewReader("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.cli.DownloadWorkspaceFile(t.Context(), testSubject, d, "a.bin", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	f.cli.WorkspaceCommand = func(context.Context, string, []byte) ([]byte, error) { return nil, errors.New("stream lost") }
+	if _, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}}); err == nil {
+		t.Fatal("lost stream accepted")
+	}
+	var out bytes.Buffer
+	f.cli.WriteMetrics(&out)
+	for _, want := range []string{`event="created"} 1`, `event="reused"} 2`, `event="discarded"} 1`, `direction="upload"} 4`, `direction="download"} 4`, `cleanup_failures_total 0`} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatal("missing", want, out.String())
+		}
+	}
+}

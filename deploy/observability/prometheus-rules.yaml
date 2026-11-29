@@ -144,3 +144,88 @@ spec:
           annotations:
             summary: A monitored resource changes state repeatedly.
             description: "{{ $labels.resource }} in {{ $labels.namespace }} changed state more than 6 times in 30 minutes on one replica. Recommendations for its group may switch back and forth; review its thresholds and the provider's status."
+        - alert: ToolOrchestratorToolFunctionalErrors
+          expr: max by (namespace, resource) (tool_orchestrator_pulse_functional_error_rate) > 0.5
+          for: 15m
+          labels:
+            severity: info
+          annotations:
+            summary: Most answers of a resource are functional tool errors.
+            description: "{{ $labels.resource }} in {{ $labels.namespace }} answers but more than half of its results are tool errors (MCP isError or JSON-RPC error). The target is reachable; check its inputs, schema or downstream data."
+    - name: tool-orchestrator.catalog
+      rules:
+        - alert: ToolOrchestratorCatalogQuarantined
+          expr: max by (namespace) (tool_orchestrator_catalog_tools{state="quarantined"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Catalog definitions are quarantined and not served.
+            description: The Kubernetes catalog in {{ $labels.namespace }} rejected definitions (invalid schema, missing grant or policy). Look for catalog_quarantined audit events.
+        - alert: ToolOrchestratorCatalogUnavailable
+          expr: max by (namespace) (increase(tool_orchestrator_catalog_unavailable_total[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: The Kubernetes catalog could not be reconciled.
+            description: Catalog reconciliation failed in {{ $labels.namespace }}; tools are not served until it recovers (fail closed).
+        - alert: ToolOrchestratorCatalogChanged
+          expr: max by (namespace) (increase(tool_orchestrator_catalog_revision_changes_total[15m])) > 0
+          labels:
+            severity: info
+          annotations:
+            summary: A tool was published, changed or removed.
+            description: The catalog revision in {{ $labels.namespace }} changed. Runtimes holding an older version get version_conflict and discover again.
+        - alert: ToolOrchestratorInvalidSchemaServed
+          expr: sum by (namespace) (increase(tool_orchestrator_execution_attempts_total{outcome="invalid_schema"}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: A served tool has a schema that cannot be compiled.
+            description: Executions in {{ $labels.namespace }} fail with invalid_schema. Fix or quarantine the definition in the registry.
+        - alert: ToolOrchestratorForbiddenSurge
+          expr: |
+            (
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome="forbidden"}[10m]))
+              /
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m]))
+            ) > 0.2
+            and
+            sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m])) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than 20% of tool executions are denied.
+            description: A binding, grant, access rule or feature flag change may have removed access broadly in {{ $labels.namespace }}. Compare with the latest catalog or flag revision.
+        - alert: ToolOrchestratorVersionConflictSurge
+          expr: |
+            (
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome="version_conflict"}[10m]))
+              /
+              sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m]))
+            ) > 0.1
+            and
+            sum by (namespace) (rate(tool_orchestrator_execution_attempts_total[10m])) > 0.05
+          for: 10m
+          labels:
+            severity: info
+          annotations:
+            summary: Many executions use an outdated tool version.
+            description: Tool versions in {{ $labels.namespace }} change often or runtimes cache them too long; each conflict costs the model a new discovery round.
+        - alert: ToolOrchestratorToolFlagSourceUnavailable
+          expr: sum by (namespace) (increase(tool_orchestrator_tool_flag_checks_total{outcome="unavailable"}[5m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Tool feature flag decisions are unavailable.
+            description: The flag source in {{ $labels.namespace }} failed or expired; flag-controlled tools are denied until it recovers (fail closed).
+    - name: tool-orchestrator.workspace
+      rules:
+        - alert: ToolOrchestratorWorkspaceCleanupFailures
+          expr: sum by (namespace) (increase(tool_orchestrator_workspace_cleanup_failures_total[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Workspace locks, pods or slots could not be cleaned up.
+            description: The CLI controller in {{ $labels.namespace }} failed to delete workspace objects. Stale locks expire, but check controller RBAC and API availability.

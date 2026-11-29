@@ -68,6 +68,7 @@ type KubernetesCLI struct {
 	Audit            func(CLIEvent)
 	Maintenance      func(MaintenanceEvent)
 	warmWake         chan struct{}
+	metrics          workspaceMetrics
 }
 
 var readClusterFile = os.ReadFile

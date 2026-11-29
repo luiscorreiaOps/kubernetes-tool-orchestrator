@@ -148,14 +148,17 @@ type Event struct {
 // Observers receive neither credentials, arguments nor tool output.
 type Observer interface{ Observe(Event) }
 type Options struct {
-	ToolFlags              ToolFlags
-	RequiredFlagTools      []string
-	SchemaCache            *SchemaCacheOptions
-	TraceContext           bool
-	Registry               Registry
-	Credentials            Credentials
-	Executor               Executor
-	Observer               Observer
+	ToolFlags         ToolFlags
+	RequiredFlagTools []string
+	SchemaCache       *SchemaCacheOptions
+	TraceContext      bool
+	Registry          Registry
+	Credentials       Credentials
+	Executor          Executor
+	Observer          Observer
+	// AuditRequired refuses an execution when its audit event cannot be
+	// reserved; Observer must implement AuditReserver.
+	AuditRequired          bool
 	Policy                 Policy
 	DispatchGuard          DispatchGuard
 	ResultCache            *CacheOptions
@@ -229,6 +232,9 @@ func Code(err error) string {
 func New(o Options) (*Core, error) {
 	if o.Registry == nil || o.Executor == nil {
 		return nil, fmt.Errorf("registry and executor required")
+	}
+	if _, reserves := o.Observer.(AuditReserver); o.AuditRequired && !reserves {
+		return nil, fmt.Errorf("audit_required needs an audit queue that reserves capacity")
 	}
 	requiredFlags := map[string]bool{}
 	if len(o.RequiredFlagTools) > MaxTools {
@@ -464,7 +470,13 @@ func (c *Core) Execute(ctx context.Context, s Subject, call Call) (output json.R
 	}
 	ctx, trace := withTrace(ctx)
 	c.requests.Add(1)
-	defer func() { c.observeExecution(ctx, started, s, call, trace, output, err) }()
+	emit, e := c.auditEmitter()
+	if e != nil {
+		c.failures.Add(1)
+		c.record(Code(e), time.Since(started))
+		return nil, e
+	}
+	defer func() { c.observeExecution(ctx, started, s, call, trace, output, err, emit) }()
 	if ctx.Err() != nil {
 		return nil, staged(ctx, StageAdmission, fail(codeTimeout, executionDeadlineMessage))
 	}
@@ -475,7 +487,31 @@ func (c *Core) Execute(ctx context.Context, s Subject, call Call) (output json.R
 	defer cancel()
 	return c.executeTool(work, s, call)
 }
-func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subject, call Call, trace *executionTrace, output json.RawMessage, err error) {
+
+// AuditReserver is an audit sink that can hold capacity for an event before
+// the action it records runs.
+type AuditReserver interface {
+	Reserve() (func(Event), bool)
+}
+
+// auditEmitter returns how the execution event is emitted. With AuditRequired
+// it reserves audit capacity first and refuses the execution when none is
+// available, so no execution runs without its event.
+func (c *Core) auditEmitter() (func(Event), error) {
+	if c.options.Observer == nil {
+		return nil, nil
+	}
+	if !c.options.AuditRequired {
+		return c.options.Observer.Observe, nil
+	}
+	emit, ok := c.options.Observer.(AuditReserver).Reserve()
+	if !ok {
+		return nil, fail(codeUnavailable, "audit capacity unavailable; execution refused")
+	}
+	return emit, nil
+}
+
+func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subject, call Call, trace *executionTrace, output json.RawMessage, err error, emit func(Event)) {
 	outcome := "ok"
 	if err != nil {
 		outcome = Code(err)
@@ -492,7 +528,7 @@ func (c *Core) observeExecution(ctx context.Context, started time.Time, s Subjec
 		event.BatchID, _ = ctx.Value(batchEventKey{}).(string)
 		event.TraceID, event.SpanID, event.ParentSpanID = TraceContextIDs(ctx)
 		trace.apply(&event, output, err)
-		c.options.Observer.Observe(event)
+		emit(event)
 	}
 }
 func (c *Core) authorizedDefinition(ctx context.Context, s Subject, call Call) (Definition, Binding, string, error) {

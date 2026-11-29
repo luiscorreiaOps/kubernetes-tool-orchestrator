@@ -152,7 +152,11 @@ func (k *KubernetesCLI) workspaceLock(ctx context.Context, key string, skill Ski
 func (k *KubernetesCLI) releaseWorkspaceLock(ctx context.Context, lock sessionReservation) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	return k.deleteWorkspaceLease(cleanup, lock)
+	err := k.deleteWorkspaceLease(cleanup, lock)
+	if err != nil {
+		k.metrics.cleanupFailures.Add(1)
+	}
+	return err
 }
 
 func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, args json.RawMessage, credential string, exit *int, stage *string) (output json.RawMessage, err error) {
@@ -209,6 +213,7 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		_, _, _ = k.api(cleanup, "DELETE", "/"+pod.Metadata.Name, map[string]any{"preconditions": map[string]string{"uid": pod.Metadata.UID}})
+		k.metrics.discarded.Add(1)
 		if ctx.Err() != nil {
 			return nil, &orchestrator.Error{Code: "timeout", Message: "workspace execution deadline reached"}
 		}
@@ -237,6 +242,9 @@ func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subj
 	if err != nil || (status != 201 && status != 409) {
 		return fmt.Errorf("workspace pod unavailable")
 	}
+	if status == 201 {
+		k.metrics.created.Add(1)
+	}
 	return nil
 }
 
@@ -252,6 +260,8 @@ func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subj
 		if err := k.createWorkspace(ctx, s, skill, key); err != nil {
 			return workspaceObject{}, err
 		}
+	} else {
+		k.metrics.reused.Add(1)
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()

@@ -173,7 +173,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		if closer, ok := toolFlagSource.(interface{ Close() }); ok {
 			closer.Close()
@@ -181,11 +181,31 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		return nil, e
 	}
 	server := &orchestrator.Server{BatchEventsEnabled: c.BatchEventsEnabled, TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry)))), Ready: catalogReady, Limits: limits}
+	server.ExtraMetrics = metricWriters(executor, registry)
 	if e = attachServerOptions(c, server); e != nil {
 		core.Close()
 		return nil, e
 	}
 	return server, nil
+}
+
+// metricWriters combines the extra metric series of components that expose
+// them (the CLI controller, the Kubernetes catalog); nil when none does.
+func metricWriters(components ...any) func(io.Writer) {
+	var writers []func(io.Writer)
+	for _, component := range components {
+		if writer, ok := component.(interface{ WriteMetrics(io.Writer) }); ok {
+			writers = append(writers, writer.WriteMetrics)
+		}
+	}
+	if len(writers) == 0 {
+		return nil
+	}
+	return func(w io.Writer) {
+		for _, write := range writers {
+			write(w)
+		}
+	}
 }
 
 // configuredRegistry resolves the registry provider and forwards catalog

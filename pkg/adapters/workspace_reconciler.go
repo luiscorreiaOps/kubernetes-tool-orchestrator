@@ -55,10 +55,12 @@ func (k *KubernetesCLI) reconcileWorkspaces(ctx context.Context) (int, error) {
 				}
 				status, _, err = k.resourceAPI(ctx, "DELETE", path+"/"+metadata.Name, map[string]any{"preconditions": map[string]string{"uid": metadata.UID}})
 				if err != nil || (status != 200 && status != 202 && status != 404) {
+					k.metrics.cleanupFailures.Add(1)
 					return count, fmt.Errorf("workspace cleanup failed")
 				}
 				count++
 				if kind == 0 {
+					k.metrics.reclaimed.Add(1)
 					slot := sessionReservation{Name: metadata.Annotations[workspaceSlot], UID: metadata.Annotations[workspaceSlotUID]}
 					if !workspaceLeaseName.MatchString(slot.Name) || slot.UID == "" {
 						return count, fmt.Errorf("workspace slot identity invalid")

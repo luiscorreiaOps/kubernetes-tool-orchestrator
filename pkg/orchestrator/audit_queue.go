@@ -19,8 +19,11 @@ type AuditQueue struct {
 	events  chan Event
 	mu      sync.Mutex
 	stopped bool
-	started atomic.Bool
-	dropped atomic.Uint64
+	// reserved counts capacity held for events that must not be dropped
+	// (audit_required executions); guarded by mu, like every send.
+	reserved int
+	started  atomic.Bool
+	dropped  atomic.Uint64
 }
 
 func NewAuditQueue(capacity int, sink Observer) (*AuditQueue, error) {
@@ -41,15 +44,36 @@ func (q *AuditQueue) Observe(event Event) {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.stopped {
+	if q.stopped || q.freeLocked() <= 0 {
 		q.dropped.Add(1)
 		return
 	}
-	select {
-	case q.events <- event:
-	default:
-		q.dropped.Add(1)
+	q.events <- event
+}
+
+func (q *AuditQueue) freeLocked() int { return cap(q.events) - len(q.events) - q.reserved }
+
+// Reserve holds queue capacity for one event. It returns false when the queue
+// is full or stopped, so the caller can refuse the action instead of running
+// it without a record. The returned function enqueues the event into the held
+// capacity; it must be called exactly once.
+func (q *AuditQueue) Reserve() (func(Event), bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.stopped || q.freeLocked() <= 0 {
+		return nil, false
 	}
+	q.reserved++
+	return func(event Event) {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		q.reserved--
+		if q.stopped || auditEventBytes(event) > MaxAuditEventBytes {
+			q.dropped.Add(1)
+			return
+		}
+		q.events <- event
+	}, true
 }
 
 func auditEventBytes(e Event) int {
