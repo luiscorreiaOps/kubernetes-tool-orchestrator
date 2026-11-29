@@ -182,6 +182,24 @@ class PrefetchTest(unittest.TestCase):
         with self.assertRaises(k.KTOError):
             self.client.prefetch_for_prompt(None)
 
+    def test_durable_execute_resends_with_the_same_key_and_reports_states(self):
+        self.client.durable = True
+        execute = {"tool_id": "echo", "version": "1", "arguments": {}}
+        receipt = {"id": "c" * 64, "state": "completed", "result": {"ok": True}}
+        with mock.patch.object(self.client, "invoke_durable", side_effect=[urllib.error.URLError("reset"), OSError("broken"), receipt]) as invoke, mock.patch.object(k.time, "sleep") as sleep:
+            self.assertEqual(self.client.call("tool_orchestrator_execute_tool", execute), {"result": {"ok": True}})
+        keys = {c.args[3] for c in invoke.call_args_list}
+        self.assertEqual((invoke.call_count, len(keys), sleep.call_count), (3, 1, 2))
+        with mock.patch.object(self.client, "invoke_durable", side_effect=urllib.error.URLError("down")), mock.patch.object(k.time, "sleep"):
+            with self.assertRaisesRegex(k.KTOError, "incomplete"):
+                self.client.call("tool_orchestrator_execute_tool", execute)
+        pending = {"id": "d" * 64, "state": "pending"}
+        with mock.patch.object(self.client, "invoke_durable", return_value=pending), mock.patch.object(self.client, "resume_invocation", return_value=dict(pending, state="indeterminate")) as resume:
+            self.assertEqual(self.client.call("tool_orchestrator_execute_tool", execute), {"receipt": dict(pending, state="indeterminate")})
+        resume.assert_called_once_with("d" * 64)
+        with self.assertRaises(k.KTOError):
+            self.client.call("tool_orchestrator_execute_tool", ["not", "an", "object"])
+
     def test_aggregate_budget_and_no_lossy_schema_numbers(self):
         large = dict(CANDIDATE, input_schema={"type": "object", "description": "x" * 16000})
         self.client._post.return_value = {"tools": [dict(large, tool_id=str(i)) for i in range(5)]}
@@ -221,6 +239,53 @@ class ClientHTTPFeaturesTest(unittest.TestCase):
             self.kto.prefetch_tools(["echo"])
         with self.assertRaisesRegex(k.KTOError, "403: tool call failed"):
             self.kto.prefetch_tools(["echo"])
+
+    def test_durable_invocation_reuses_the_key_and_reads_receipts(self):
+        receipt = "a" * 64
+        key = self.kto.new_idempotency_key()
+        self.assertRegex(key, r"^[0-9]+\.[A-Za-z0-9_-]{43}$")
+        self.assertNotEqual(key, self.kto.new_idempotency_key())
+        Script.replies = [reply({"id": receipt, "state": "completed", "result": {"ok": True}}), reply({"id": receipt, "state": "pending"}, 202), reply({"id": receipt, "state": "completed"}), reply({"id": receipt, "state": "running"})]
+        self.assertEqual(self.kto.invoke_durable("echo", "1", {"message": "hi"}, key)["state"], "completed")
+        sent = Script.seen[0]
+        self.assertEqual((sent["method"], sent["path"], sent["headers"]["idempotency-key"], sent["headers"]["authorization"]), ("POST", "/v1/invocations", key, "Bearer user-token"))
+        self.assertEqual(sent["body"], {"tool_id": "echo", "version": "1", "arguments": {"message": "hi"}})
+        self.assertEqual(self.kto.invoke_durable("echo", "1", {"message": "hi"}, key)["state"], "pending")
+        self.assertEqual(self.kto.invocation(receipt)["state"], "completed")
+        self.assertEqual(self.kto.resume_invocation(receipt)["state"], "running")
+        self.assertEqual([(s["method"], s["path"]) for s in Script.seen[2:]], [("GET", "/v1/invocations/" + receipt), ("POST", "/v1/invocations/" + receipt + "/resume")])
+        self.assertNotIn("idempotency-key", Script.seen[2]["headers"])
+        for args in (("echo", "1", {}, "nodot"), ("echo", "1", {}, "1." + "x" * 21), ("echo", "1", {}, None), ("", "1", {}, key), ("echo", "1", [], key)):
+            with self.assertRaises(k.KTOError):
+                self.kto.invoke_durable(*args)
+        for bad in ("../x", "A" * 64, None):
+            with self.assertRaises(k.KTOError):
+                self.kto.invocation(bad)
+        Script.replies = [reply({"error_code": "conflict"}, 409)]
+        with self.assertRaisesRegex(k.KTOError, "409"):
+            self.kto.invoke_durable("echo", "1", {"message": "changed"}, key)
+
+    def test_execute_switches_to_receipts_on_a_durable_coordinator(self):
+        receipt = "b" * 64
+        execute = {"tool_id": "echo", "version": "1", "arguments": {"message": "hi"}}
+        Script.replies = [reply({"code": "inbox_request_unavailable"}, 404), reply({"id": receipt, "state": "completed", "result": {"ok": 1}}), reply({"id": receipt, "state": "completed", "result": {"ok": 2}})]
+        self.assertEqual(self.kto.call("tool_orchestrator_execute_tool", execute), {"result": {"ok": 1}})
+        self.assertTrue(self.kto.durable)
+        self.assertEqual(self.kto.call("tool_orchestrator_execute_tool", execute), {"result": {"ok": 2}})
+        self.assertEqual([s["path"] for s in Script.seen], ["/v1/execute", "/v1/invocations", "/v1/invocations"])
+        self.assertNotEqual(Script.seen[1]["headers"]["idempotency-key"], Script.seen[2]["headers"]["idempotency-key"])
+
+    def test_execute_stays_direct_on_an_ordinary_server(self):
+        execute = {"tool_id": "echo", "version": "1", "arguments": {}}
+        Script.replies = [reply({"result": {"ok": True}}), reply({"code": "forbidden", "message": "denied"}, 403)]
+        self.assertEqual(self.kto.call("tool_orchestrator_execute_tool", execute), {"result": {"ok": True}})
+        with self.assertRaisesRegex(k.KTOError, "forbidden"):
+            self.kto.call("tool_orchestrator_execute_tool", execute)
+        self.assertIsNone(self.kto.durable)
+        self.kto.durable = False
+        Script.replies = [reply({"code": "inbox_request_unavailable"}, 404)]
+        with self.assertRaisesRegex(k.KTOError, "inbox_request_unavailable"):
+            self.kto.call("tool_orchestrator_execute_tool", execute)
 
     def test_redirect_is_not_followed_with_bearer(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

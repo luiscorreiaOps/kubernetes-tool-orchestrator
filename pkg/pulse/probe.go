@@ -44,6 +44,7 @@ type prober struct {
 	tick     time.Duration
 	jitter   func(time.Duration) time.Duration
 	readFile func(string) ([]byte, error)
+	tokens   oauth2Tokens
 }
 
 func randomJitter(limit time.Duration) time.Duration {
@@ -77,7 +78,7 @@ func hasControl(value string) bool {
 }
 
 func newProber(r *Registry, c *Config, o Options) (*prober, error) {
-	p := &prober{registry: r, mcp: o.MCP, tick: time.Second, jitter: o.Jitter, readFile: readHeaderFile, dial: (&net.Dialer{}).DialContext}
+	p := &prober{registry: r, mcp: o.MCP, tick: time.Second, jitter: o.Jitter, readFile: readHeaderFile, dial: (&net.Dialer{}).DialContext, tokens: oauth2Tokens{tokens: map[OAuth2ClientCredentials]oauth2Token{}, now: time.Now}}
 	if p.jitter == nil {
 		p.jitter = randomJitter
 	}
@@ -187,7 +188,9 @@ const (
 	CauseProxy          = "proxy"
 	CauseEgressDenied   = "egress_denied"
 	CauseCredentialFile = "credential_file"
-	CauseRequest        = "request_invalid"
+	// CauseCredentialToken: an oauth2 probe header could not get a token.
+	CauseCredentialToken = "credential_token"
+	CauseRequest         = "request_invalid"
 )
 
 var probeCauses = []string{CauseTimeout, CauseConnection, CauseTLS, CauseProxy, CauseEgressDenied, CauseCredentialFile, CauseRequest}
@@ -231,9 +234,9 @@ func (p *prober) tcp(ctx context.Context, address string) probeResult {
 }
 
 func (p *prober) listTools(ctx context.Context, job *probeJob) probeResult {
-	header, e := p.headers(job.cfg.Headers)
+	header, e := p.headers(ctx, job.cfg.Headers)
 	if e != nil {
-		return probeResult{OutcomeError, CauseCredentialFile}
+		return credentialFailure(e)
 	}
 	list, e := p.mcp.ListTools(ctx, job.cfg.URL, header, mcpLimits(job.cfg))
 	if e != nil {
@@ -246,8 +249,8 @@ func (p *prober) listTools(ctx context.Context, job *probeJob) probeResult {
 func (p *prober) http(ctx context.Context, cfg ProbeConfig) probeResult {
 	request, e := p.request(ctx, cfg)
 	if e != nil {
-		if errors.Is(e, errHeaderFile) {
-			return probeResult{OutcomeError, CauseCredentialFile}
+		if errors.Is(e, errHeaderFile) || errors.Is(e, errOAuth2Token) {
+			return credentialFailure(e)
 		}
 		return probeResult{OutcomeError, CauseRequest}
 	}
@@ -263,7 +266,7 @@ func (p *prober) http(ctx context.Context, cfg ProbeConfig) probeResult {
 }
 
 func (p *prober) request(ctx context.Context, cfg ProbeConfig) (*http.Request, error) {
-	header, e := p.headers(cfg.Headers)
+	header, e := p.headers(ctx, cfg.Headers)
 	if e != nil {
 		return nil, e
 	}
@@ -286,7 +289,7 @@ func (p *prober) request(ctx context.Context, cfg ProbeConfig) (*http.Request, e
 
 // headers resolves configured headers, reading file values on every probe so
 // rotated secrets apply without a restart.
-func (p *prober) headers(values map[string]HeaderValue) (http.Header, error) {
+func (p *prober) headers(ctx context.Context, values map[string]HeaderValue) (http.Header, error) {
 	header := http.Header{}
 	header.Set("User-Agent", ProbeUserAgent)
 	for name, value := range values {
@@ -298,6 +301,13 @@ func (p *prober) headers(values map[string]HeaderValue) (http.Header, error) {
 			if e != nil || len(data) > maxHeaderFileBytes || resolved == "" || hasControl(resolved) {
 				return nil, errHeaderFile
 			}
+		}
+		if value.OAuth2 != nil {
+			token, e := p.oauth2(ctx, *value.OAuth2)
+			if e != nil {
+				return nil, e
+			}
+			resolved = token
 		}
 		header.Set(name, value.Prefix+resolved)
 	}
@@ -342,4 +352,12 @@ func classify(ctx context.Context, e error) probeResult {
 		return probeResult{OutcomeTimeout, CauseTimeout}
 	}
 	return probeResult{OutcomeUnavailable, CauseConnection}
+}
+
+// credentialFailure names a probe header that could not be resolved.
+func credentialFailure(e error) probeResult {
+	if errors.Is(e, errOAuth2Token) {
+		return probeResult{OutcomeError, CauseCredentialToken}
+	}
+	return probeResult{OutcomeError, CauseCredentialFile}
 }

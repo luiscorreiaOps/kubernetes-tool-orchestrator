@@ -1,0 +1,12 @@
+{{- if not .Values.existingConfigMap }}
+{{- if not .Values.config }}
+{{- fail "set `config` (the service configuration) or `existingConfigMap`" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kto.configMapName" . }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+data:
+  config.json: {{ .Values.config | toJson | quote }}
+{{- end }}

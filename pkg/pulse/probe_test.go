@@ -131,11 +131,11 @@ func TestHTTPProbeFailures(t *testing.T) {
 
 func TestHeaderFiles(t *testing.T) {
 	p := &prober{readFile: func(string) ([]byte, error) { return []byte(" \n"), nil }}
-	if _, e := p.headers(map[string]HeaderValue{"X-Key": {File: "f"}}); e == nil {
+	if _, e := p.headers(t.Context(), map[string]HeaderValue{"X-Key": {File: "f"}}); e == nil {
 		t.Fatal("accepted an empty header file")
 	}
 	p.readFile = func(string) ([]byte, error) { return make([]byte, maxHeaderFileBytes+1), nil }
-	if _, e := p.headers(map[string]HeaderValue{"X-Key": {File: "f"}}); e == nil {
+	if _, e := p.headers(t.Context(), map[string]HeaderValue{"X-Key": {File: "f"}}); e == nil {
 		t.Fatal("accepted an oversized header file")
 	}
 	path := filepath.Join(t.TempDir(), "value")

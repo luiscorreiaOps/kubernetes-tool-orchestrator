@@ -1,0 +1,30 @@
+# Optional: lets workspace pods reach only the corporate proxy and cluster DNS.
+# Apply it in the environment overlay next to workspace-deny-all (policies add
+# up, so this opens exactly these two paths). Replace the CIDR and port with
+# the proxy's own address; never use 0.0.0.0/0. The proxy must still deny
+# metadata endpoints and unapproved private destinations.
+# A NetworkPolicy is enforced only when the cluster's network plugin enforces
+# it (for example the Amazon VPC CNI with enableNetworkPolicy=true). Check that
+# a direct connection from a workspace pod fails before relying on this.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-egress-proxy-and-dns
+  namespace: tool-orchestrator-workspaces
+spec:
+  podSelector:
+    matchLabels: {app: tool-orchestrator-workspace}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: {cidr: 192.0.2.10/32}
+      ports:
+        - {protocol: TCP, port: 8080}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}

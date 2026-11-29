@@ -1,0 +1,20 @@
+apiVersion: v2
+name: kubernetes-tool-orchestrator
+description: Governed tool execution for AI agents on Kubernetes (KTO tool API)
+type: application
+# Set from the release tag by the release workflow.
+version: 0.1.0
+appVersion: "v0.1.0"
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator
+sources:
+  - https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator
+keywords: [ai, agents, mcp, tools, orchestrator, governance]
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/operator: "false"
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator/tree/main/docs
