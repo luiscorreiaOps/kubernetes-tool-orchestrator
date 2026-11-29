@@ -12,22 +12,25 @@ import (
 // Status is the public view of one resource. It never contains URLs, headers,
 // file paths, or report contents.
 type Status struct {
-	ID                  string       `json:"id"`
-	Kind                string       `json:"kind"`
-	Name                string       `json:"name"`
-	Groups              []string     `json:"groups,omitempty"`
-	Probe               string       `json:"probe,omitempty"`
-	State               State        `json:"state"`
-	Reason              string       `json:"reason"`
-	StateSince          time.Time    `json:"state_since"`
-	Samples             int          `json:"samples"`
-	ErrorRate           float64      `json:"error_rate"`
-	RateLimitRate       float64      `json:"rate_limit_rate"`
-	FunctionalErrorRate float64      `json:"functional_error_rate"`
-	LastFailureCause    string       `json:"last_failure_cause,omitempty"`
-	Usage               *Usage       `json:"usage,omitempty"`
-	P50MS               int64        `json:"p50_ms"`
-	P95MS               int64        `json:"p95_ms"`
+	ID                  string    `json:"id"`
+	Kind                string    `json:"kind"`
+	Name                string    `json:"name"`
+	Groups              []string  `json:"groups,omitempty"`
+	Probe               string    `json:"probe,omitempty"`
+	State               State     `json:"state"`
+	Reason              string    `json:"reason"`
+	StateSince          time.Time `json:"state_since"`
+	Samples             int       `json:"samples"`
+	ErrorRate           float64   `json:"error_rate"`
+	RateLimitRate       float64   `json:"rate_limit_rate"`
+	FunctionalErrorRate float64   `json:"functional_error_rate"`
+	LastFailureCause    string    `json:"last_failure_cause,omitempty"`
+	Usage               *Usage    `json:"usage,omitempty"`
+	P50MS               int64     `json:"p50_ms"`
+	P95MS               int64     `json:"p95_ms"`
+	// LatencyBuckets counts window samples per LatencyBuckets bound (the last
+	// entry is above every bound); merged views compute percentiles from it.
+	LatencyBuckets      []int        `json:"latency_buckets,omitempty"`
 	ConsecutiveFailures int          `json:"consecutive_failures"`
 	LastOK              *time.Time   `json:"last_ok,omitempty"`
 	LastFailure         *time.Time   `json:"last_failure,omitempty"`
@@ -108,7 +111,7 @@ func (r *Registry) status(res *resource, now time.Time) Status {
 	transition, changed := res.evaluateLocked(now)
 	st := res.stats(now)
 	out := Status{ID: res.id, Kind: res.kind, Name: res.name, Groups: slices.Clone(res.groups), Probe: res.probeType, State: res.state, Reason: res.reason, StateSince: res.since.UTC(),
-		Samples: st.samples, ErrorRate: rate(st.failures, st.samples), RateLimitRate: rate(st.limited, st.samples), FunctionalErrorRate: rate(st.functional, st.samples), P50MS: st.p50.Milliseconds(), P95MS: st.p95.Milliseconds(),
+		Samples: st.samples, ErrorRate: rate(st.failures, st.samples), RateLimitRate: rate(st.limited, st.samples), FunctionalErrorRate: rate(st.functional, st.samples), P50MS: st.p50.Milliseconds(), P95MS: st.p95.Milliseconds(), LatencyBuckets: st.buckets[:],
 		ConsecutiveFailures: res.consecutive, LastOK: timePointer(res.lastOK), LastFailure: timePointer(res.lastFailure), LastFailureCause: res.failureCause, History: res.historyLocked(), Transitions: res.transitions, Replicas: 1}
 	if res.usage != (Usage{}) {
 		usage := res.usage
@@ -214,6 +217,9 @@ func (r *Registry) peerStatus(own, peer Status) Status {
 		Samples: min(max(peer.Samples, 0), MaxSamples), ErrorRate: clampRate(peer.ErrorRate), RateLimitRate: clampRate(peer.RateLimitRate), P50MS: max(peer.P50MS, 0), P95MS: max(peer.P95MS, 0),
 		ConsecutiveFailures: max(peer.ConsecutiveFailures, 0), LastOK: peer.LastOK, LastFailure: peer.LastFailure, Transitions: peer.Transitions, Replicas: 1,
 		FunctionalErrorRate: clampRate(peer.FunctionalErrorRate)}
+	if len(peer.LatencyBuckets) == len(LatencyBuckets)+1 && !slices.ContainsFunc(peer.LatencyBuckets, func(n int) bool { return n < 0 || n > MaxSamples }) {
+		out.LatencyBuckets = slices.Clone(peer.LatencyBuckets)
+	}
 	if validCause(peer.LastFailureCause) {
 		out.LastFailureCause = peer.LastFailureCause
 	}
@@ -270,7 +276,15 @@ func mergeStatus(a, b Status) Status {
 		base.LastFailureCause = a.LastFailureCause
 	}
 	base.Samples = samples
-	base.P50MS, base.P95MS = max(a.P50MS, b.P50MS), max(a.P95MS, b.P95MS)
+	base.P50MS, base.P95MS, base.LatencyBuckets = max(a.P50MS, b.P50MS), max(a.P95MS, b.P95MS), nil
+	if len(a.LatencyBuckets) == len(LatencyBuckets)+1 && len(b.LatencyBuckets) == len(a.LatencyBuckets) {
+		merged := make([]int, len(a.LatencyBuckets))
+		for i := range merged {
+			merged[i] = a.LatencyBuckets[i] + b.LatencyBuckets[i]
+		}
+		base.LatencyBuckets = merged
+		base.P50MS, base.P95MS = bucketPercentile(merged, 50), bucketPercentile(merged, 95)
+	}
 	base.ConsecutiveFailures = max(a.ConsecutiveFailures, b.ConsecutiveFailures)
 	base.LastOK, base.LastFailure = latest(a.LastOK, b.LastOK), latest(a.LastFailure, b.LastFailure)
 	base.History = mergeHistory(a.History, b.History)

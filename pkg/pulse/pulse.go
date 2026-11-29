@@ -465,7 +465,13 @@ func later(a, b time.Time) time.Time {
 type windowStats struct {
 	samples, failures, limited, functional int
 	p50, p95                               time.Duration
+	buckets                                [len(LatencyBuckets) + 1]int
 }
+
+// LatencyBuckets are the upper bounds (milliseconds) of the latency histogram
+// replicas exchange, so a merged view computes percentiles of all samples
+// instead of taking the worst replica's value.
+var LatencyBuckets = [...]int64{10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 600000}
 
 func (res *resource) stats(now time.Time) windowStats {
 	var st windowStats
@@ -478,6 +484,7 @@ func (res *resource) stats(now time.Time) windowStats {
 		}
 		st.samples++
 		latencies = append(latencies, s.latency)
+		st.buckets[bucketOf(s.latency)]++
 		switch s.outcome {
 		case OutcomeOK:
 		case OutcomeToolError:
@@ -491,6 +498,35 @@ func (res *resource) stats(now time.Time) windowStats {
 	slices.Sort(latencies)
 	st.p50, st.p95 = percentile(latencies, 50), percentile(latencies, 95)
 	return st
+}
+
+func bucketOf(latency time.Duration) int {
+	for i, bound := range LatencyBuckets {
+		if latency.Milliseconds() <= bound {
+			return i
+		}
+	}
+	return len(LatencyBuckets)
+}
+
+// bucketPercentile is the upper bound of the bucket holding the p-th
+// percentile sample of the histogram.
+func bucketPercentile(buckets []int, p int) int64 {
+	total := 0
+	for _, count := range buckets {
+		total += count
+	}
+	if total == 0 {
+		return 0
+	}
+	rank, seen := (total*p+99)/100, 0
+	for i, count := range buckets {
+		seen += count
+		if seen >= rank && i < len(LatencyBuckets) {
+			return LatencyBuckets[i]
+		}
+	}
+	return LatencyBuckets[len(LatencyBuckets)-1]
 }
 
 func percentile(sorted []time.Duration, p int) time.Duration {

@@ -368,8 +368,11 @@ N times. A passive report lands on the replica that receives it. When
 replica resolved by that headless Service (at most 16, 2-second timeout, with
 the caller's credentials and a forwarding header that prevents loops) and merge
 them: the state is the most severe known state of any replica (`unknown` only
-when every replica is unknown), rates are weighted by samples, latency is the
-maximum, and history is the newest transitions across replicas. A peer that does
+when every replica is unknown), rates are weighted by samples, p50/p95 come from
+the summed `latency_buckets` histograms of all replicas (the upper bound of the
+bucket holding the percentile; bounds 10 ms to 600 s), and history is the newest
+transitions across replicas. A peer that sends no histogram falls back to the
+worst replica's value. A peer that does
 not answer marks the view `"partial": true`. Peer answers are validated: only
 resources the local configuration defines are merged, each once per peer, names
 and kinds always come from the local configuration, unknown states and reason
