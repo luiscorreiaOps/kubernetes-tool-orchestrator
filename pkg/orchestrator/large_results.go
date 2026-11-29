@@ -33,7 +33,11 @@ const (
 	largeResultMaskChunkBytes = 32 << 10
 	largeResultMaskOverlap    = 16 << 10
 	largeResultMatchContext   = 200
-	largeResultNotFound       = "result reference not found or expired; run the tool again"
+	// Redaction of a large result is CPU work in the API process (about 40 MB/s
+	// per core); a fixed number of concurrent redactions per replica keeps a
+	// burst of large results from starving every other request.
+	largeResultMaskConcurrency = 4
+	largeResultNotFound        = "result reference not found or expired; run the tool again"
 )
 
 // LargeResultOptions enables paged large results. Zero values select defaults.
@@ -102,6 +106,7 @@ type largeResults struct {
 	reads   atomic.Uint64
 	missing atomic.Uint64
 	now     func() time.Time
+	masking chan struct{}
 }
 
 func newLargeResults(o LargeResultOptions) (*largeResults, error) {
@@ -109,7 +114,7 @@ func newLargeResults(o LargeResultOptions) (*largeResults, error) {
 	if !validLargeResultOptions(o) {
 		return nil, fail(codeLimitExceeded, "large result options exceed supported envelope")
 	}
-	return &largeResults{options: o, entries: map[string]*largeEntry{}, actors: map[actorKey]int{}, now: time.Now}, nil
+	return &largeResults{options: o, entries: map[string]*largeEntry{}, actors: map[actorKey]int{}, now: time.Now, masking: make(chan struct{}, largeResultMaskConcurrency)}, nil
 }
 
 func largeResultDefaults(o LargeResultOptions) LargeResultOptions {

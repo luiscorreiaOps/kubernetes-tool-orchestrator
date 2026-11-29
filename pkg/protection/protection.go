@@ -5,10 +5,13 @@ package protection
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
-	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
+	// RE2 syntax and leftmost-first semantics, like the standard library, with
+	// RE2's DFA engine: redaction of large results scans megabytes per call.
+	regexp "github.com/wasilibs/go-re2"
 )
 
 const Redacted = "[REDACTED]"

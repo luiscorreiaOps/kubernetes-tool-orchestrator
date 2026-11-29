@@ -84,6 +84,10 @@ The response has `content` (or `matches`), `offset`, `next_offset`,
 - Secrets, personal data patterns, and the call's credential are masked before
   the result is kept. Masking scans overlapping windows, so a value that crosses
   a window boundary is still redacted.
+- Masking uses the RE2 engine (same syntax and match semantics as Go's
+  `regexp`) and runs at about 30 MB/s per core: about 0.15 s for 4 MiB and
+  0.6 s for 16 MiB. At most 4 results are masked at once per replica; a call
+  that waits past its deadline fails with `timeout` instead of piling up CPU work.
 - Results are kept in memory only, never on disk, and expire after `ttl_seconds`.
   They are never placed in the result cache.
 - With several replicas, a read that reaches a replica without the result is

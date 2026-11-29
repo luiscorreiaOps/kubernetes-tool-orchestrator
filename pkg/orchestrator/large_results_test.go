@@ -477,3 +477,23 @@ func readAllPages(t *testing.T, l *largeResults, ref string, total int) string {
 		offset = page.NextOffset
 	}
 }
+
+func TestLargeResultRedactionConcurrencyHonoursDeadline(t *testing.T) {
+	out := output(textResult(20 << 10))
+	c := largeCore(t, out, nil)
+	for range largeResultMaskConcurrency {
+		c.large.masking <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, e := c.protectOrKeep(ctx, subject, json.RawMessage(textResult(20<<10)), ""); Code(e) != codeTimeout {
+		t.Fatal("redaction ran beyond the per-replica bound", e)
+	}
+	<-c.large.masking
+	if raw, e := c.protectOrKeep(t.Context(), subject, json.RawMessage(textResult(20<<10)), ""); e != nil || !isLargeEnvelope(raw) {
+		t.Fatal("redaction slot not usable after release", e)
+	}
+	if len(c.large.masking) != largeResultMaskConcurrency-1 {
+		t.Fatal("redaction slot leaked", len(c.large.masking))
+	}
+}

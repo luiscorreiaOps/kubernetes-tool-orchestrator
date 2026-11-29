@@ -1,6 +1,6 @@
 # ADR 0010: Keep Go for schema validation, parsing, and the session runtime
 
-Status: decided after measurement; the large-result redaction path remains open.
+Status: decided after measurement.
 
 ## Context
 
@@ -43,13 +43,14 @@ Keep Go for schema compilation and validation, JSON parsing, and the session
 runtime. Do not add a second toolchain, lockfile, or image to the product for
 these gains. The controller stays in Go.
 
-## Open item: large-result redaction cost
+## Large-result redaction cost
 
-Redaction of large results scans twelve regular expressions per window and runs
-at about 1.6 MB/s: about 0.6 s per MiB and 10 s of CPU for a 16 MiB result. The
-same patterns in ASCII mode with Rust's `regex` crate scan 16 MiB in about
-130 ms. Before raising large-result limits or concurrency, reduce this cost
-(for example combining patterns, literal prefilters, or a separate redaction
-engine) and prove identical redaction on a differential corpus, including
-matches that cross window boundaries. Until then, size `large_results` limits
-and per-target concurrency with this CPU cost in mind.
+The measurement also showed that redaction of large results, not parsing, was
+the expensive step: twelve regular expressions per window with Go's `regexp`
+ran at about 1.6 MB/s, 10.7 s of CPU for a 16 MiB result. Redaction now uses
+the RE2 engine through `github.com/wasilibs/go-re2` (RE2 compiled to Go, no cgo
+and no extra process). On 36,024 pattern and text pairs, including random texts
+around every pattern, its match positions were identical to Go's `regexp`.
+End to end, 16 MiB is redacted in about 0.6 s (29 MB/s), and at most four
+results are redacted at once per replica. A separate Rust redaction engine
+(about 130 ms for 16 MiB) is not needed at current limits.

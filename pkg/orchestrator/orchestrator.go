@@ -677,7 +677,13 @@ func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMess
 	if !json.Valid(output) {
 		return nil, DownstreamError(ReasonInvalidResult, invalidResultMessage)
 	}
+	select {
+	case c.large.masking <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fail(codeTimeout, "large result redaction deadline reached")
+	}
 	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, credential)
+	<-c.large.masking
 	trace := traceOf(ctx)
 	trace.large, trace.resultBytes = true, len(body)
 	return c.large.envelope(ref, body), nil
