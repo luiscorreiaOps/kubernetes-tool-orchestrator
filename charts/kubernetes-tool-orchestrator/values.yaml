@@ -1,0 +1,74 @@
+# The KTO tool API (mode tool-api). Other components (cli-controller,
+# durable-coordinator, internet-tools) keep their kustomize bases in deploy/.
+
+image:
+  repository: docker.io/rickdevops/kto
+  # Defaults to the chart appVersion. Prefer a digest in production.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The service configuration (docs/getting-started/configuration.md), rendered
+# as config.json. Required. Reference secrets by path under
+# /var/run/tool-orchestrator/ (the credentials Secret below) or by environment
+# variable name; never put secret values here.
+config: {}
+#  mode: tool-api
+#  auth: {kind: oidc, issuer: "https://idp.example/", audience: "kto", jwks_url: "https://idp.example/keys", tenant: "default"}
+#  registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
+#  targets: {}
+
+# Use an existing ConfigMap with a config.json key instead of `config`.
+existingConfigMap: ""
+
+credentials:
+  # Required: an existing Secret whose keys become files in
+  # /var/run/tool-orchestrator/ (mode 0440, owned by the pod's fsGroup).
+  existingSecret: ""
+
+replicaCount: 2
+
+serviceAccount:
+  create: true
+  name: ""
+  # For workload identity, for example
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>   (IRSA)
+  #   azure.workload.identity/client-id: <client-id>                    (Azure)
+  annotations: {}
+
+# Extra pod labels, for example azure.workload.identity/use: "true".
+podLabels: {}
+podAnnotations: {}
+
+# Extra environment variables, for example a provider's token_env from a Secret.
+env: []
+
+resources:
+  requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 16Mi}
+  limits: {cpu: "1", memory: 256Mi, ephemeral-storage: 32Mi}
+
+service:
+  port: 8080
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  # Deny-all by default, like deploy/api. Add the reviewed paths your
+  # environment needs: runtime ingress, DNS, identity/registry providers,
+  # targets, proxy, collector.
+  enabled: true
+  ingress: []
+  egress: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

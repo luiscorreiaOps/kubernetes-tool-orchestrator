@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kto.fullname" . }}
+  labels: {{- include "kto.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "kto.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .Values.service.port }}, targetPort: http, protocol: TCP}
+---
+# Headless Service used only to confirm peer replicas when a large-result read
+# reaches a replica that does not hold the result (large_results.peer_service).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kto.fullname" . }}-peers
+  labels: {{- include "kto.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector: {{- include "kto.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}

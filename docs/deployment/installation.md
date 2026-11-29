@@ -4,6 +4,25 @@
 execution, Internet workers, an operator, a metrics server, or a service mesh.
 Those components have separate trust boundaries and must not share this account.
 
+## Helm
+
+The same API is published as a Helm chart, as an OCI artifact next to the
+images and signed with cosign: on each `v*` release tag (chart version = tag)
+and on pushes to `main` when `version` in `charts/kubernetes-tool-orchestrator/Chart.yaml`
+is not published yet (an existing version is never overwritten):
+
+```bash
+helm install kto oci://registry-1.docker.io/rickdevops/kubernetes-tool-orchestrator \
+  --version <release> --namespace kto -f my-values.yaml
+```
+
+The chart mirrors `deploy/api` (security context, probes, HPA, PDB, headless
+peer Service, deny-all NetworkPolicy) and pins the released image by digest.
+`config` holds the service configuration and `credentials.existingSecret`
+names the Secret with the files it references; see the
+[chart README](../../charts/kubernetes-tool-orchestrator/README.md). The
+prerequisites below apply to both installation methods.
+
 ## Installation prerequisites
 
 1. Review and install `deploy/resources.yaml` in the intended cluster. Session

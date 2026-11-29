@@ -118,6 +118,12 @@ kubectl apply -f deploy/resources.yaml
 kubectl apply -k examples/kubernetes/api
 ```
 
+Or install the tool API with Helm (chart published with each release):
+
+```bash
+helm install kto oci://registry-1.docker.io/rickdevops/kubernetes-tool-orchestrator -n kto -f my-values.yaml
+```
+
 See [installation](docs/deployment/installation.md) and
 [cluster prerequisites](docs/deployment/cluster-prerequisites.md). CLI sessions
 need nodes with the KTO seccomp profile; HTTP, MCP, and web tools run on any

@@ -17,6 +17,7 @@ env:
   GOLANGCI_LINT_VERSION: v2.15.0
   GOVULNCHECK_VERSION: v1.10.0
   GITLEAKS_VERSION: v8.30.1
+  HELM_VERSION: v3.20.0
 
 jobs:
   test:
@@ -76,6 +77,16 @@ jobs:
           python -I -m coverage run --branch --include='kto_client.py,bedrock_agentcore.py,foundry_hosted_agent.py' -m unittest discover -s . -p 'test_*.py'
           python -I -m coverage report -m --fail-under=100
           python -I -m coverage xml -o coverage.xml
+
+      - name: Helm chart
+        run: |
+          base="https://get.helm.sh"
+          archive="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSLO "${base}/${archive}"
+          curl -fsSL "${base}/${archive}.sha256sum" | sha256sum -c -
+          tar -xzf "${archive}" linux-amd64/helm
+          PATH="${PWD}/linux-amd64:${PATH}" scripts/helm-check.sh
+          rm -rf linux-amd64 "${archive}"
 
       - name: Secret scan
         run: |
@@ -168,3 +179,13 @@ jobs:
         run: |
           cosign sign --yes "docker.io/${REGISTRY_NAMESPACE}/kto@${KTO_DIGEST}"
           cosign sign --yes "docker.io/${REGISTRY_NAMESPACE}/kto-session-runtime@${SESSION_RUNTIME_DIGEST}"
+
+      - name: Publish Helm chart (OCI, when Chart.yaml's version is new)
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          REGISTRY_NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          KTO_DIGEST: ${{ steps.push-kto.outputs.digest }}
+        run: |
+          version="$(sed -n 's/^version: //p' charts/kubernetes-tool-orchestrator/Chart.yaml)"
+          scripts/helm-publish.sh "${version}" "${GITHUB_SHA}" "${KTO_DIGEST}" --if-absent
