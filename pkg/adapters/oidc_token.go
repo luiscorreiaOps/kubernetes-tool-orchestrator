@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/jsonlimit"
 )
 
 const (

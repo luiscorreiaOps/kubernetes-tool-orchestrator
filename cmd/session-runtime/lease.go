@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/sandbox"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/sandbox"
 	"strconv"
 	"strings"
 	"time"

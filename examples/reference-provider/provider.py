@@ -65,7 +65,7 @@ BEARER = "Bearer "
 # Ceilings KTO enforces on a task policy (pkg/orchestrator tasks.go/limits.go).
 TASK_LIMITS = {"max_tasks": 32, "max_depth": 4, "max_calls": 64, "parallelism": 8, "timeout_ms": 120_000}
 
-# Exact fields of pkg/internet Policy. KTO rejects unknown response fields.
+# Exact fields of pkg/execution/internet Policy. KTO rejects unknown response fields.
 INTERNET_POLICY_DEFAULTS = {
     "id": "",
     "revision": "",

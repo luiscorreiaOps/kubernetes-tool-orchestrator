@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/awssig"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/cloud/aws/awssig"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/workspace"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/storage"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/workspace"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/persistence/storage"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 type memoryStore struct {

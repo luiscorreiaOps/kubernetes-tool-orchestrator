@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/protection"
 )
 
 // ResultStreamer is an Executor that can hand over a target's result body as

@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/internet"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/internet"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 	"net/http"
 	"net/http/httptest"

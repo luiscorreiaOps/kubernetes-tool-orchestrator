@@ -3,7 +3,7 @@ package adapters
 import (
 	"context"
 	"fmt"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/internet"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/internet"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 )
 

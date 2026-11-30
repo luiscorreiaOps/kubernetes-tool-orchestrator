@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 // OutboundClient is a bounded client whose connections follow the outbound

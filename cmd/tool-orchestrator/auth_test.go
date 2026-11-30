@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 const oidcTestIssuer = "https://issuer.test/oauth2/default"

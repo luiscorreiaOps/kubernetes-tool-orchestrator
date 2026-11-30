@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 type probeMCP struct {

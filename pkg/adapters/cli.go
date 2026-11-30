@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/sandbox"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/sandbox"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/jsonlimit"
 )
 
 type Skill struct {

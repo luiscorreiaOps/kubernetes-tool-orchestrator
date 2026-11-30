@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/operator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/catalog/operator"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 )
 

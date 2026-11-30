@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 func TestConfiguredOTLPAndAuditSink(t *testing.T) {

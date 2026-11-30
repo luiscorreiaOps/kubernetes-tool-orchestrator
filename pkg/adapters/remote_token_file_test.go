@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 func TestRemoteMountedCredentialRotatesWithoutEnvironmentFallback(t *testing.T) {

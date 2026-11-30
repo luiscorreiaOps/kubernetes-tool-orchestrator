@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 // mcpProbeToolNameSize bounds one listed tool name. Page, byte, and tool

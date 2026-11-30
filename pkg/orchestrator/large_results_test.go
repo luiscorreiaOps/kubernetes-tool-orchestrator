@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/protection"
 )
 
 type largeEnvelope struct {

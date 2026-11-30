@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"sync"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
 )
 
 // forwardedPulseHeader marks a pulse read already sent by a replica, so the

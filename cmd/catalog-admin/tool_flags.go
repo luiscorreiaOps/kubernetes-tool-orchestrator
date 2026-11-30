@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/toolflags"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/catalog/toolflags"
 )
 
 type flagsAdministration struct {

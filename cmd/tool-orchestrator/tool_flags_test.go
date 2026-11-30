@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/catalog/toolflags"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/toolflags"
 )
 
 func flagsDirectory(t *testing.T) string {

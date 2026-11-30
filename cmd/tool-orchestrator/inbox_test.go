@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/inbox"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/persistence/inbox"
 	"net"
 	"os"
 	"path/filepath"

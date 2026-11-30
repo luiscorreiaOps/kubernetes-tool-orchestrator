@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/protection"
 )
 
 func revealOption(o *Options) {

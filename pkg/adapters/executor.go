@@ -17,10 +17,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/awssig"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/entra"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/cloud/aws/awssig"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/cloud/azure/entra"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 const (

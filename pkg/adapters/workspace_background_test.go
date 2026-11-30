@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/workspace"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/workspace"
 )
 
 // TestMain lets the test binary act as the workspace runtime when a

@@ -132,7 +132,7 @@ Per tenant (`tenants.<tenant_id>`):
 | `write_approvals` | Rules: `tool_id`, `agents`, optional `actors` and `groups`. |
 | `public_cache` | `tool_id` to cache lifetime in ms (1 to 30000). |
 | `task_policies.<root agent>` | `allowed_agents`, `max_tasks`, `max_depth`, `max_calls`, `parallelism`, `timeout_ms`. |
-| `internet` | `default` policy and per-agent overrides in `agents`. Fields are exactly those of `pkg/internet` `Policy`; missing fields use defaults from `provider.py`. |
+| `internet` | `default` policy and per-agent overrides in `agents`. Fields are exactly those of `pkg/execution/internet` `Policy`; missing fields use defaults from `provider.py`. |
 | `guardrail.blocked_terms` | Terms denied in Internet text for the whole tenant. |
 
 A rule without `actors` and `groups` admits every actor that may use the agent.

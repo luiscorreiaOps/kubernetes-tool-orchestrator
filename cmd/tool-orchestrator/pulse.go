@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
 )
 
 // modeTargets are the fixed target aliases of the single-target modes.

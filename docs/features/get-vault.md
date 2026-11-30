@@ -538,7 +538,7 @@ outstanding handle.
 
 ## Live validation
 
-`pkg/secrets/live_test.go` (build tag `live`, never run in CI) drives a real
+`pkg/native-tools/secrets/live_test.go` (build tag `live`, never run in CI) drives a real
 grant, redemption and tool call through the HTTP API against real AWS Secrets
 Manager, Parameter Store and Vault. A local tool target checks it received the
 value; the test fails if the model answer or any audit event contains it. It
@@ -547,7 +547,7 @@ role and path, a service-account token, short-lived STS credentials and the
 expected value) and is skipped without them:
 
 ```bash
-go test -tags live -run TestLive -v ./pkg/secrets
+go test -tags live -run TestLive -v ./pkg/native-tools/secrets
 ```
 
 ## Operations and troubleshooting

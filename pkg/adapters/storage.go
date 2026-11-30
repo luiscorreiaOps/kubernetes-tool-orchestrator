@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/storage"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/persistence/storage"
 )
 
 func (r *Remote) ResolveStorageCapability(ctx context.Context, scope, key, method string) (storage.Capability, error) {

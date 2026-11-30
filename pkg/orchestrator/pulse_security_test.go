@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
 )
 
 func TestPulseIgnoresCallerAttributableFailures(t *testing.T) {

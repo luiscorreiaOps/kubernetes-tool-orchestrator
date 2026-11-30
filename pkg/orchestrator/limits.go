@@ -2,7 +2,7 @@ package orchestrator
 
 import (
 	"encoding/json"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/jsonlimit"
 	"strconv"
 	"strings"
 	"unicode/utf8"

@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/inbox"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/schedule"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/schedule"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/persistence/inbox"
 )
 
 const scheduleCoordinatorMode = "schedule-coordinator"

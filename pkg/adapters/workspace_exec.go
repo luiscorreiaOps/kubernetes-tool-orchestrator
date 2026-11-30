@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/workspace"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/workspace"
 	"golang.org/x/net/websocket"
 )
 

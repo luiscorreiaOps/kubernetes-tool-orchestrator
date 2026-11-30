@@ -90,7 +90,7 @@ spec:
             - {name: schedule-token, mountPath: /var/run/kto-schedule, readOnly: true}
             {{- end }}
             {{- if .Values.catalog.enabled }}
-            # Kubernetes catalog: the path pkg/operator reads (token and ca.crt).
+            # Kubernetes catalog: the path pkg/catalog/operator reads (token and ca.crt).
             - {name: catalog-api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
             {{- end }}
       volumes:

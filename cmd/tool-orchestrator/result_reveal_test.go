@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/protection"
 )
 
 func TestConfiguredResultReveal(t *testing.T) {

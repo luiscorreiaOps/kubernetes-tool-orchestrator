@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/jsonlimit"
 )
 
 const batchEventWriteTimeout = 2 * time.Second

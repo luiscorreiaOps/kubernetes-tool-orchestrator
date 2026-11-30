@@ -5,7 +5,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/workspace"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/workspace"
 )
 
 var exit = os.Exit
