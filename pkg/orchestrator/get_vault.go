@@ -266,7 +266,7 @@ func (c *Core) GetVault(ctx context.Context, s Subject, in VaultRequest) (VaultG
 func (c *Core) grantSecret(ctx context.Context, s Subject, in VaultRequest) (SecretBinding, SecretGrant, string) {
 	binding := SecretBinding{Subject: s, ToolID: in.ToolID, Version: in.Version, Alias: in.Alias}
 	if in.Version == "" {
-		d, e := c.options.Registry.Definition(ctx, s, in.ToolID)
+		d, e := c.registry.Definition(ctx, s, in.ToolID)
 		if e != nil || !ValidText(d.Version, MaxVersionBytes) {
 			return binding, SecretGrant{}, "tool_unavailable"
 		}
@@ -404,7 +404,7 @@ func (c *Core) redeemSecret(ctx context.Context, s Subject, d Definition, bindin
 	claim, e := c.redeemHandle(ctx, handle, binding)
 	binding.Alias = claim.Alias
 	if e == nil {
-		current, lookup := c.options.Registry.Definition(ctx, s, d.ID)
+		current, lookup := c.registry.Definition(ctx, s, d.ID)
 		if lookup != nil || current.Version != d.Version || current.Target != d.Target || !grantsAlias(current, claim.Alias) {
 			e = SecretError("alias_not_granted")
 		}
