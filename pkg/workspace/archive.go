@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"io"
@@ -104,6 +105,7 @@ func Extract(root *os.Root, r io.Reader, prefix string, readOnly bool, limit int
 	}
 	archive := tar.NewReader(compressed)
 	var total int64
+	written := map[string]bool{}
 	for entries := 0; ; entries++ {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
@@ -129,6 +131,10 @@ func Extract(root *os.Root, r io.Reader, prefix string, readOnly bool, limit int
 			if total += header.Size; header.Size < 0 || total > limit {
 				return errRejected
 			}
+			if written[target] {
+				return errRejected // a duplicate entry never replaces a file
+			}
+			written[target] = true
 			if err = extractFile(root, archive, target, header.Size, readOnly); err != nil {
 				return err
 			}
@@ -139,13 +145,41 @@ func Extract(root *os.Root, r io.Reader, prefix string, readOnly bool, limit int
 }
 
 func extractFile(root *os.Root, archive io.Reader, name string, size int64, readOnly bool) error {
-	if err := WriteFile(root, name, archive, size); err != nil {
+	// A restore runs again when its result could not be recorded on the pod,
+	// before any command could change the workspace. A file that an earlier
+	// attempt extracted completely is identical and is kept; any other
+	// existing entry is still never replaced.
+	if info, err := root.Lstat(name); err == nil {
+		if !info.Mode().IsRegular() || info.Size() != size || !sameContent(root, name, archive, size) {
+			return errRejected
+		}
+	} else if err := WriteFile(root, name, archive, size); err != nil {
 		return err
 	}
 	if readOnly {
 		return root.Chmod(name, 0o400)
 	}
 	return nil
+}
+
+// sameContent reports whether the regular file name holds exactly the next
+// size bytes of r, compared in bounded chunks without following a link.
+func sameContent(root *os.Root, name string, r io.Reader, size int64) bool {
+	file, err := root.OpenFile(name, os.O_RDONLY|nonBlockNoFollow, 0)
+	if err == nil {
+		defer func() { _ = file.Close() }()
+	}
+	existing, expected := make([]byte, 32<<10), make([]byte, 32<<10)
+	for ; size > 0 && err == nil; size -= int64(len(expected)) {
+		n := int(min(size, int64(len(expected))))
+		if _, err = io.ReadFull(r, expected[:n]); err == nil {
+			_, err = io.ReadFull(file, existing[:n])
+		}
+		if err == nil && !bytes.Equal(existing[:n], expected[:n]) {
+			return false
+		}
+	}
+	return err == nil
 }
 
 // snapshot runs --archive LIMIT or --extract LIMIT [PREFIX] [ro].

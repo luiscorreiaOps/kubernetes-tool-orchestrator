@@ -56,7 +56,11 @@ UID and resourceVersion preconditions on deletion. A renewal or changed pod
 cancels that reclaim attempt. An explicit API rejection of pod creation (4xx)
 releases the user slot; an uncertain response keeps it until the lifetime
 expires. No command is replayed after a lost response. A stream failure discards the session; a remote side effect still
-requires target reconciliation.
+requires target reconciliation. A pod that ended on its own (evicted, out of
+memory) is discarded the same way: the call fails with `workspace session
+expired`, its slot is freed and the next call starts a new pod (with
+`durable`, restored from the last snapshot; the ended pod is not archived).
+A new pod always takes a fresh slot Lease, never one left by an earlier pod.
 
 Each command has its own deadline, at most the skill's 120-second ceiling;
 longer work (a clone, an install, a report) runs as a background command (see
@@ -273,7 +277,8 @@ Storage failures never block a call: a failed save still reclaims the pod (the
 next session gets the previous snapshot, if any), and a failed restore leaves
 the workspace empty or without a handoff copy. The restore result is recorded
 on the pod before the first command runs; if it cannot be recorded, the call
-fails and the next call restores again. A pod whose restore failed keeps
+fails and the next call restores again (files the first attempt restored
+completely are kept, so the retry does not count as a failed restore). A pod whose restore failed keeps
 serving, but its reclaim does not save, so the last good snapshot is never
 replaced by an empty or partial workspace. Pods created before this record
 existed keep saving as before.
