@@ -35,7 +35,7 @@ sequenceDiagram
   M->>K: tool_orchestrator_get_vault {alias, tool_id}
   K->>R: bindings + definition for the verified subject
   R-->>K: tool bound, secret_aliases: [alias]
-  K->>K: operator catalog: alias allows tool + target; rate limits; audit reserved
+  K->>K: operator catalog: alias allows tool + target, rate limits, audit reserved
   K-->>M: {state: granted, handle: kvh_..., expires_at}
   M->>K: tool_orchestrator_execute_tool {tool_id, version, arguments, secret_handles: [kvh_...]}
   K->>K: binding, schema, policy, dispatch guard (handles are not arguments)
