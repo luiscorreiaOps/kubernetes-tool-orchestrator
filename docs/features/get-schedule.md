@@ -155,7 +155,8 @@ it, and `explain` shows whether that notice arrived (`user_notified_of_miss`). A
 repeating schedule that missed several occurrences moves to the next future one
 and reports `skipped_occurrences`.
 
-Audit events: `get_schedule` (each call, on the replica and the coordinator,
+Spans (OTLP): `kto.get_schedule.<action>` and `kto.get_schedule.delivery`. Alert:
+`ToolOrchestratorScheduleDeliveriesFailing`. Audit events: `get_schedule` (each call, on the replica and the coordinator,
 with `operation`, `outcome`, `error_reason`, `schedule_id`) and
 `get_schedule_delivery` (each delivery, with the event name as `operation`). All
 carry `environment`. Coordinator metrics:

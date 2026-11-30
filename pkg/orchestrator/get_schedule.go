@@ -25,6 +25,8 @@ import (
 // answered exactly like an unknown id.
 
 const (
+	// ScheduleDeliveryComponent names the audit event of each delivery.
+	ScheduleDeliveryComponent = "get_schedule_delivery"
 	// GetScheduleToolName is the native scheduling meta-tool.
 	GetScheduleToolName = "tool_orchestrator_get_schedule"
 	// ScheduleTargetAlias is the Pulse target that receives one sample per
@@ -36,6 +38,8 @@ const (
 	MaxScheduleAgents = 128
 
 	scheduleComponent = "get_schedule"
+	// scheduleDeliveryComponent is the coordinator's delivery event.
+	scheduleDeliveryComponent = ScheduleDeliveryComponent
 )
 
 // Schedule actions and kinds.

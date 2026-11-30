@@ -115,15 +115,22 @@ free text has no PII or that a target applied record-level authorization.
 
 With `"otlp": {"endpoint": "https://<collector>/v1/traces"}` (for example a
 Datadog Agent with OTLP ingestion on port 4318; `allow_http: true` for a
-node-local agent), KTO sends one span per tool execution (`kto.tool.execute`)
-and workspace transfer (`kto.workspace.<operation>`) as OTLP/HTTP JSON through
+node-local agent), KTO sends one span per tool execution (`kto.tool.execute`),
+workspace transfer (`kto.workspace.<operation>`), GetSchedule call
+(`kto.get_schedule.<action>`, with `kto.schedule_id`), GetSchedule delivery
+(`kto.get_schedule.delivery`, with `kto.occurrence`) and GetStandard check or
+enforcement (`kto.get_standard.check|enforce`, with `kto.profile` and
+`kto.violations`) as OTLP/HTTP JSON through
 the outbound policy. The resource carries `service.name` and, with
 `environment` configured, `deployment.environment.name`. Spans use the execution's `trace_id`, `span_id` and
 `parent_span_id` when [trace context](trace-context.md) is enabled (fresh IDs
 otherwise) and carry `kto.tool_id`, `kto.outcome`, `kto.invocation_id`,
 `kto.agent_id`, `kto.session_id` (the same bounded, masked values as audit
 events), `kto.target`, `kto.target_kind`, `kto.error_stage`, `kto.error_reason`,
-`kto.version` and `kto.result_bytes`; never arguments, results, prompts or credentials.
+`kto.version` and `kto.result_bytes`; never arguments, results, prompts,
+credentials, schedule text, plans or checked files. A refused request or a
+check that found violations is a correct answer (status OK); failures of KTO
+or of a dependency are errors.
 `headers_file` holds `Name: value` lines (for example an API key), read on each
 export. Spans are batched (up to 64, every 2 seconds) from a 1,024-span queue;
 a full queue drops spans instead of slowing executions. A batch whose export

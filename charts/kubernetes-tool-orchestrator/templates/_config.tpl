@@ -50,6 +50,11 @@ component only lists what is specific to it.
 {{- end -}}
 {{- $derived := dict "mode" "tool-api" -}}
 {{- if $targets -}}{{- $_ := set $derived "targets" $targets -}}{{- end -}}
+{{- if .Values.standards.enabled -}}
+{{- $profiles := .Values.standards.profiles -}}
+{{- if not $profiles -}}{{- fail "standards.profiles is required: at least one profile (see docs/features/get-standard.md)" -}}{{- end -}}
+{{- $_ := set $derived "standards" (dict "validator_url" (printf "http://%s.%s.svc:8080" (include "kto.componentName" (dict "root" . "component" "standards")) .Release.Namespace) "service_token_file" "/var/run/kto-standards/token" "profiles" $profiles) -}}
+{{- end -}}
 {{- if .Values.schedules.enabled -}}
 {{- $s := dict "coordinator_url" (printf "http://%s.%s.svc:8080" (include "kto.componentName" (dict "root" . "component" "schedule")) .Release.Namespace) "service_token_file" "/var/run/kto-schedule/token" -}}
 {{- with .Values.schedules.allowedAgents -}}{{- $_ := set $s "allowed_agents" . -}}{{- end -}}

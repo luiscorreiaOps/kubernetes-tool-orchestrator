@@ -33,6 +33,8 @@ Thresholds are starting points; tune them from measured workloads.
 | `ToolOrchestratorWorkspaceCleanupFailures` | warning | Workspace locks, pods or slots could not be deleted |
 | `ToolOrchestratorWorkspaceSnapshotFailures` | warning | Durable workspace snapshots could not be saved or restored (chats may resume with an older or empty workspace, or without handoff copies) |
 | `ToolOrchestratorInboxStorageFailures` | critical | The durable coordinator reports journal write or delete failures (`durable-coordinator` mode only) |
+| `ToolOrchestratorScheduleDeliveriesFailing` | critical | The GetSchedule coordinator retries or misses runs and delivers none for 15 minutes |
+| `ToolOrchestratorStandardValidatorErrors` | warning | GetStandard checks end in errors; guarded tools are refused meanwhile |
 
 Rate-based alerts require a minimum request rate so that idle clusters do not
 alert on single failures. Counters are process-local and reset on restart;

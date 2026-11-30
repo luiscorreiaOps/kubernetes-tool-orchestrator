@@ -236,6 +236,28 @@ cli:
     ingress: []
     egress: []
 
+# ----------------------------------------------------- GetStandard
+# tool_orchestrator_get_standard: company standards for generated code,
+# checked by an isolated validator (docs/features/get-standard.md). Profiles in
+# enforce mode also refuse guarded tool calls whose content violates them.
+standards:
+  enabled: false
+  # Required: the validator image built from examples/standards-validator with
+  # your profiles' rules, pinned by digest.
+  image: ""
+  # Required: a Secret with a `token` entry (32+ bytes); the API and the
+  # validator mount it.
+  tokenSecret: ""
+  # Required: the profiles (the `standards.profiles` block of the API config).
+  profiles: {}
+  replicaCount: 2
+  checkSeconds: 30
+  maxInflight: 4
+  tmpSize: 256Mi
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "2", memory: 1536Mi}
+
 # ----------------------------------------------------- GetSchedule
 # tool_orchestrator_get_schedule: reminders, scheduled instructions and
 # scheduled task plans for the verified user (docs/features/get-schedule.md).

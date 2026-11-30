@@ -74,6 +74,9 @@ type ServiceConfig struct {
 	// URL on API replicas, or the journal and the agent-runtime endpoint in
 	// schedule-coordinator mode. See docs/features/get-schedule.md.
 	Schedules json.RawMessage `json:"schedules,omitempty"`
+	// Standards configures tool_orchestrator_get_standard: the validator
+	// service and the profiles. See docs/features/get-standard.md.
+	Standards json.RawMessage `json:"standards,omitempty"`
 }
 
 // LargeResultsConfig enables paged large results in tool-api mode. Zero values

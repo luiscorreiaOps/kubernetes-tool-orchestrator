@@ -226,6 +226,9 @@ type Options struct {
 	// set, are the only product agents allowed to use it.
 	Schedules      ScheduleBackend
 	ScheduleAgents []string
+	// Standards enables tool_orchestrator_get_standard and the enforced
+	// profiles that guard tools before dispatch.
+	Standards Standards
 }
 type Core struct {
 	// registry is options.Registry behind the native-name reservation.
@@ -710,6 +713,9 @@ func (c *Core) executeTool(ctx context.Context, s Subject, call Call) (json.RawM
 	}
 	if e = c.authorizeEffect(ctx, s, d, call.Arguments); e != nil {
 		return nil, staged(ctx, StageAuthorization, e)
+	}
+	if e = c.enforceStandard(ctx, s, d, call.Arguments); e != nil {
+		return nil, staged(ctx, StageValidation, e)
 	}
 	if c.options.AuditRequired && c.options.AuditWritesOnly && d.Effect == "write" {
 		emit, ok := c.options.Observer.(AuditReserver).Reserve()

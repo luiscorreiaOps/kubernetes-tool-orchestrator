@@ -256,6 +256,43 @@
         }
       }
     },
+    "standards": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string"
+        },
+        "tokenSecret": {
+          "type": "string"
+        },
+        "profiles": {
+          "type": "object"
+        },
+        "replicaCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "checkSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "maxInflight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "tmpSize": {
+          "type": "string"
+        },
+        "resources": {
+          "type": "object"
+        }
+      }
+    },
     "schedules": {
       "type": "object",
       "properties": {

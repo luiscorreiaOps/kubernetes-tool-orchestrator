@@ -15,6 +15,16 @@ cli:
   enabled: true
   session:
     image: example.test/kto-session-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+standards:
+  enabled: true
+  image: registry.example.com/kto-standards-validator@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  tokenSecret: kto-standards-token
+  profiles:
+    frontend-react:
+      checks: [eslint, prettier, semgrep]
+      mode: enforce
+      enforce:
+        - {tool_id: repo.write_file, path_pointer: /path, content_pointer: /content}
 schedules:
   enabled: true
   keysSecret: kto-schedule-keys

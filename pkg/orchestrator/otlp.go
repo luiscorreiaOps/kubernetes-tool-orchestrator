@@ -81,8 +81,15 @@ func NewOTLPExporter(config OTLPConfig, client *http.Client) (*OTLPExporter, err
 }
 
 // Observe enqueues execution and transfer events; others are ignored.
+// spanComponents are the audit components exported as spans.
+var spanComponents = map[string]bool{"tool-execution": true, workspaceFilesComponent: true, scheduleComponent: true, scheduleDeliveryComponent: true, standardComponent: true}
+
+// spanOK are outcomes that are not failures of KTO or of its dependencies: a
+// refused request or a check that found violations is a correct answer.
+var spanOK = map[string]bool{"ok": true, "passed": true, "violations": true, "refused": true, "delivered": true}
+
 func (x *OTLPExporter) Observe(e Event) {
-	if e.Component != "tool-execution" && e.Component != workspaceFilesComponent {
+	if !spanComponents[e.Component] {
 		return
 	}
 	select {
@@ -244,11 +251,18 @@ func span(e Event) map[string]any {
 	end := e.Timestamp
 	start := end.Add(-time.Duration(e.DurationMS) * time.Millisecond)
 	name := "kto.tool.execute"
-	if e.Component == workspaceFilesComponent {
+	switch e.Component {
+	case workspaceFilesComponent:
 		name = "kto.workspace." + e.Operation
+	case scheduleComponent:
+		name = "kto.get_schedule." + e.Operation
+	case scheduleDeliveryComponent:
+		name = "kto.get_schedule.delivery"
+	case standardComponent:
+		name = "kto.get_standard." + e.Operation
 	}
 	attributes := []otlpAttribute{textAttribute("kto.tool_id", e.ToolID), textAttribute("kto.outcome", e.Outcome), textAttribute("kto.invocation_id", e.InvocationID), textAttribute("kto.agent_id", e.AgentID), textAttribute("kto.session_id", e.SessionID)}
-	for key, value := range map[string]string{"kto.target": e.Target, "kto.target_kind": e.TargetKind, "kto.error_stage": e.ErrorStage, "kto.error_reason": e.ErrorReason, "kto.version": e.Version} {
+	for key, value := range map[string]string{"kto.target": e.Target, "kto.target_kind": e.TargetKind, "kto.error_stage": e.ErrorStage, "kto.error_reason": e.ErrorReason, "kto.version": e.Version, "kto.schedule_id": e.ScheduleID, "kto.profile": e.Resource} {
 		if value != "" {
 			attributes = append(attributes, textAttribute(key, value))
 		}
@@ -256,8 +270,14 @@ func span(e Event) map[string]any {
 	if e.ResultBytes > 0 {
 		attributes = append(attributes, intAttribute("kto.result_bytes", int64(e.ResultBytes)))
 	}
+	switch e.Component {
+	case standardComponent:
+		attributes = append(attributes, intAttribute("kto.violations", int64(e.ResourceCount)))
+	case scheduleDeliveryComponent:
+		attributes = append(attributes, intAttribute("kto.occurrence", int64(e.ResourceCount)))
+	}
 	status := otlpStatusOK
-	if e.Outcome != "ok" {
+	if !spanOK[e.Outcome] {
 		status = otlpStatusError
 	}
 	out := map[string]any{"traceId": traceID, "spanId": spanID, "name": name, "kind": otlpSpanKindInner,
