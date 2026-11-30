@@ -75,10 +75,11 @@ const workspaceSlotUID = "tool-orchestrator.dev/slot-uid"
 
 type workspaceObject struct {
 	Metadata struct {
-		Name        string            `json:"name"`
-		UID         string            `json:"uid"`
-		Labels      map[string]string `json:"labels"`
-		Annotations map[string]string `json:"annotations"`
+		Name            string            `json:"name"`
+		ResourceVersion string            `json:"resourceVersion"`
+		UID             string            `json:"uid"`
+		Labels          map[string]string `json:"labels"`
+		Annotations     map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
 		Holder string `json:"holderIdentity"`
@@ -130,12 +131,13 @@ func (k *KubernetesCLI) deleteWorkspaceLease(ctx context.Context, reservation se
 	return nil
 }
 
-func (k *KubernetesCLI) workspacePod(s orchestrator.Subject, skill Skill, key string, slot sessionReservation) map[string]any {
+func (k *KubernetesCLI) workspacePod(s orchestrator.Subject, skillName string, skill Skill, key string, slot sessionReservation) map[string]any {
 	pod := k.workspacePodSpec(s, skill, key, slot)
 	if k.durable != nil {
-		base, index, agent := durableNames(s)
+		base, index, agent := workspaceDurableNames(s, skillName)
 		annotations := pod["metadata"].(map[string]any)["annotations"].(map[string]string)
 		annotations[workspaceSnapshotKey], annotations[workspaceIndexKey], annotations[workspaceAgentKey] = base, index, agent
+		annotations[workspaceRestoreState] = "pending"
 	}
 	return pod
 }
@@ -275,7 +277,7 @@ func (k *KubernetesCLI) executeWorkspace(ctx context.Context, s orchestrator.Sub
 	return raw, nil
 }
 
-func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subject, skill Skill, key string) (bool, error) {
+func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subject, skillName string, skill Skill, key string) (bool, error) {
 	var slot sessionReservation
 	var err error
 	for i := range k.Config.MaxPodsPerUser {
@@ -290,8 +292,13 @@ func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subj
 	if err != nil {
 		return false, &orchestrator.Error{Code: "overloaded", Message: "workspace user capacity reached"}
 	}
-	status, _, err := k.api(ctx, "POST", "", k.workspacePod(s, skill, key, slot))
+	status, _, err := k.api(ctx, "POST", "", k.workspacePod(s, skillName, skill, key, slot))
 	if err != nil || (status != 201 && status != 409) {
+		// An explicit API rejection did not create a pod. An interrupted or
+		// 5xx response is uncertain and must retain the reservation.
+		if err == nil && status >= 400 && status < 500 {
+			_ = k.releaseWorkspaceLock(ctx, slot)
+		}
 		return false, fmt.Errorf("workspace pod unavailable")
 	}
 	if status == 201 {
@@ -318,7 +325,7 @@ func (k *KubernetesCLI) ensureWorkspaceFor(ctx context.Context, s orchestrator.S
 	}
 	created := false
 	if status == 404 {
-		if created, err = k.createWorkspace(ctx, s, skill, key); err != nil {
+		if created, err = k.createWorkspace(ctx, s, d.RemoteName, skill, key); err != nil {
 			return workspaceObject{}, err
 		}
 	} else {
@@ -349,8 +356,10 @@ func (k *KubernetesCLI) ensureWorkspaceFor(ctx context.Context, s orchestrator.S
 			if err != nil || status != 200 {
 				return pod, fmt.Errorf("workspace lease renewal failed")
 			}
-			if created && k.durable != nil {
-				k.restoreWorkspace(ctx, s, pod.Metadata.Name)
+			if k.durable != nil && (created || pod.Metadata.Annotations[workspaceRestoreState] == "pending") {
+				if err := k.restoreWorkspace(ctx, s, d, pod); err != nil {
+					return pod, err
+				}
 			}
 			return pod, nil
 		}
