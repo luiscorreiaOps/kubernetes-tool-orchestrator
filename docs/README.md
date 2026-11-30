@@ -30,6 +30,7 @@
 ## Deployment
 
 - [Installation](deployment/installation.md)
+- [Multiple environments](deployment/environments.md)
 - [OIDC identity and role mappings](deployment/oidc.md)
 - [Cluster prerequisites](deployment/cluster-prerequisites.md)
 - [Session admission](deployment/session-admission.md)

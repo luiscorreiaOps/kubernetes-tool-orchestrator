@@ -45,6 +45,9 @@ type providerConfig struct {
 	Catalog              operator.Config     `json:"catalog"`
 	Upstream             json.RawMessage     `json:"upstream"`
 	Outbound             egress.Config       `json:"outbound,omitempty"`
+	// Environment is copied from the service config; it is never read from
+	// a provider block.
+	Environment string `json:"-"`
 	// OIDCConfig is embedded so its fields survive the outbound re-encoding.
 	adapters.OIDCConfig
 }
@@ -55,14 +58,25 @@ func parse(raw json.RawMessage) (providerConfig, error) {
 	return p, e
 }
 func remote(p providerConfig) (*adapters.Remote, error) {
-	if p.TokenFile != "" {
-		if p.TokenEnv != "" {
-			return nil, fmt.Errorf("choose one integration credential source")
-		}
-		return adapters.NewRemoteWithCredentialFile(p.Endpoint, p.TokenFile, p.Outbound)
+	var r *adapters.Remote
+	var e error
+	switch {
+	case p.TokenFile != "" && p.TokenEnv != "":
+		return nil, fmt.Errorf("choose one integration credential source")
+	case p.TokenFile != "":
+		r, e = adapters.NewRemoteWithCredentialFile(p.Endpoint, p.TokenFile, p.Outbound)
+	default:
+		r, e = adapters.NewRemoteWithEgress(p.Endpoint, p.TokenEnv, p.Outbound)
 	}
-	return adapters.NewRemoteWithEgress(p.Endpoint, p.TokenEnv, p.Outbound)
+	if e == nil {
+		r.Environment = serviceEnvironment
+	}
+	return r, e
 }
+
+// serviceEnvironment is the validated service environment, set once by build
+// before any provider is configured.
+var serviceEnvironment string
 
 var newCLI = adapters.NewKubernetesCLI
 
@@ -130,13 +144,17 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 			return nil, e
 		}
 	}
+	if !orchestrator.ValidEnvironment(c.Environment) {
+		return nil, fmt.Errorf("environment must be a lowercase name of up to 32 characters, for example dev, hml or prd")
+	}
+	serviceEnvironment = c.Environment
 	warnUnknownProviderFields(c, configWarnings)
 	c = inheritOutbound(c)
 	exporter, e := configuredOTLP(c)
 	if e != nil {
 		return nil, e
 	}
-	audit, _ := orchestrator.NewAuditQueue(256, auditSink(auditOutput(), exporter))
+	audit, _ := orchestrator.NewAuditQueue(256, auditSink(auditOutput(), exporter, c.Environment))
 	registry, catalogBackground, catalogReady, e := configuredRegistry(c.Registry, audit)
 	if e != nil {
 		return nil, e
@@ -260,8 +278,9 @@ func configuredSecrets(c orchestrator.ServiceConfig, executor orchestrator.Execu
 
 // auditSink writes each audit event as one JSON line and, when configured,
 // hands it to the span exporter (which never blocks).
-func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter) orchestrator.ObserverFunc {
+func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter, environment string) orchestrator.ObserverFunc {
 	return func(event orchestrator.Event) {
+		event.Environment = environment
 		_ = json.NewEncoder(output).Encode(event)
 		if exporter != nil {
 			exporter.Observe(event)
@@ -278,7 +297,9 @@ func configuredOTLP(c orchestrator.ServiceConfig) (*orchestrator.OTLPExporter, e
 	if e != nil {
 		return nil, e
 	}
-	return orchestrator.NewOTLPExporter(*c.OTLP, client)
+	config := *c.OTLP
+	config.Environment = c.Environment
+	return orchestrator.NewOTLPExporter(config, client)
 }
 
 // metricWriters combines the extra metric series of components that expose

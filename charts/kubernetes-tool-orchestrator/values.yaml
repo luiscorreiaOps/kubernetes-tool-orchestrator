@@ -47,6 +47,11 @@ credentials:
   # can use its own Secret with <component>.credentials.existingSecret.
   existingSecret: ""
 
+# Deployment environment (for example dev, hml or prd): written on every
+# audit event and trace of every component and sent to the registry and other
+# integrations as X-KTO-Environment. Empty leaves both unchanged.
+environment: ""
+
 # ---------------------------------------------------------------- tool API
 # The API's own settings (merged over common.config), for example targets.
 # Targets of enabled components (internet, cli) are added automatically.

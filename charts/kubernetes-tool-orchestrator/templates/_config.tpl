@@ -33,6 +33,7 @@ component only lists what is specific to it.
 {{- $out := deepCopy .derived -}}
 {{- $outbound := fromJson (include "kto.outbound" .root) -}}
 {{- if $outbound -}}{{- $out = mergeOverwrite (dict "outbound" $outbound) $out -}}{{- end -}}
+{{- with .root.Values.environment -}}{{- $out = mergeOverwrite (dict "environment" .) $out -}}{{- end -}}
 {{- $out = mergeOverwrite $out (deepCopy (default (dict) .root.Values.common.config)) -}}
 {{- $out = mergeOverwrite $out (deepCopy (default (dict) .own)) -}}
 {{- toJson $out -}}

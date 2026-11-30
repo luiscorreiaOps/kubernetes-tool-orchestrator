@@ -196,3 +196,19 @@ func TestOTLPConfigValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOTLPResourceCarriesTheEnvironment(t *testing.T) {
+	for environment, want := range map[string]string{"": `[{"key":"service.name","value":{"stringValue":"kto"}}]`, "prd": `[{"key":"service.name","value":{"stringValue":"kto"}},{"key":"deployment.environment.name","value":{"stringValue":"prd"}}]`} {
+		x, err := NewOTLPExporter(OTLPConfig{Endpoint: "https://collector.example", Environment: environment}, http.DefaultClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resource, _ := json.Marshal(x.payload(nil)["resourceSpans"].([]any)[0].(map[string]any)["resource"].(map[string]any)["attributes"])
+		if string(resource) != want {
+			t.Fatal(environment, string(resource))
+		}
+	}
+	if !ValidEnvironment("") || !ValidEnvironment("hml") || !ValidEnvironment("dev-2") || ValidEnvironment("PRD") || ValidEnvironment("prd env") || ValidEnvironment("9x") || ValidEnvironment(strings.Repeat("a", 33)) {
+		t.Fatal("environment validation")
+	}
+}
