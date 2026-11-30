@@ -270,6 +270,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.search(w, r, subject)
 	case "/v1/execute":
 		e = s.execute(w, r, subject)
+	case "/v1/get-vault":
+		e = s.getVault(w, r, subject)
 	case "/v1/execute-batch/events":
 		s.executeBatchEvents(w, r, subject)
 		return
@@ -485,6 +487,13 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 		out, e = s.Core.Execute(ctx, subject, a)
 	case "tool_orchestrator_read_result":
 		out, e = s.rpcReadResult(r, subject, p.Arguments)
+	case GetVaultToolName:
+		var a VaultRequest
+		if !strictJSON(p.Arguments, &a) {
+			e = fail(codeInvalidArguments, "invalid get_vault arguments")
+			break
+		}
+		out, e = s.Core.GetVault(ctx, subject, a)
 	case pulseToolName:
 		out, e = s.rpcPulse(r, p.Arguments)
 	default:
@@ -500,6 +509,10 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 // modelTools lists the meta-tools, adding result reading when it is enabled.
 func (s *Server) modelTools() []Discovered {
 	tools := ModelTools()
+	if s.Core.SecretsEnabled() {
+		tools[1] = executeToolWithHandles()
+		tools = append(tools, GetVaultTool())
+	}
 	if s.Core.LargeResultsEnabled() {
 		tools = append(tools, ReadResultTool())
 	}

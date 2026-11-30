@@ -88,6 +88,7 @@ all options: [configuration](docs/getting-started/configuration.md).
 | Sub-tasks | Nested tasks that can only narrow the parent's permissions and budget. |
 | Web search | SearXNG or Brave search and safe page reading ([below](#web-search-and-page-reading)). |
 | Pulse | Health of models, providers, MCP servers, and tools, with fallback recommendations ([Pulse](docs/features/pulse.md)). |
+| GetVault | Agents use secrets from AWS Secrets Manager, Parameter Store, or Vault through single-use handles; the value goes only into an approved tool's request header, never to the model ([GetVault](docs/features/get-vault.md)). |
 | Optional | Kubernetes Jobs, durable calls, CRDs, storage, corporate proxy. |
 
 ## Web search and page reading

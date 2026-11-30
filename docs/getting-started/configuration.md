@@ -50,6 +50,7 @@ inside `cli` and `internet` are currently ignored without a warning.
 | `result_cache` | disabled | Optional result cache for public read tools; see [cache](../reference/cache.md). |
 | `large_results` | disabled | Page results above a size budget instead of rejecting them; see [large results](../features/large-results.md). |
 | `pulse` | disabled | Operational health of models, providers, MCP servers, and tools, with fallback recommendations; see [Pulse](../features/pulse.md). |
+| `secrets` | disabled | `tool_orchestrator_get_vault` (`tool-api` mode only): operator aliases for AWS Secrets Manager, Parameter Store, or Vault KV v2 values injected into one header of approved `http`/`mcp` targets through single-use handles; strict validation, `require_audit` on by default. See [GetVault](../features/get-vault.md). |
 | `rate_limits` | defaults below | Request-rate and authentication-flood limits; see [rate limits](#rate-limits-rate_limits). |
 | `result_reveal` | all masked | Personal-data categories that specific tools return unmasked; see [result reveal](#result-reveal-result_reveal). |
 

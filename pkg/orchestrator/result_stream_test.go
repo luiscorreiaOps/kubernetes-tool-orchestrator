@@ -149,7 +149,7 @@ func TestStreamedResultReturnsItsFirstPageBeforeTheRestArrives(t *testing.T) {
 	_ = w.Close()
 	waitComplete(t, f.core, ref)
 	stored := readStored(t, f.core, ref)
-	if stored != maskLargeResult(document, "", 0) || strings.Contains(stored, "hunter2") || strings.Contains(stored, "person@example.com") {
+	if stored != maskLargeResult(document, nil, 0) || strings.Contains(stored, "hunter2") || strings.Contains(stored, "person@example.com") {
 		t.Fatal("streamed text differs from whole-result redaction")
 	}
 	f.events.mu.Lock()
@@ -315,7 +315,7 @@ func TestStreamedResultWithoutStreamCapacityReadsWhole(t *testing.T) {
 	_, _ = w.Write(document)
 	_ = w.Close()
 	r := <-done
-	if r.err != nil || strings.Contains(string(r.raw), `"pending"`) || readStored(t, f.core, parseEnvelope(t, r.raw).LargeResult.ResultRef) != maskLargeResult(document, "", 0) {
+	if r.err != nil || strings.Contains(string(r.raw), `"pending"`) || readStored(t, f.core, parseEnvelope(t, r.raw).LargeResult.ResultRef) != maskLargeResult(document, nil, 0) {
 		t.Fatal("fallback read", r.err)
 	}
 	done, w = f.start(t.Context())
@@ -377,7 +377,7 @@ func TestStreamedResultWithoutADeadline(t *testing.T) {
 	f := newStreamFixture(t, nil)
 	body, w := pipeStream(t.Context())
 	go func() { _, _ = w.Write([]byte(`{"ok":1}`)); _ = w.Close() }()
-	out, e := f.core.executeStreaming(context.Background(), subject, definition, nil, "", streamExec{open: func(context.Context) (io.ReadCloser, error) { return body, nil }})
+	out, e := f.core.executeStreaming(context.Background(), subject, definition, nil, "", nil, streamExec{open: func(context.Context) (io.ReadCloser, error) { return body, nil }})
 	if e != nil || string(out) != `{"ok":1}` {
 		t.Fatal(string(out), e)
 	}
@@ -402,7 +402,7 @@ func TestStreamMaskerMatchesWholeResultRedaction(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	for _, document := range [][]byte{secretDocument(150 << 10), secretDocument(10), []byte("-----BEGIN RSA PRIVATE KEY-----" + strings.Repeat("A", 40<<10) + "-----END RSA PRIVATE KEY----- é"), {}} {
 		var out strings.Builder
-		m := newStreamMasker("status", 0, func(text string) bool { out.WriteString(text); return true })
+		m := newStreamMasker([]string{"status"}, 0, func(text string) bool { out.WriteString(text); return true })
 		for rest := document; ; {
 			n := min(len(rest), random.IntN(20<<10)+1)
 			final := n == len(rest)
@@ -412,7 +412,7 @@ func TestStreamMaskerMatchesWholeResultRedaction(t *testing.T) {
 				break
 			}
 		}
-		if out.String() != maskLargeResult(document, "status", 0) {
+		if out.String() != maskLargeResult(document, []string{"status"}, 0) {
 			t.Fatal("stream redaction differs", len(document))
 		}
 	}

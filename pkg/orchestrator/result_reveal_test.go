@@ -51,7 +51,7 @@ func TestResultRevealAppliesToEveryPath(t *testing.T) {
 	waitComplete(t, f.core, ref)
 	stored := readStored(t, f.core, ref)
 	checkRevealed(t, "streamed", stored)
-	if stored != maskLargeResult(document, "", protection.RevealEmail) {
+	if stored != maskLargeResult(document, nil, protection.RevealEmail) {
 		t.Fatal("streamed text differs from whole-result redaction")
 	}
 }
