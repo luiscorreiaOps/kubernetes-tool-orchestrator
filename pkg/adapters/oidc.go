@@ -31,25 +31,27 @@ type OIDCConfig struct {
 	AllowHTTPJWKS      bool     `json:"allow_http_jwks,omitempty"`
 	RequiredGroups     []string `json:"required_groups,omitempty"`
 	GroupsClaim        string   `json:"groups_claim,omitempty"`
+	ChatSessionClaim   string   `json:"chat_session_claim,omitempty"`
 }
 
 const (
-	oidcAgentHeader         = "X-Product-Agent-ID"
-	oidcSessionHeader       = "X-Chat-Session-ID"
-	oidcMaxURLBytes         = 2048
-	oidcMaxAudienceBytes    = 1024
-	oidcMaxClaimNameBytes   = 64
-	oidcMaxGroups           = 32
-	oidcMaxGroupBytes       = 256
-	oidcDefaultSkewSeconds  = 60
-	oidcMaxSkewSeconds      = 300
-	oidcDefaultRefreshSecs  = 300
-	oidcMinRefreshSecs      = 60
-	oidcMaxRefreshSecs      = 86400
-	oidcDefaultActorClaim   = "sub"
-	oidcDefaultGroupsClaim  = "groups"
-	oidcDefaultAlgorithm    = "RS256"
-	oidcMaxAlgorithmEntries = 6
+	oidcAgentHeader             = "X-Product-Agent-ID"
+	oidcSessionHeader           = "X-Chat-Session-ID"
+	oidcMaxURLBytes             = 2048
+	oidcMaxAudienceBytes        = 1024
+	oidcMaxClaimNameBytes       = 64
+	oidcMaxGroups               = 32
+	oidcMaxGroupBytes           = 256
+	oidcDefaultSkewSeconds      = 60
+	oidcMaxSkewSeconds          = 300
+	oidcDefaultRefreshSecs      = 300
+	oidcMinRefreshSecs          = 60
+	oidcMaxRefreshSecs          = 86400
+	oidcDefaultActorClaim       = "sub"
+	oidcDefaultGroupsClaim      = "groups"
+	oidcDefaultChatSessionClaim = "chat_session_id"
+	oidcDefaultAlgorithm        = "RS256"
+	oidcMaxAlgorithmEntries     = 6
 )
 
 var (
@@ -63,20 +65,21 @@ var (
 )
 
 // OIDCAuth verifies identity-provider access tokens locally against the
-// issuer's JWKS. Agent and chat session come from request headers; agent access
-// is then enforced by the registry's agent bindings, which list allowed actors.
+// issuer's JWKS. The token binds the chat session, and the registry authorizes
+// the requested agent for the authenticated actor.
 type OIDCAuth struct {
-	issuer         string
-	audience       string
-	tenant         string
-	tenantClaim    string
-	actorClaim     string
-	groupsClaim    string
-	requiredGroups []string
-	algorithms     map[string]bool
-	skew           time.Duration
-	keys           *jwksCache
-	now            func() time.Time
+	issuer           string
+	audience         string
+	tenant           string
+	tenantClaim      string
+	actorClaim       string
+	groupsClaim      string
+	chatSessionClaim string
+	requiredGroups   []string
+	algorithms       map[string]bool
+	skew             time.Duration
+	keys             *jwksCache
+	now              func() time.Time
 }
 
 // NewOIDCAuth validates the configuration and prepares a lazily loaded JWKS
@@ -97,7 +100,8 @@ func NewOIDCAuth(config OIDCConfig, outbound egress.Config) (*OIDCAuth, error) {
 	return &OIDCAuth{
 		issuer: config.Issuer, audience: config.Audience, tenant: config.Tenant, tenantClaim: config.TenantClaim,
 		actorClaim: cmpDefault(config.ActorClaim, oidcDefaultActorClaim), groupsClaim: cmpDefault(config.GroupsClaim, oidcDefaultGroupsClaim),
-		requiredGroups: slices.Clone(config.RequiredGroups), algorithms: algorithms,
+		chatSessionClaim: cmpDefault(config.ChatSessionClaim, oidcDefaultChatSessionClaim),
+		requiredGroups:   slices.Clone(config.RequiredGroups), algorithms: algorithms,
 		skew: time.Duration(skew) * time.Second, keys: cache, now: time.Now,
 	}, nil
 }
@@ -127,6 +131,7 @@ func validateOIDCConfig(c OIDCConfig) error {
 		c.ClockSkewSeconds >= 0 && c.ClockSkewSeconds <= oidcMaxSkewSeconds,
 		c.JWKSRefreshSeconds == 0 || (c.JWKSRefreshSeconds >= oidcMinRefreshSecs && c.JWKSRefreshSeconds <= oidcMaxRefreshSecs),
 		validJWKSURL(c.JWKSURL, c.AllowHTTPJWKS),
+		c.ChatSessionClaim == "" || validOIDCText(c.ChatSessionClaim, oidcMaxClaimNameBytes),
 		validRequiredGroups(c.RequiredGroups),
 	}
 	if slices.Contains(checks, false) {
@@ -198,7 +203,11 @@ func (a *OIDCAuth) Authenticate(ctx context.Context, r *http.Request) (orchestra
 	if e != nil {
 		return orchestrator.Subject{}, e
 	}
-	subject.AgentID, subject.SessionID = agent, session
+	verifiedSession, _ := oidcClaim(claims, a.chatSessionClaim).(string)
+	if verifiedSession != session {
+		return orchestrator.Subject{}, errOIDCContextHeader
+	}
+	subject.AgentID, subject.SessionID = agent, verifiedSession
 	return subject, nil
 }
 

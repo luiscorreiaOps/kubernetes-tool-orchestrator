@@ -165,7 +165,7 @@ func (f *oidcFixture) fetches() int {
 
 func (f *oidcFixture) claims() map[string]any {
 	unix := f.now.Unix()
-	return map[string]any{"iss": testIssuer, "aud": testAudience, "sub": "user-1", "sid": "login-session", "email": "user@example.test", "tenant_id": "tenant-claim", "groups": []string{"kto-users", "other"}, "exp": unix + 300, "iat": unix, "nbf": unix}
+	return map[string]any{"iss": testIssuer, "aud": testAudience, "sub": "user-1", "sid": "login-session", "chat_session_id": "chat-1", "email": "user@example.test", "tenant_id": "tenant-claim", "groups": []string{"kto-users", "other"}, "exp": unix + 300, "iat": unix, "nbf": unix}
 }
 
 func (f *oidcFixture) token(alg, kid string, claims map[string]any) string {
@@ -391,5 +391,24 @@ func TestNumericDateAndSignatureHelpers(t *testing.T) {
 	digest := crypto.SHA256.New().Sum(nil)
 	if e := verifyECDSA(jwsAlgorithms["ES256"], jwk{curve: curveP256}, digest, nil); !errors.Is(e, errJWTKeyMismatch) {
 		t.Fatal(e)
+	}
+}
+
+func TestOIDCBindsChatToSignedClaim(t *testing.T) {
+	f := newOIDCFixture(t, func(config *OIDCConfig) { config.ChatSessionClaim = "context.chat" })
+	claims := f.claims()
+	claims["context"] = map[string]any{"chat": "chat-1"}
+	bearer := "Bearer " + f.token("RS256", testRSAKid, claims)
+	if _, err := f.auth.Authenticate(t.Context(), oidcRequest(bearer)); err != nil {
+		t.Fatal(err)
+	}
+	request := oidcRequest(bearer)
+	request.Header.Set(oidcSessionHeader, "unrelated-chat")
+	if _, err := f.auth.Authenticate(t.Context(), request); !errors.Is(err, errOIDCContextHeader) {
+		t.Fatal("accepted a different chat", err)
+	}
+	claims["context.chat"] = nil
+	if _, err := f.auth.Authenticate(t.Context(), oidcRequest("Bearer "+f.token("RS256", testRSAKid, claims))); !errors.Is(err, errOIDCContextHeader) {
+		t.Fatal("accepted an invalid signed chat claim", err)
 	}
 }

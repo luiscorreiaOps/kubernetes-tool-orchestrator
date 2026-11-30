@@ -170,10 +170,18 @@ runtime to reach the controller Service in the network policy.
 a tool that is not a workspace skill, every route returns `403 forbidden`.
 `tool_id` and `version` name the bound workspace tool, as in an execution; the
 transfer reaches the same pod as that chat's commands and waits for its
-command lock. Authorization is the execution path: current binding and version,
-feature flags, the user's fair share, and the effect policy, which receives
-`{"operation":"upload|replace|download|list","path":...}` as arguments. A write-effect
-workspace tool therefore needs a policy decision for transfers too.
+command lock. Upload and replacement are write operations and require a
+policy decision. Download and listing are read operations. Every transfer
+checks the current binding, tool version, feature flags and configured
+dispatch guard. When audit capacity is required, the server reserves it
+before transfer. Policy receives the operation and path, plus the declared
+size in bytes for writes.
+
+When a dispatch guard is configured, a write also requires the
+`X-Workspace-Content-SHA256` header with the lowercase SHA-256 of the
+upload. The guard receives the digest as `content_sha256` together with
+`operation`, `path` and `size_bytes`. The server verifies the content before
+the workspace can commit the complete file.
 
 Bytes are raw. They are not re-encoded, not placed in a tool result or the
 model context, and not changed by result redaction, so binary documents

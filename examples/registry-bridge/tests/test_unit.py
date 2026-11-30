@@ -33,9 +33,18 @@ class FakeDynamo:
         self.tables = {"tools": {}, "agents": {}, "user-mcp": {}}
         self.grants: dict[str, set[str]] = {}
         self.queries = []
+        self.consumed = set()
+        self.ticket_lock = bridge.threading.Lock()
 
     def get(self, table, key, consistent=True):
         return self.tables[table].get(next(iter(key.values())))
+
+    def consume_ticket(self, table, key, expires_at):
+        with self.ticket_lock:
+            if key in self.consumed:
+                return False
+            self.consumed.add(key)
+            return True
 
     def sort_keys(self, table, partition_attribute, value, sort_attribute, prefix, max_pages=10):
         self.queries.append(value)
@@ -57,8 +66,8 @@ def base_config(**overrides):
         "runtime_proof": {
             "mode": "static",
             "identities": [
-                {"token_env": "UNIT_TOKEN_OWNER", "tenant_id": "default", "actor_id": OWNER, "groups": ["support"]},
-                {"token_env": "UNIT_TOKEN_OTHER", "tenant_id": "default", "actor_id": OTHER, "groups": []},
+                {"token_env": "UNIT_TOKEN_OWNER", "tenant_id": "default", "actor_id": OWNER, "chat_session_id": "chat-1", "groups": ["support"]},
+                {"token_env": "UNIT_TOKEN_OTHER", "tenant_id": "default", "actor_id": OTHER, "chat_session_id": "chat-1", "groups": []},
             ],
         },
         "tables": {"user_mcp": {"name": "user-mcp"}},

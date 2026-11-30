@@ -58,7 +58,7 @@
     "gateway": {"target": "mcp-gateway", "secret_ref": "user-token"},
     "function": {
       "target": "function-tools",
-      "auth": {"mode": "ticket", "secret_ref": "execution-ticket", "key_file": "/var/run/bridge/ticket-key", "ttl_seconds": 60},
+      "auth": {"mode": "ticket", "secret_ref": "execution-ticket", "key_file": "/var/run/bridge/ticket-key", "replay_store": "kto-ticket-replays", "ttl_seconds": 60},
       "timeout_seconds": 30,
       "functions": {"http": {"name": "http-tools", "qualifier": null}, "mcp": {"name": "mcp-tools", "qualifier": null}},
       "payload": "{arguments}",

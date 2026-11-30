@@ -62,15 +62,23 @@ type ServiceConfig struct {
 // LargeResultsConfig enables paged large results in tool-api mode. Zero values
 // select the defaults documented on LargeResultOptions.
 type LargeResultsConfig struct {
-	InlineBytes int    `json:"inline_bytes,omitempty"`
-	MaxBytes    int    `json:"max_bytes,omitempty"`
-	PageBytes   int    `json:"page_bytes,omitempty"`
-	TTLSeconds  int    `json:"ttl_seconds,omitempty"`
-	TotalBytes  int    `json:"total_bytes,omitempty"`
-	ActorBytes  int    `json:"actor_bytes,omitempty"`
-	Entries     int    `json:"entries,omitempty"`
-	PeerService string `json:"peer_service,omitempty"`
-	PeerPort    int    `json:"peer_port,omitempty"`
+	InlineBytes int           `json:"inline_bytes,omitempty"`
+	MaxBytes    int           `json:"max_bytes,omitempty"`
+	PageBytes   int           `json:"page_bytes,omitempty"`
+	TTLSeconds  int           `json:"ttl_seconds,omitempty"`
+	TotalBytes  int           `json:"total_bytes,omitempty"`
+	ActorBytes  int           `json:"actor_bytes,omitempty"`
+	Entries     int           `json:"entries,omitempty"`
+	PeerService string        `json:"peer_service,omitempty"`
+	PeerPort    int           `json:"peer_port,omitempty"`
+	PeerTLS     *PeerTLSFiles `json:"peer_tls,omitempty"`
+}
+
+// PeerTLSFiles configures mutual TLS for the dedicated replica listener.
+type PeerTLSFiles struct {
+	CAFile   string `json:"ca_file"`
+	CertFile string `json:"cert_file"`
+	KeyFile  string `json:"key_file"`
 }
 
 type CacheConfig struct {

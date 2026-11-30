@@ -97,16 +97,16 @@ class StaticProofTest(unittest.TestCase):
         proof = bridge.StaticProof(
             {
                 "identities": [
-                    {"token_env": "UNIT_STATIC_A", "tenant_id": "t", "actor_id": "a", "groups": ["g"], "custom_id": "c-1"},
-                    {"token_env": "UNIT_STATIC_B", "tenant_id": "t", "actor_id": "b", "custom_id": ""},
-                    {"token_env": "UNIT_STATIC_SHORT", "tenant_id": "t", "actor_id": "s"},
+                    {"token_env": "UNIT_STATIC_A", "tenant_id": "t", "actor_id": "a", "chat_session_id": "chat-1", "groups": ["g"], "custom_id": "c-1"},
+                    {"token_env": "UNIT_STATIC_B", "tenant_id": "t", "actor_id": "b", "chat_session_id": "chat-1", "custom_id": ""},
+                    {"token_env": "UNIT_STATIC_SHORT", "tenant_id": "t", "actor_id": "s", "chat_session_id": "chat-1"},
                 ]
             }
         )
         env = {"UNIT_STATIC_A": "a" * 24, "UNIT_STATIC_B": "b" * 24, "UNIT_STATIC_SHORT": "short"}
         with mock.patch.dict(os.environ, env):
-            self.assertEqual(proof.verify("a" * 24), bridge.Identity("t", "a", ("g",), "c-1"))
-            self.assertEqual(proof.verify("b" * 24), bridge.Identity("t", "b", (), ""))
+            self.assertEqual(proof.verify("a" * 24), bridge.Identity("t", "a", ("g",), "c-1", "chat-1"))
+            self.assertEqual(proof.verify("b" * 24), bridge.Identity("t", "b", (), "", "chat-1"))
             for token in ("short", "c" * 24):
                 with self.subTest(token=token), self.assertRaises(bridge.Denied):
                     proof.verify(token)
@@ -136,16 +136,22 @@ class OIDCProofTest(unittest.TestCase):
         return bridge.OIDCProof({"issuer": "https://idp.example", "audience": "kto", "jwks_file": self.jwks, "tenant_id": "t", **config})
 
     def claims(self, **changes):
-        return {"iss": "https://idp.example", "aud": "kto", "sub": ACTOR, "exp": time.time() + 60, "groups": ["g1", "g2"], **changes}
+        return {"iss": "https://idp.example", "aud": "kto", "sub": ACTOR, "chat_session_id": "chat-1", "exp": time.time() + 60, "groups": ["g1", "g2"], **changes}
 
     def test_identity_with_groups_and_custom_id(self):
         verifier = self.verifier(group_claims=["groups", "roles"], custom_id_claim="cid")
         identity = verifier.verify(sign(self.claims(roles="r1", cid="c-9", aud=["x", "kto"]), self.n, self.d))
-        self.assertEqual(identity, bridge.Identity("t", ACTOR, ("g1", "g2", "r1"), "c-9"))
+        self.assertEqual(identity, bridge.Identity("t", ACTOR, ("g1", "g2", "r1"), "c-9", "chat-1"))
         self.assertEqual(verifier.verify(sign(self.claims(cid=12), self.n, self.d)).custom_id, "")
         self.assertEqual(self.verifier().verify(sign(self.claims(cid="c-9"), self.n, self.d)).custom_id, "")
         with mock.patch("builtins.open", side_effect=AssertionError("JWKS re-read")):
             verifier.verify(sign(self.claims(), self.n, self.d))  # keys are cached
+
+    def test_chat_claim_configuration(self):
+        with self.assertRaises(ValueError):
+            self.verifier(chat_session_claim="")
+        verifier = self.verifier(chat_session_claim="context.chat")
+        self.assertEqual(verifier.verify(sign(self.claims(context={"chat": "nested"}), self.n, self.d)).chat_session_id, "nested")
 
     def test_tenant_claim(self):
         verifier = bridge.OIDCProof({"issuer": "https://idp.example", "audience": "kto", "jwks_file": self.jwks, "tenant_claim": "org"})
@@ -168,6 +174,7 @@ class OIDCProofTest(unittest.TestCase):
             (sign(self.claims(exp=time.time() - 5), self.n, self.d), "runtime_proof_expired"),
             (sign(self.claims(nbf=time.time() + 60), self.n, self.d), "runtime_proof_not_yet_valid"),
             (sign(self.claims(sub=None), self.n, self.d), "runtime_proof_claims"),
+            (sign(self.claims(chat_session_id=None), self.n, self.d), "runtime_proof_claims"),
         ]
         for token, code in cases:
             with self.subTest(code=code), self.assertRaises(bridge.Denied) as caught:
@@ -334,6 +341,7 @@ class ConfigTest(unittest.TestCase):
             "execution mode": {"execution": {"mode": "local"}},
             "function name": {"execution": {"function": {"functions": {"mcp": {"name": ""}}}}},
             "auth mode": {"execution": {"function": {"auth": {"mode": "mtls"}}}},
+            "ticket TTL": {"execution": {"mode": "function", "function": {"auth": {"mode": "ticket", "key_file": "/key", "replay_store": "tickets", "ttl_seconds": 61}}}},
             "ticket key": {"execution": {"mode": "function", "function": {"auth": {"mode": "ticket"}}}},
             "function error": {"execution": {"function": {"response": {"function_error": "ignore"}}}},
             "target": {"execution": {"gateway": {"target": ""}}},

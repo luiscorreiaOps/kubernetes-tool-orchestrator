@@ -38,11 +38,13 @@ import json
 import math
 import os
 import signal
+import socket
 import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY_BYTES = 256 * 1024
@@ -761,12 +763,27 @@ def bounded_env(name: str, default: int, ceiling: int) -> int:
 class Handler(BaseHTTPRequestHandler):
     server_version = "kto-reference-provider"
     sys_version = ""
-    timeout = REQUEST_TIMEOUT_SECONDS  # socket timeout: slow clients are cut off
+    timeout = REQUEST_TIMEOUT_SECONDS
+
+    def setup(self) -> None:
+        super().setup()
+        self.read_deadline = threading.Timer(self.timeout, self._stop_reading)
+        self.read_deadline.daemon = True
+        self.read_deadline.start()
+
+    def _stop_reading(self) -> None:
+        with suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RD)
+
+    def finish(self) -> None:
+        self.read_deadline.cancel()
+        super().finish()
 
     def log_message(self, *_args) -> None:  # the default logger prints request lines
         pass
 
     def _send(self, status: int, payload, retry_after: float = 0.0) -> None:
+        self.read_deadline.cancel()
         body = json.dumps(payload, separators=(",", ":")).encode()
         self.send_response(status)
         if retry_after:
@@ -817,8 +834,12 @@ class Handler(BaseHTTPRequestHandler):
             raise Denied(411, "length_required")
         if int(length) > MAX_BODY_BYTES:
             raise Denied(413, "body_too_large")
+        raw = self.rfile.read(int(length))
+        self.read_deadline.cancel()
+        if len(raw) != int(length):
+            raise Denied(400, "invalid_json")
         try:
-            body = json.loads(self.rfile.read(int(length)))
+            body = json.loads(raw)
         except ValueError:  # includes UnicodeDecodeError
             raise Denied(400, "invalid_json") from None
         if not isinstance(body, dict):
@@ -856,6 +877,7 @@ class ProviderServer(ThreadingHTTPServer):
     def process_request(self, request, client_address) -> None:
         if not self._slots.acquire(blocking=False):
             try:
+                request.settimeout(0.1)
                 request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             finally:
                 self.shutdown_request(request)

@@ -167,3 +167,53 @@ func TestCancellationDuringGuardPreventsCachedDelivery(t *testing.T) {
 		t.Fatal(err, executions.Load())
 	}
 }
+
+type invocationCredentialsFunc func(context.Context, []Subject, Definition, json.RawMessage) (string, error)
+
+func (invocationCredentialsFunc) ResolveTool(context.Context, Subject, Definition) (string, error) {
+	return "", errors.New("invocation credentials must use the scoped protocol")
+}
+
+func (f invocationCredentialsFunc) ResolveInvocation(ctx context.Context, chain []Subject, d Definition, args json.RawMessage) (string, error) {
+	return f(ctx, chain, d, args)
+}
+
+func TestInvocationCredentialsFollowGuardAndBindArguments(t *testing.T) {
+	for _, deny := range []bool{false, true} {
+		step := 0
+		registry := &fakeRegistry{definition: func(string) (Definition, error) {
+			tool := definition
+			tool.SecretRef = "ticket"
+			return tool, nil
+		}}
+		core := fixture(t, registry, func(o *Options) {
+			o.DispatchGuard = dispatchGuardFunc(func(context.Context, Subject, Definition, json.RawMessage) (time.Time, error) {
+				step++
+				return time.Now().Add(time.Second), nil
+			})
+			o.Credentials = invocationCredentialsFunc(func(ctx context.Context, chain []Subject, tool Definition, args json.RawMessage) (string, error) {
+				if step != 1 || len(chain) != 1 || chain[0] != subject || tool.SecretRef != "ticket" ||
+					string(args) != string(call.Arguments) || InvocationID(ctx) == "" {
+					t.Fatal(step, chain, tool, string(args))
+				}
+				step++
+				if deny {
+					return "", errors.New("ticket denied")
+				}
+				return "short-lived-fixture-ticket", nil
+			})
+			o.Executor = executeFunc(func(_ context.Context, _ Subject, _ Definition, _ json.RawMessage, credential string) (json.RawMessage, error) {
+				if step != 2 || credential != "short-lived-fixture-ticket" {
+					t.Fatal(step)
+				}
+				step++
+				return json.RawMessage(`{}`), nil
+			})
+		})
+		_, err := core.Execute(t.Context(), subject, call)
+		if deny && (Code(err) != codeUnavailable || step != 2) || !deny && (err != nil || step != 3) {
+			t.Fatal(deny, err, step)
+		}
+		core.Close()
+	}
+}

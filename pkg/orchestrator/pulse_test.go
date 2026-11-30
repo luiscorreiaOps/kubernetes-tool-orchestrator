@@ -225,17 +225,17 @@ func TestPulseMergesPeerReplicas(t *testing.T) {
 	if _, e := peerRegistry.Report(pulse.Reporter{Tenant: "t", Actor: "a"}, []pulse.ReportSample{{ResourceID: "primary", Outcome: "unavailable"}}); e != nil {
 		t.Fatal(e)
 	}
-	peer := httptest.NewServer(pulseServer(t, peerRegistry, nil))
+	peer := httptest.NewTLSServer(pulseServer(t, peerRegistry, nil))
 	defer peer.Close()
-	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	broken := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", "/v1/pulse")
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer broken.Close()
-	dead := httptest.NewServer(http.NotFoundHandler())
+	dead := httptest.NewTLSServer(http.NotFoundHandler())
 	dead.Close()
 	self := "10.0.0.1:8080"
-	address := func(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "http://") }
+	address := func(s *httptest.Server) string { return s.Listener.Addr().String() }
 	peers := peerList{[]string{self, address(peer), address(broken), address(dead), "bad host"}}
 	localRegistry := pulseRegistry(t)
 	_, _ = localRegistry.Report(pulse.Reporter{Tenant: "t", Actor: "a"}, []pulse.ReportSample{{ResourceID: "primary", Outcome: "ok"}})
@@ -244,6 +244,7 @@ func TestPulseMergesPeerReplicas(t *testing.T) {
 		options.Self, options.Peers = self, peers
 		o.LargeResults = &options
 	})
+	s.PeerClient = testTLSPeerClient(peer)
 	var view pulse.View
 	r := httptest.NewRequest("GET", "/v1/pulse?group=chat", nil)
 	r.Header.Set(authorizationHeader, runtimeToken)

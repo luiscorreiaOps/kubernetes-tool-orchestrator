@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"time"
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
 )
@@ -25,9 +24,6 @@ func PulseTool() Discovered {
 	return Discovered{Entry: Entry{Name: pulseToolName, Description: "Check whether models, providers, MCP servers and tools are operational, degraded, offline or unknown. Pass group to get the recommended member of a fallback group, or resource_id for one resource."},
 		Schema: json.RawMessage(`{"type":"object","properties":{"group":{"type":"string","minLength":1,"maxLength":64},"resource_id":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}`)}
 }
-
-var peerPulseClient = &http.Client{Timeout: 2 * time.Second, Transport: peerTransport(),
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func pulseDisabled() error { return fail("not_found", "pulse is not enabled") }
 
@@ -107,7 +103,7 @@ func (s *Server) pulseView(r *http.Request, group string) (pulse.View, error) {
 		return pulse.View{}, pulseFailure(e)
 	}
 	if r.Header.Get(forwardedPulseHeader) == "" {
-		peers, partial := peerPulseViews(r, s.Core.pulsePeers(r.Context()), group)
+		peers, partial := peerPulseViews(s.PeerClient, r, s.Core.pulsePeers(r.Context()), group)
 		view = registry.Merge(view, peers)
 		view.Partial = partial
 	}
@@ -115,13 +111,16 @@ func (s *Server) pulseView(r *http.Request, group string) (pulse.View, error) {
 	return view, nil
 }
 
-func peerPulseViews(r *http.Request, peers []string, group string) ([]pulse.View, bool) {
+func peerPulseViews(client *http.Client, r *http.Request, peers []string, group string) ([]pulse.View, bool) {
+	if client == nil {
+		return nil, len(peers) > 0
+	}
 	views := make([]pulse.View, len(peers))
 	failed := make([]bool, len(peers))
 	var wait sync.WaitGroup
 	for i, address := range peers {
 		wait.Go(func() {
-			view, e := peerPulseView(r, address, group)
+			view, e := peerPulseView(client, r, address, group)
 			views[i], failed[i] = view, e != nil
 		})
 	}
@@ -137,8 +136,8 @@ func peerPulseViews(r *http.Request, peers []string, group string) ([]pulse.View
 	return out, partial
 }
 
-func peerPulseView(r *http.Request, address, group string) (pulse.View, error) {
-	target := "http://" + address + "/v1/pulse"
+func peerPulseView(client *http.Client, r *http.Request, address, group string) (pulse.View, error) {
+	target := "https://" + address + "/v1/pulse"
 	if group != "" {
 		target += "?group=" + url.QueryEscape(group)
 	}
@@ -153,7 +152,7 @@ func peerPulseView(r *http.Request, address, group string) (pulse.View, error) {
 			request.Header.Set(header, value)
 		}
 	}
-	response, e := peerPulseClient.Do(request)
+	response, e := client.Do(request)
 	if e != nil {
 		return pulse.View{}, e
 	}

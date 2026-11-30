@@ -1,4 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
+{{- $peer := dig "large_results" "peer_service" "" (fromJson (include "kto.apiConfig" .)) }}
+{{- $peerPort := include "kto.peerPort" . }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,11 +11,25 @@ spec:
     matchLabels: {{- include "kto.selectorLabels" . | nindent 6 }}
   policyTypes: [Ingress, Egress]
   ingress:
+    {{- if or $peer .Values.networkPolicy.ingress }}
+    {{- if $peer }}
+    - from:
+        - podSelector:
+            matchLabels: {{- include "kto.selectorLabels" . | nindent 14 }}
+      ports: [{protocol: TCP, port: {{ $peerPort }}}]
+    {{- end }}
     {{- with .Values.networkPolicy.ingress }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
     {{- else }} []
     {{- end }}
   egress:
+    {{- if $peer }}
+    - to:
+        - podSelector:
+            matchLabels: {{- include "kto.selectorLabels" . | nindent 14 }}
+      ports: [{protocol: TCP, port: {{ $peerPort }}}]
+    {{- end }}
     {{- if .Values.networkPolicy.dns }}
     {{- include "kto.dnsEgress" . | nindent 4 }}
     {{- end }}

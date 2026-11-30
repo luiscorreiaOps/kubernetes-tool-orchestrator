@@ -23,7 +23,8 @@
   [0007 corporate egress](architecture/adr/0007-explicit-corporate-egress.md),
   [0008 mounted credentials](architecture/adr/0008-mounted-integration-credentials.md),
   [0009 runtime compatibility profiles](architecture/adr/0009-runtime-compatibility-profiles.md),
-  [0010 keep Go for schema, parser and session runtime](architecture/adr/0010-keep-go-for-schema-parser-and-session-runtime.md)
+  [0010 keep Go for schema, parser and session runtime](architecture/adr/0010-keep-go-for-schema-parser-and-session-runtime.md),
+  [0011 chat and replica identity](architecture/adr/0011-bind-chat-and-replica-identity.md)
 
 ## Deployment
 

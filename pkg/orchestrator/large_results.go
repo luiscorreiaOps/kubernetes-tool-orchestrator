@@ -88,7 +88,18 @@ type ResultRead struct {
 	MaxMatches int    `json:"max_matches,omitempty"`
 }
 
+// largeResultScope stores the original route without retaining arguments,
+// schemas, credentials or unredacted content.
+type largeResultScope struct {
+	toolID, version, target, remoteName, effect, secretRef string
+}
+
+func resultScope(d Definition) largeResultScope {
+	return largeResultScope{d.ID, d.Version, d.Target, d.RemoteName, d.Effect, d.SecretRef}
+}
+
 type largeEntry struct {
+	scope   largeResultScope
 	subject Subject
 	readers []Subject // the subject and its delegation ancestors
 	body    string
@@ -169,10 +180,10 @@ func validPeerAddress(address string) bool {
 
 // keep masks and stores a result, evicting expired and then oldest entries.
 // Delegation ancestors may read a sub-task's result; nobody else can.
-func (l *largeResults) keep(s Subject, ancestors []Subject, raw []byte, credential string) (string, string) {
+func (l *largeResults) keep(s Subject, ancestors []Subject, raw []byte, credential string, scope largeResultScope) (string, string) {
 	body := maskLargeResult(raw, credential)
 	ref := l.newRef()
-	l.insert(ref, &largeEntry{subject: s, readers: append([]Subject{s}, ancestors...), body: body, size: len(body)})
+	l.insert(ref, &largeEntry{scope: scope, subject: s, readers: append([]Subject{s}, ancestors...), body: body, size: len(body)})
 	l.stored.Add(1)
 	return ref, body
 }
@@ -245,7 +256,7 @@ func (l *largeResults) drop(index int) {
 
 // read returns a page or search matches. A reference created for another
 // tenant, actor, agent, or session is indistinguishable from an expired one.
-func (l *largeResults) read(s Subject, in ResultRead) (ResultPage, error) {
+func (l *largeResults) read(s Subject, in ResultRead, authorize func(*largeEntry) bool) (ResultPage, error) {
 	l.mu.Lock()
 	l.expire()
 	entry, ok := l.entries[in.ResultRef]
@@ -253,6 +264,17 @@ func (l *largeResults) read(s Subject, in ResultRead) (ResultPage, error) {
 		l.mu.Unlock()
 		l.missing.Add(1)
 		return ResultPage{}, largeResultMissing()
+	}
+	if authorize != nil {
+		l.mu.Unlock()
+		allowed := authorize(entry)
+		l.mu.Lock()
+		l.expire()
+		if !allowed || l.entries[in.ResultRef] != entry {
+			l.mu.Unlock()
+			l.missing.Add(1)
+			return ResultPage{}, largeResultMissing()
+		}
 	}
 	if entry.failure != "" || entry.streaming {
 		defer l.mu.Unlock()

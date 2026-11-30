@@ -49,6 +49,7 @@ The HTTP registry provider uses authenticated POST requests:
 | `/groups` | Verified Subject | Optional groups projected to current individual bindings |
 | `/definition` | Subject and one tool ID | Versioned tool definition; optional `injected_arguments` (at most 16 names, 4 KiB each) that KTO writes into the validated arguments for this subject |
 | `/credential` | Subject, tool ID/version/target/remote name, secret reference, delegation | Credential with `tool_bound: true`; delegated access also requires `permission_intersection: true` |
+| `/credential` with `http_invocation` | The same scope plus the generated invocation ID and finalized arguments after dispatch authorization | A credential tied to that invocation and the finalized arguments |
 | `/authorize` | Subject, exact tool context, arguments, delegation | Explicit `allowed` decision |
 | `/dispatch-authorize` | Subject, exact definition/arguments/delegation, invocation ID, scope hash, configured approval/audit requirements | Short-lived receipt matching invocation/scope, policy revision and required consumption/audit acknowledgments; see [dispatch authorization](../features/dispatch-authorization.md) |
 | `/cache-policy` | Subject, exact tool context, arguments, delegation | Public-data classification, authorization revision, bounded TTL |
