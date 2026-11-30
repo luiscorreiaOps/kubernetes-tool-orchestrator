@@ -92,3 +92,32 @@ func TestValidateArgumentsMatchesExecutionValidation(t *testing.T) {
 		t.Fatal("contract validation differs from execution validation")
 	}
 }
+
+// A model key equal to an injected name ignoring case (including Unicode
+// folding: U+017F folds to "s") is dropped, so a case-insensitive downstream
+// decoder cannot read it instead of the injected value.
+func TestInjectedArgumentsDropCaseFoldedModelKeys(t *testing.T) {
+	var seen, policy json.RawMessage
+	injected := map[string]json.RawMessage{"allowed_kb_ids": json.RawMessage(`["kb-own"]`), "Scope": json.RawMessage(`"own"`), "scope": json.RawMessage(`"mine"`)}
+	c := injectingCore(t, injected, `{"type":"object"}`, &seen, &policy)
+	arguments := json.RawMessage(`{"message":"x","allowed_kb_idſ":["kb-other"],"ALLOWED_KB_IDS":["kb-other"],"SCOPE":"all"}`)
+	if _, e := c.Execute(t.Context(), subject, Call{"id-a", "1", arguments}); e != nil {
+		t.Fatal(e)
+	}
+	var got map[string]json.RawMessage
+	if e := json.Unmarshal(seen, &got); e != nil {
+		t.Fatal(e)
+	}
+	want := map[string]string{"message": `"x"`, "allowed_kb_ids": `["kb-own"]`, "Scope": `"own"`, "scope": `"mine"`}
+	if len(got) != len(want) {
+		t.Fatalf("unexpected keys: %s", seen)
+	}
+	for key, value := range want {
+		if string(got[key]) != value {
+			t.Fatalf("%s = %s in %s", key, got[key], seen)
+		}
+	}
+	if string(policy) != string(seen) {
+		t.Fatal("policy saw different arguments:", string(policy))
+	}
+}

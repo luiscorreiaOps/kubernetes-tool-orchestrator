@@ -77,7 +77,7 @@ func (c *Core) executeStreaming(ctx context.Context, s Subject, d Definition, ar
 		if e != nil {
 			return nil, staged(ctx, StageDownstream, downstreamFailure(DownstreamError("unavailable", "downstream connection failed")))
 		}
-		output, e := c.protectOrKeep(ctx, s, head, credential)
+		output, e := c.protectOrKeep(ctx, s, head, credential, c.reveal(d))
 		if e != nil {
 			return nil, staged(ctx, StageProtection, e)
 		}
@@ -127,7 +127,7 @@ func (c *Core) follow(ctx, stream context.Context, s Subject, d Definition, ref 
 	pipe, feed := io.Pipe()
 	valid := make(chan bool, 1)
 	go func() { valid <- validJSONStream(pipe) }()
-	masker := &streamMasker{credential: credential, emit: func(text string) bool { return c.large.publish(ref, entry, text) }}
+	masker := newStreamMasker(credential, c.reveal(d), func(text string) bool { return c.large.publish(ref, entry, text) })
 	total, reason := 0, ""
 	chunk, final := head, false
 	buffer := make([]byte, resultStreamReadBytes)
@@ -227,11 +227,16 @@ func validJSONStream(r io.Reader) bool {
 type streamMasker struct {
 	structural protection.StructuralMasker
 	credential string
+	reveal     protection.Reveal
 	emit       func(string) bool
 	raw        []byte
 	base       int // absolute offset of raw[0]
 	start      int // absolute start of the next window
 	cursor     int // absolute end of the published text
+}
+
+func newStreamMasker(credential string, reveal protection.Reveal, emit func(string) bool) *streamMasker {
+	return &streamMasker{structural: protection.StructuralMasker{Reveal: reveal}, credential: credential, reveal: reveal, emit: emit}
 }
 
 func (m *streamMasker) feed(data []byte, final bool) bool {
@@ -243,7 +248,7 @@ func (m *streamMasker) feed(data []byte, final bool) bool {
 		end := min(start+largeResultMaskChunkBytes, total)
 		next := end
 		var out []byte
-		for _, span := range protection.Spans(text(start, min(end+largeResultMaskOverlap, total)), []string{m.credential}) {
+		for _, span := range protection.SpansReveal(text(start, min(end+largeResultMaskOverlap, total)), []string{m.credential}, m.reveal) {
 			if start+span.Start >= end {
 				break
 			}

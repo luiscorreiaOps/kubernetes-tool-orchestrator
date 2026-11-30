@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
 )
 
 // Large results: a tool response above the inline budget is masked, kept for a
@@ -169,8 +171,8 @@ func validPeerAddress(address string) bool {
 
 // keep masks and stores a result, evicting expired and then oldest entries.
 // Delegation ancestors may read a sub-task's result; nobody else can.
-func (l *largeResults) keep(s Subject, ancestors []Subject, raw []byte, credential string) (string, string) {
-	body := maskLargeResult(raw, credential)
+func (l *largeResults) keep(s Subject, ancestors []Subject, raw []byte, credential string, reveal protection.Reveal) (string, string) {
+	body := maskLargeResult(raw, credential, reveal)
 	ref := l.newRef()
 	l.insert(ref, &largeEntry{subject: s, readers: append([]Subject{s}, ancestors...), body: body, size: len(body)})
 	l.stored.Add(1)
@@ -319,9 +321,9 @@ func runeStart[T string | []byte](text T, index int) int {
 
 // maskLargeResult uses the same stateful protection as streamed results:
 // structural JSON fields are removed before the text-pattern windows run.
-func maskLargeResult(raw []byte, credential string) string {
+func maskLargeResult(raw []byte, credential string, reveal protection.Reveal) string {
 	var out strings.Builder
-	masker := &streamMasker{credential: credential, emit: func(text string) bool { out.WriteString(text); return true }}
+	masker := newStreamMasker(credential, reveal, func(text string) bool { out.WriteString(text); return true })
 	masker.feed(raw, true)
 	return out.String()
 }
