@@ -2,7 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/protection"
 	"io"
 	"runtime/metrics"
 	"time"

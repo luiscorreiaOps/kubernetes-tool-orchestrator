@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 const (

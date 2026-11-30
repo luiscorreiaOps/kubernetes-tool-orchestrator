@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/sandbox"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/sandbox"
 )
 
 // This fixture is an HTTP Kubernetes API boundary, not a replacement Job

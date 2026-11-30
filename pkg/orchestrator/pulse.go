@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
 )
 
 // maxPulsePeers bounds how many replicas one pulse read consults.

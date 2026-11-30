@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/toolflags"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/catalog/toolflags"
 )
 
 type flagOutputFailure struct{}

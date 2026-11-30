@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 	"testing"
 )
 

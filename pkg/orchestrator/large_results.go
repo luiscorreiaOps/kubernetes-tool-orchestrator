@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/protection"
 )
 
 // Large results: a tool response above the inline budget is masked, kept for a

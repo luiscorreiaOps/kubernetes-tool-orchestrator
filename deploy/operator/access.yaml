@@ -14,7 +14,7 @@ metadata:
   namespace: tool-orchestrator-system
 automountServiceAccountToken: false
 ---
-# The catalog only lists these resources (pkg/operator): no get, watch or status.
+# The catalog only lists these resources (pkg/catalog/operator): no get, watch or status.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

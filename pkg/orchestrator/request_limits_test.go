@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
 )
 
 type limitClock struct{ t time.Time }

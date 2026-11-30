@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/storage"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/persistence/storage"
 	"net/http"
 	"net/http/httptest"
 	"testing"

@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/ratelimit"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/ratelimit"
 )
 
 // Request-rate defaults and ceilings. Every limit applies per replica.

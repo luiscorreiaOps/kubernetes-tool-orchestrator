@@ -9,8 +9,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/jsonlimit"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/jsonlimit"
 )
 
 // DispatchGuard uses an independently authenticated, trusted approval/audit

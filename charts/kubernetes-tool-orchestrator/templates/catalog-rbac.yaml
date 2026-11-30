@@ -1,6 +1,6 @@
 {{- if .Values.catalog.enabled }}
 # The Kubernetes catalog only lists ToolDefinitions and ToolExecutionPolicies
-# of its namespace (pkg/operator): no get/watch, status, Secret or pod access.
+# of its namespace (pkg/catalog/operator): no get/watch, status, Secret or pod access.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

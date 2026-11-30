@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/storage"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/persistence/storage"
 	"io"
 	"os"
 	"path/filepath"

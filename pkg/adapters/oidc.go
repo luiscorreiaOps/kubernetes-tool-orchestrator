@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/egress"
 )
 
 // OIDCConfig selects a native OIDC/JWT authenticator. Field tags use omitempty

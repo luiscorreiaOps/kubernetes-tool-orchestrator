@@ -9,7 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/sandbox"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/execution/sandbox"
 	"io"
 	"net"
 	"os"

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/ratelimit"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/security/ratelimit"
 )
 
 const authorizationHeader = "Authorization"

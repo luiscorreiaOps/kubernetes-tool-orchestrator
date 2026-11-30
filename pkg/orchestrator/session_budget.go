@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/native-tools/pulse"
 )
 
 // SessionBudgetOptions caps the model usage a chat may report within a window.
