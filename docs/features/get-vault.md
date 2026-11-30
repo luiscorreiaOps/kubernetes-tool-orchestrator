@@ -336,7 +336,7 @@ The tool definition your registry returns for the verified subject may carry:
 | Limits | At most 16 distinct names matching `[a-z][a-z0-9_.-]{0,62}`. A malformed list grants nothing. |
 | Discovery | With GetVault enabled, `tool_orchestrator_search_tools` and `POST /v1/search` show the granted names in `secret_aliases`; never a backend, ARN, path, or header. |
 | Recheck | KTO reads the definition again when the handle is redeemed: the alias must still be granted for the same version and target. |
-| Providers | The `memory` and `http` registry providers carry the field. The Kubernetes catalog (`ToolDefinition`) does not, so tools served from it receive `unavailable`. The [registry bridge example](../../examples/registry-bridge/README.md) does not compute it yet; return it from your `/definition` port. |
+| Providers | The `memory` and `http` registry providers carry the field. The Kubernetes catalog (`ToolDefinition`) does not, so tools served from it receive `unavailable`. The [registry bridge example](../../examples/registry-bridge/README.md#getvault-aliases) computes it from its `secret_aliases` setting (per tool: aliases granted by user `sub`, group, and optionally agent); a custom registry returns it from its `/definition` port. |
 
 ## API
 
@@ -424,7 +424,8 @@ requires an API key.
    (header `X-Api-Key`).
 2. **Registry** checks the user's access when it builds the definition: users
    in the billing support group get `"secret_aliases": ["billing-api-key"]`;
-   everyone else gets no list.
+   everyone else gets no list. With the registry bridge example this is
+   `"secret_aliases": {"billing.lookup_invoice": {"billing-api-key": {"groups": ["billing-support"]}}}`.
 3. **Agent** discovers the tool; the search result shows
    `"secret_aliases": ["billing-api-key"]`.
 4. **Agent** calls `tool_orchestrator_get_vault`:
