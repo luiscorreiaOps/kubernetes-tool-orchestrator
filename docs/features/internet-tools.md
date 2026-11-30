@@ -1,5 +1,7 @@
 # Optional Internet tools
 
+<sub>🛠️ Catalog tools · <code>web_search</code>, <code>web_read</code> · served by the <code>internet-tools</code> worker, bound per agent</sub>
+
 The `internet-tools` process is a separate execution worker. It performs native
 Go search-result handling, bounded HTML/plain-text extraction, and focused
 excerpts. It does not run a browser, JavaScript, another crawler application, or

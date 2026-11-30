@@ -70,6 +70,10 @@ type ServiceConfig struct {
 	// Secrets configures tool_orchestrator_get_vault: backends, aliases and
 	// the handle key (tool-api mode only). See docs/features/get-vault.md.
 	Secrets json.RawMessage `json:"secrets,omitempty"`
+	// Schedules configures tool_orchestrator_get_schedule: the coordinator
+	// URL on API replicas, or the journal and the agent-runtime endpoint in
+	// schedule-coordinator mode. See docs/features/get-schedule.md.
+	Schedules json.RawMessage `json:"schedules,omitempty"`
 }
 
 // LargeResultsConfig enables paged large results in tool-api mode. Zero values

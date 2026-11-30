@@ -50,6 +50,11 @@ component only lists what is specific to it.
 {{- end -}}
 {{- $derived := dict "mode" "tool-api" -}}
 {{- if $targets -}}{{- $_ := set $derived "targets" $targets -}}{{- end -}}
+{{- if .Values.schedules.enabled -}}
+{{- $s := dict "coordinator_url" (printf "http://%s.%s.svc:8080" (include "kto.componentName" (dict "root" . "component" "schedule")) .Release.Namespace) "service_token_file" "/var/run/kto-schedule/token" -}}
+{{- with .Values.schedules.allowedAgents -}}{{- $_ := set $s "allowed_agents" . -}}{{- end -}}
+{{- $_ := set $derived "schedules" $s -}}
+{{- end -}}
 {{- /* A command can take longer than the 5-second default call deadline. */ -}}
 {{- if .Values.cli.enabled -}}{{- $_ := set $derived "timeout_seconds" 60 -}}{{- end -}}
 {{- $api := include "kto.layered" (dict "root" . "derived" $derived "own" .Values.config) -}}
@@ -125,6 +130,17 @@ kept, and must name the namespace the chart grants access to.
 {{- if $api.targets -}}{{- $_ := set $derived "targets" $api.targets -}}{{- end -}}
 {{- if .Values.cli.enabled -}}{{- $_ := set $derived "timeout_seconds" 60 -}}{{- end -}}
 {{- include "kto.layered" (dict "root" . "derived" $derived "own" .Values.durable.config) -}}
+{{- end -}}
+
+{{/* The GetSchedule coordinator: the journal in the private directory the
+init container prepares, credentials from the mounted Secret. */}}
+{{- define "kto.scheduleConfig" -}}
+{{- $s := .Values.schedules -}}
+{{- $hub := dict "url" (required "schedules.hub.url is required: the agent-runtime endpoint that receives scheduled events" $s.hub.url) "key_file" "/var/run/kto-schedule/hub.key" -}}
+{{- if $s.hub.allowHTTP -}}{{- $_ := set $hub "allow_http" true -}}{{- end -}}
+{{- $block := dict "service_token_file" "/var/run/kto-schedule/token" "directory" "/var/lib/tool-orchestrator/inbox" "key_file" "/var/run/kto-schedule/journal.key" "hub" $hub "timezone" $s.timezone -}}
+{{- with $s.allowedAgents -}}{{- $_ := set $block "allowed_agents" . -}}{{- end -}}
+{{- include "kto.layered" (dict "root" . "derived" (dict "mode" "schedule-coordinator" "schedules" $block) "own" $s.config) -}}
 {{- end -}}
 
 {{/* Default port for direct HTTPS between API replicas. */}}

@@ -1,5 +1,7 @@
 # Pulse: operational health of models and tools
 
+<sub>🛠️ Model tool · <code>tool_orchestrator_pulse</code> · native, on when <code>pulse</code> is enabled</sub>
+
 A multi-agent runtime usually depends on several LLM providers, MCP servers, and
 HTTP tools. When one of them is slow, rate-limited, or down, the runtime finds
 out only after a call fails, often after a long timeout. Pulse gives the runtime

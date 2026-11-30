@@ -10,7 +10,6 @@
 - [Adopt KTO without replacing an existing runtime](getting-started/runtime-migration.md)
 - Agent runtimes: [Amazon Bedrock AgentCore](getting-started/agentcore.md), [Microsoft Foundry hosted agents](getting-started/foundry.md) ([examples](../examples/agent-runtimes/README.md))
 - [Tool registry bridge](../examples/registry-bridge/README.md): provider for tools, bindings and access rules kept in Amazon DynamoDB or Azure Cosmos DB, executed through an MCP gateway, AWS Lambda, or Azure Functions
-- [Scheduler](../examples/scheduler/README.md): reminders and scheduled agent instructions as catalog tools, scoped to each user, with Pulse health and a per-user `schedule_explain`
 
 ## Architecture
 
@@ -42,16 +41,19 @@
 
 ## Features
 
+Pages marked 🛠️ describe a tool the model calls.
+
 - [Batch results by completion and authorized prefetch](features/batch-events.md)
-- [Large results](features/large-results.md)
-- [Pulse: health of models, MCP servers, and tools](features/pulse.md)
-- [GetVault: secret use without secret disclosure](features/get-vault.md)
+- 🛠️ [Large results](features/large-results.md)
+- 🛠️ [Pulse: health of models, MCP servers, and tools](features/pulse.md)
+- 🛠️ [GetVault: secret use without secret disclosure](features/get-vault.md)
+- 🛠️ [GetSchedule: reminders, scheduled instructions and scheduled task plans](features/get-schedule.md)
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
 - [Tool availability flags, rollout and operator history](features/tool-flags.md)
 - [Final dispatch authorization](features/dispatch-authorization.md)
 - [Bounded schema compilation reuse](features/schema-compilation.md)
-- [Internet tools](features/internet-tools.md)
+- 🛠️ [Internet tools](features/internet-tools.md)
 - [Job execution](features/job-execution.md) and [Job dispatch library](features/job-dispatch.md)
 - [Durable invocations](features/durable-invocations.md)
 - [Catalog administration](features/catalog-administration.md)

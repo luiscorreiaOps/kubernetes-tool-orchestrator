@@ -37,6 +37,9 @@ func (f AuthenticatorFunc) Authenticate(c context.Context, r *http.Request) (Sub
 }
 
 type Server struct {
+	// ScheduleCoordinator, when set, restricts this server to the schedule
+	// coordinator role (GetSchedule only, service token required).
+	ScheduleCoordinator *ScheduleCoordinator
 	// PeerClient authenticates the dedicated HTTPS replication listener.
 	PeerClient         *http.Client
 	BatchEventsEnabled bool
@@ -119,7 +122,7 @@ func retryAfter(e error) time.Duration {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if s.probe(w, r) {
+	if s.probe(w, r) || s.coordinatorGate(w, r) {
 		return
 	}
 	s.once.Do(s.initialize)
@@ -195,6 +198,11 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) bool {
 	switch r.URL.Path {
 	case "/healthz":
 		send(w, 200, map[string]string{fieldStatus: "ok"})
+	case scheduleHealthRoute:
+		if s.ScheduleCoordinator == nil {
+			return false
+		}
+		s.scheduleHealth(w)
 	case "/readyz":
 		if s.Ready != nil && !s.Ready() {
 			send(w, 503, map[string]string{fieldStatus: "registry unavailable"})
@@ -273,6 +281,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.execute(w, r, subject)
 	case "/v1/get-vault":
 		e = s.getVault(w, r, subject)
+	case scheduleRoute:
+		e = s.getSchedule(w, r, subject)
 	case "/v1/execute-batch/events":
 		s.executeBatchEvents(w, r, subject)
 		return
@@ -494,6 +504,13 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 		out, e = s.Core.Execute(ctx, subject, a)
 	case "tool_orchestrator_read_result":
 		out, e = s.rpcReadResult(r, subject, p.Arguments)
+	case GetScheduleToolName:
+		var a ScheduleRequest
+		if !strictJSON(p.Arguments, &a) {
+			e = fail(codeInvalidArguments, "invalid get_schedule arguments")
+			break
+		}
+		out, e = s.scheduleCall(ctx, subject, a)
 	case GetVaultToolName:
 		var a VaultRequest
 		if !strictJSON(p.Arguments, &a) {
@@ -525,6 +542,9 @@ func (s *Server) modelTools() []Discovered {
 	}
 	if s.Core.Pulse() != nil {
 		tools = append(tools, PulseTool())
+	}
+	if s.Core.SchedulesEnabled() {
+		tools = append(tools, GetScheduleTool())
 	}
 	return tools
 }

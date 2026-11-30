@@ -171,6 +171,9 @@ type Event struct {
 	SecretAlias    string `json:"secret_alias,omitempty"`
 	SecretHandleID string `json:"secret_handle_id,omitempty"`
 	Purpose        string `json:"purpose,omitempty"`
+	// ScheduleID names a get_schedule schedule; its text and plan are never
+	// part of an event.
+	ScheduleID string `json:"schedule_id,omitempty"`
 }
 
 // Observers receive neither credentials, arguments nor tool output.
@@ -219,6 +222,10 @@ type Options struct {
 	Pulse *pulse.Registry
 	// Secrets enables tool_orchestrator_get_vault and secret handles.
 	Secrets SecretBroker
+	// Schedules enables tool_orchestrator_get_schedule; ScheduleAgents, when
+	// set, are the only product agents allowed to use it.
+	Schedules      ScheduleBackend
+	ScheduleAgents []string
 }
 type Core struct {
 	// registry is options.Registry behind the native-name reservation.
@@ -278,6 +285,43 @@ func Code(err error) string {
 	}
 	return "internal"
 }
+func validateAuditOptions(o Options) error {
+	_, reserves := o.Observer.(AuditReserver)
+	if o.AuditRequired && !reserves {
+		return fmt.Errorf("audit_required needs an audit queue that reserves capacity")
+	}
+	if o.Secrets != nil && o.Secrets.RequireAudit() && !reserves {
+		return fmt.Errorf("secrets.require_audit needs an audit queue that reserves capacity")
+	}
+	return nil
+}
+
+func validateScheduleAgents(o Options) error {
+	if len(o.ScheduleAgents) > MaxScheduleAgents || (len(o.ScheduleAgents) > 0 && o.Schedules == nil) {
+		return fmt.Errorf("schedule agents need GetSchedule and at most %d entries", MaxScheduleAgents)
+	}
+	for _, id := range o.ScheduleAgents {
+		if !ValidText(id, MaxIdentifierBytes) {
+			return fmt.Errorf("invalid schedule agent ID")
+		}
+	}
+	return nil
+}
+
+func requiredFlagSet(tools []string) (map[string]bool, error) {
+	if len(tools) > MaxTools {
+		return nil, fmt.Errorf("too many flag-controlled tools")
+	}
+	set := map[string]bool{}
+	for _, id := range tools {
+		if !ValidText(id, MaxIdentifierBytes) || set[id] {
+			return nil, fmt.Errorf("invalid flag-controlled tool ID")
+		}
+		set[id] = true
+	}
+	return set, nil
+}
+
 func New(o Options) (*Core, error) {
 	if o.Registry == nil || o.Executor == nil {
 		return nil, fmt.Errorf("registry and executor required")
@@ -292,21 +336,15 @@ func New(o Options) (*Core, error) {
 	if budgetError != nil {
 		return nil, budgetError
 	}
-	if _, reserves := o.Observer.(AuditReserver); o.AuditRequired && !reserves {
-		return nil, fmt.Errorf("audit_required needs an audit queue that reserves capacity")
+	if e := validateAuditOptions(o); e != nil {
+		return nil, e
 	}
-	if _, reserves := o.Observer.(AuditReserver); o.Secrets != nil && o.Secrets.RequireAudit() && !reserves {
-		return nil, fmt.Errorf("secrets.require_audit needs an audit queue that reserves capacity")
+	if e := validateScheduleAgents(o); e != nil {
+		return nil, e
 	}
-	requiredFlags := map[string]bool{}
-	if len(o.RequiredFlagTools) > MaxTools {
-		return nil, fmt.Errorf("too many flag-controlled tools")
-	}
-	for _, id := range o.RequiredFlagTools {
-		if !ValidText(id, MaxIdentifierBytes) || requiredFlags[id] {
-			return nil, fmt.Errorf("invalid flag-controlled tool ID")
-		}
-		requiredFlags[id] = true
+	requiredFlags, e := requiredFlagSet(o.RequiredFlagTools)
+	if e != nil {
+		return nil, e
 	}
 	o = withDefaults(o)
 	if e := validateLimits(o); e != nil {

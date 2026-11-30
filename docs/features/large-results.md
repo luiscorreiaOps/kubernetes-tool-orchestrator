@@ -1,5 +1,7 @@
 # Large results
 
+<sub>🛠️ Model tool · <code>tool_orchestrator_read_result</code> · native, on when <code>large_results</code> is configured</sub>
+
 Some tools return more than a model should read at once: a report, a query with
 thousands of rows, a long log. Sending it all to the model fills the context
 window, slows inference, and can stall the agent. Rejecting it loses the data.

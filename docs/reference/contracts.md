@@ -15,6 +15,7 @@ are private trusted integrations, not public model endpoints.
 | `GET /v1/groups` | Runtime bearer | Optional groups filtered to individual authorized bindings |
 | `POST /v1/search` | `query`, optional `limit` 1–5 | Selected entries with `input_schema` |
 | `POST /v1/execute` | `tool_id`, `version`, `arguments`, optional `secret_handles` (when `secrets` is configured) | `result`: bounded redacted JSON |
+| `POST /v1/get-schedule` | `action` (`create`, `list`, `cancel`, `explain`) and its fields (when `schedules` is configured) | `{"ok":true,…}` or `{"ok":false,"error","message"}`; only the caller's own schedules. See [GetSchedule](../features/get-schedule.md) |
 | `POST /v1/get-vault` | `alias`, `tool_id`, optional `version` and `purpose` (when `secrets` is configured) | `{"state":"granted","handle",…}` or `{"state":"unavailable"}`; never a value. See [GetVault](../features/get-vault.md) |
 | `POST /v1/execute-batch/events` | Optional, same bounded correlated `calls` | [NDJSON start/results/end](../features/batch-events.md), in completion order; incomplete delivery requires reconciliation |
 | `POST /v1/execute-batch` | Up to 16 correlated `calls` | Independent ordered results/errors |
@@ -38,7 +39,7 @@ The MCP facade lists `tool_orchestrator_search_tools` and `tool_orchestrator_exe
 input schemas, plus `tool_orchestrator_read_result` when large results are enabled and
 `tool_orchestrator_pulse` (optional `group` or `resource_id`) when Pulse is enabled, and
 `tool_orchestrator_get_vault` when `secrets` is configured (the execute schema then also
-accepts `secret_handles`). Custom catalog entries without schemas are not falsely presented
+accepts `secret_handles`), and `tool_orchestrator_get_schedule` when `schedules` is configured. Custom catalog entries without schemas are not falsely presented
 as complete MCP tool definitions. Only the configured JSON-response transport is
 supported; unsupported SSE/sampling/elicitation capabilities are not advertised.
 

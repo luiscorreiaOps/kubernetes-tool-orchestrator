@@ -1,5 +1,7 @@
 # GetVault: secret use without secret disclosure
 
+<sub>🛠️ Model tool · <code>tool_orchestrator_get_vault</code> · native, on when <code>secrets</code> is configured</sub>
+
 Some tools need a secret the user's own credential does not carry: an API key
 for a partner service, a token for a reporting backend, a key that lives in a
 vault. Handing that value to the model, or letting the model name where to read
