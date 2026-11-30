@@ -192,6 +192,7 @@ take effect only when the cluster's network plugin enforces them.
 | --- | --- | --- |
 | `credentials.existingSecret` | `""` | Required. Secret mounted read-only (mode 0440) at `/var/run/tool-orchestrator/` in every component; `<component>.credentials.existingSecret` overrides it. |
 | `common.config` | `{}` | Configuration shared by every component. |
+| `environment` | `""` | Deployment environment (`dev`, `hml`, `prd`...) for every component: on audit events, spans and `X-KTO-Environment` to integrations. |
 | `config` | `{}` | The tool API's configuration. With `common.config`, at least one is required unless `existingConfigMap` is set. |
 | `existingConfigMap` | `""` | A ConfigMap with `config.json` for the API instead (no automatic targets). |
 | `proxy.*` | empty | Corporate proxy, see above. |

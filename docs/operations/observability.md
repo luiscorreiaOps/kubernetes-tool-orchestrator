@@ -117,7 +117,8 @@ With `"otlp": {"endpoint": "https://<collector>/v1/traces"}` (for example a
 Datadog Agent with OTLP ingestion on port 4318; `allow_http: true` for a
 node-local agent), KTO sends one span per tool execution (`kto.tool.execute`)
 and workspace transfer (`kto.workspace.<operation>`) as OTLP/HTTP JSON through
-the outbound policy. Spans use the execution's `trace_id`, `span_id` and
+the outbound policy. The resource carries `service.name` and, with
+`environment` configured, `deployment.environment.name`. Spans use the execution's `trace_id`, `span_id` and
 `parent_span_id` when [trace context](trace-context.md) is enabled (fresh IDs
 otherwise) and carry `kto.tool_id`, `kto.outcome`, `kto.invocation_id`,
 `kto.agent_id`, `kto.session_id` (the same bounded, masked values as audit

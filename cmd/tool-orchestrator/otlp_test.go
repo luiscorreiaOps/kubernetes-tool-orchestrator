@@ -43,11 +43,12 @@ func TestConfiguredOTLPAndAuditSink(t *testing.T) {
 		t.Fatal("exporter not wired", metrics.String())
 	}
 	var out bytes.Buffer
-	auditSink(&out, exporter)(orchestrator.Event{Component: "tool-execution", Outcome: "ok"})
-	auditSink(&out, nil)(orchestrator.Event{Component: "pulse"})
+	auditSink(&out, exporter, "prd")(orchestrator.Event{Component: "tool-execution", Outcome: "ok"})
+	auditSink(&out, nil, "")(orchestrator.Event{Component: "pulse", Environment: "forged"})
 	var exported bytes.Buffer
 	exporter.WriteMetrics(&exported)
-	if strings.Count(out.String(), "\n") != 2 || !strings.Contains(exported.String(), `result="dropped"} 0`) {
+	// The sink stamps the configured environment and never keeps another.
+	if strings.Count(out.String(), "\n") != 2 || strings.Count(out.String(), `"environment":"prd"`) != 1 || strings.Contains(out.String(), "forged") || !strings.Contains(exported.String(), `result="dropped"} 0`) {
 		t.Fatal(out.String(), exported.String())
 	}
 }

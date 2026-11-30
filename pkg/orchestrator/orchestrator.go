@@ -118,6 +118,9 @@ type Policy interface {
 	Authorize(context.Context, Subject, Definition, json.RawMessage) error
 }
 type Event struct {
+	// Environment is the operator-configured deployment environment (for
+	// example dev, hml or prd), stamped on every event by the audit sink.
+	Environment         string    `json:"environment,omitempty"`
 	FeatureFlagRevision string    `json:"feature_flag_revision,omitempty"`
 	BatchID             string    `json:"batch_id,omitempty"`
 	TraceID             string    `json:"trace_id,omitempty"`

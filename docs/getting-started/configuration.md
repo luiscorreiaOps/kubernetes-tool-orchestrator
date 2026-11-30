@@ -27,6 +27,7 @@ inside `cli` and `internet` are currently ignored without a warning.
 | Field | Default | Description |
 | --- | --- | --- |
 | `mode` | required | `tool-api` (HTTP/MCP tools), `cli-controller` (isolated CLI sessions), `internet-tools` (search and page reading), or `durable-coordinator` (optional durable invocations). |
+| `environment` | none | Deployment environment, for example `dev`, `hml` or `prd` (lowercase, up to 32 characters). Written as `environment` on every audit event, as `deployment.environment.name` on spans, and sent to the registry and other HTTP integrations as `X-KTO-Environment`. See [multiple environments](../deployment/environments.md). |
 | `listen` | `:8080` | Listen address. |
 | `concurrency` | `8` | Executions running at once in this replica. |
 | `queue_size` | `64` | Calls admitted per replica, running or waiting (at least `concurrency`). A call waits at most 500 ms for a slot. |

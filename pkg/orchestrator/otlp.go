@@ -28,6 +28,9 @@ type OTLPConfig struct {
 	// read on every export so rotation applies without a restart.
 	HeadersFile string `json:"headers_file,omitempty"`
 	AllowHTTP   bool   `json:"allow_http,omitempty"`
+	// Environment is the service environment, exported as the resource
+	// attribute deployment.environment.name; set from the service config.
+	Environment string `json:"-"`
 }
 
 const (
@@ -215,9 +218,17 @@ func (x *OTLPExporter) payload(events []Event) map[string]any {
 		spans = append(spans, span(e))
 	}
 	return map[string]any{"resourceSpans": []any{map[string]any{
-		"resource":   map[string]any{"attributes": []otlpAttribute{textAttribute("service.name", x.config.ServiceName)}},
+		"resource":   map[string]any{"attributes": x.resource()},
 		"scopeSpans": []any{map[string]any{"scope": map[string]string{"name": "kto"}, "spans": spans}},
 	}}}
+}
+
+func (x *OTLPExporter) resource() []otlpAttribute {
+	attributes := []otlpAttribute{textAttribute("service.name", x.config.ServiceName)}
+	if x.config.Environment != "" {
+		attributes = append(attributes, textAttribute("deployment.environment.name", x.config.Environment))
+	}
+	return attributes
 }
 
 // span converts one event. Events without trace context get fresh IDs so the

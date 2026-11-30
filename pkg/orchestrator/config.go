@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"regexp"
 )
 
 const MCPProtocolVersion = "2025-11-25"
@@ -15,6 +16,11 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 
 // Configuration files contain references/metadata, never credential values.
 type ServiceConfig struct {
+	// Environment names this deployment (for example dev, hml or prd). It is
+	// written on every audit event and span and sent to trusted integrations
+	// as X-KTO-Environment, so one registry can serve one catalog per
+	// environment.
+	Environment        string          `json:"environment,omitempty"`
 	ToolFlags          json.RawMessage `json:"tool_flags,omitempty"`
 	BatchEventsEnabled bool            `json:"batch_events_enabled,omitempty"`
 	// OTLP exports execution spans to an OpenTelemetry endpoint.
@@ -103,3 +109,8 @@ type SchemaCacheConfig struct {
 	PerTenantEntries int  `json:"per_tenant_entries,omitempty"`
 	TTLSeconds       int  `json:"ttl_seconds,omitempty"`
 }
+
+var environmentName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// ValidEnvironment accepts an empty environment or a short lowercase name.
+func ValidEnvironment(name string) bool { return name == "" || environmentName.MatchString(name) }

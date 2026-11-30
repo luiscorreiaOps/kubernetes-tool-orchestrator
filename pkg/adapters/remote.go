@@ -23,6 +23,9 @@ type Remote struct {
 	TokenEnv  string
 	TokenFile string
 	Client    *http.Client
+	// Environment, when set, is sent as X-KTO-Environment so a shared
+	// integration can answer per deployment environment.
+	Environment string
 }
 
 func NewRemote(endpoint, tokenEnv string) (*Remote, error) {
@@ -105,6 +108,9 @@ func (r *Remote) callWith(ctx context.Context, path string, input, output any, r
 	req.Header.Set("Authorization", "Bearer "+service)
 	if runtime != "" {
 		req.Header.Set("X-Runtime-Authorization", runtime)
+	}
+	if r.Environment != "" {
+		req.Header.Set("X-KTO-Environment", r.Environment)
 	}
 	resp, e := r.Client.Do(req)
 	if e != nil {

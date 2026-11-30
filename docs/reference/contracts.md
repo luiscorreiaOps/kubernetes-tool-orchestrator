@@ -42,7 +42,10 @@ accepts `secret_handles`). Custom catalog entries without schemas are not falsel
 as complete MCP tool definitions. Only the configured JSON-response transport is
 supported; unsupported SSE/sampling/elicitation capabilities are not advertised.
 
-The HTTP registry provider uses authenticated POST requests:
+The HTTP registry provider uses authenticated POST requests. With
+`environment` configured, every request to the registry and the other HTTP
+integrations also carries `X-KTO-Environment` (for example `prd`), so one
+service can answer each environment with its own catalog:
 
 | Port | Request | Response |
 | --- | --- | --- |
