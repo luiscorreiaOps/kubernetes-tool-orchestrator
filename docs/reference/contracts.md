@@ -14,7 +14,8 @@ are private trusted integrations, not public model endpoints.
 | `GET /v1/catalog` | Runtime bearer | `tools`: authorized entries without schemas/routes |
 | `GET /v1/groups` | Runtime bearer | Optional groups filtered to individual authorized bindings |
 | `POST /v1/search` | `query`, optional `limit` 1–5 | Selected entries with `input_schema` |
-| `POST /v1/execute` | `tool_id`, `version`, `arguments` | `result`: bounded redacted JSON |
+| `POST /v1/execute` | `tool_id`, `version`, `arguments`, optional `secret_handles` (when `secrets` is configured) | `result`: bounded redacted JSON |
+| `POST /v1/get-vault` | `alias`, `tool_id`, optional `version` and `purpose` (when `secrets` is configured) | `{"state":"granted","handle",…}` or `{"state":"unavailable"}`; never a value. See [GetVault](../features/get-vault.md) |
 | `POST /v1/execute-batch/events` | Optional, same bounded correlated `calls` | [NDJSON start/results/end](../features/batch-events.md), in completion order; incomplete delivery requires reconciliation |
 | `POST /v1/execute-batch` | Up to 16 correlated `calls` | Independent ordered results/errors |
 | `POST /v1/tasks/execute` | Bounded request-scoped hierarchy | Correlated results; private task policy required |
@@ -35,7 +36,9 @@ array. A skill/tool binding is checked independently of what discovery returned.
 
 The MCP facade lists `tool_orchestrator_search_tools` and `tool_orchestrator_execute_tool` with their
 input schemas, plus `tool_orchestrator_read_result` when large results are enabled and
-`tool_orchestrator_pulse` (optional `group` or `resource_id`) when Pulse is enabled. Custom catalog entries without schemas are not falsely presented
+`tool_orchestrator_pulse` (optional `group` or `resource_id`) when Pulse is enabled, and
+`tool_orchestrator_get_vault` when `secrets` is configured (the execute schema then also
+accepts `secret_handles`). Custom catalog entries without schemas are not falsely presented
 as complete MCP tool definitions. Only the configured JSON-response transport is
 supported; unsupported SSE/sampling/elicitation capabilities are not advertised.
 
@@ -47,7 +50,7 @@ The HTTP registry provider uses authenticated POST requests:
 | `/bindings` | Subject | Revision and individual tool bindings |
 | `/metadata` | Subject and authorized tool IDs | Entry list |
 | `/groups` | Verified Subject | Optional groups projected to current individual bindings |
-| `/definition` | Subject and one tool ID | Versioned tool definition; optional `injected_arguments` (at most 16 names, 4 KiB each) that KTO writes into the validated arguments for this subject |
+| `/definition` | Subject and one tool ID | Versioned tool definition; optional `injected_arguments` (at most 16 names, 4 KiB each) that KTO writes into the validated arguments for this subject; optional `secret_aliases` (at most 16 alias names) this subject may use with this tool through [GetVault](../features/get-vault.md#registry-contract-secret_aliases) |
 | `/credential` | Subject, tool ID/version/target/remote name, secret reference, delegation | Credential with `tool_bound: true`; delegated access also requires `permission_intersection: true` |
 | `/credential` with `http_invocation` | The same scope plus the generated invocation ID and finalized arguments after dispatch authorization | A credential tied to that invocation and the finalized arguments |
 | `/authorize` | Subject, exact tool context, arguments, delegation | Explicit `allowed` decision |

@@ -43,6 +43,7 @@
 - [Batch results by completion and authorized prefetch](features/batch-events.md)
 - [Large results](features/large-results.md)
 - [Pulse: health of models, MCP servers, and tools](features/pulse.md)
+- [GetVault: secret use without secret disclosure](features/get-vault.md)
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
 - [Tool availability flags, rollout and operator history](features/tool-flags.md)

@@ -77,7 +77,7 @@ func (q *AuditQueue) Reserve() (func(Event), bool) {
 }
 
 func auditEventBytes(e Event) int {
-	return len(e.Component) + len(e.InvocationID) + len(e.TenantID) + len(e.ActorID) + len(e.AgentID) + len(e.SessionID) + len(e.ToolID) + len(e.Version) + len(e.TaskID) + len(e.ParentTaskID) + len(e.Outcome)
+	return len(e.Component) + len(e.InvocationID) + len(e.TenantID) + len(e.ActorID) + len(e.AgentID) + len(e.SessionID) + len(e.ToolID) + len(e.Version) + len(e.TaskID) + len(e.ParentTaskID) + len(e.Outcome) + len(e.SecretAlias) + len(e.SecretHandleID) + len(e.Purpose)
 }
 
 // Dropped counts rejected events and queued events discarded during shutdown.

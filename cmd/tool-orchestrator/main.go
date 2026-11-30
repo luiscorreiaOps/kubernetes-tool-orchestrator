@@ -16,6 +16,7 @@ import (
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/operator"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/secrets"
 	"io"
 	"net"
 	"net/http"
@@ -135,7 +136,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	audit, _ := orchestrator.NewAuditQueue(256, auditSink(os.Stdout, exporter))
+	audit, _ := orchestrator.NewAuditQueue(256, auditSink(auditOutput(), exporter))
 	registry, catalogBackground, catalogReady, e := configuredRegistry(c.Registry, audit)
 	if e != nil {
 		return nil, e
@@ -168,6 +169,16 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
+	broker, e := configuredSecrets(c, executor)
+	if e != nil {
+		return nil, e
+	}
+	var secretBroker orchestrator.SecretBroker
+	metricComponents := []any{executor, registry}
+	if broker != nil {
+		secretBroker = broker
+		metricComponents = append(metricComponents, broker)
+	}
 	pulseRegistry, e := configuredPulse(c)
 	if e != nil {
 		return nil, e
@@ -187,7 +198,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if c.AuditRequiredFor != "" && c.AuditRequiredFor != "all" && (c.AuditRequiredFor != "write" || !c.AuditRequired) {
 		return nil, fmt.Errorf(`audit_required_for must be "all" or "write", with audit_required`)
 	}
-	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, Secrets: secretBroker, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		if closer, ok := toolFlagSource.(interface{ Close() }); ok {
 			closer.Close()
@@ -195,9 +206,9 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		return nil, e
 	}
 	server := &orchestrator.Server{BatchEventsEnabled: c.BatchEventsEnabled, TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(core.RunRevocation, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry))))), Ready: catalogReady, Limits: limits}
-	server.ExtraMetrics = metricWriters(executor, registry)
+	server.ExtraMetrics = metricWriters(metricComponents...)
 	if exporter != nil {
-		server.ExtraMetrics = metricWriters(executor, registry, exporter)
+		server.ExtraMetrics = metricWriters(append(metricComponents, exporter)...)
 		server.Background = combineBackground(server.Background, exporter.Run)
 	}
 	if e = attachServerOptions(c, server); e != nil {
@@ -208,6 +219,38 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		return configurePeerHandler(c.LargeResults, server)
 	}
 	return server, nil
+}
+
+// auditOutput returns where the JSON audit lines go (standard output, read
+// when the service is built); tests replace it.
+var auditOutput = func() io.Writer { return os.Stdout }
+
+// newSecretBroker builds the get_vault broker; tests replace it.
+var newSecretBroker = secrets.New
+
+// configuredSecrets validates the secrets block and builds its broker. Every
+// alias target must be an http or mcp target that accepts its header; any
+// other kind (CLI, workspace, internet, toolorchestrator) fails startup.
+func configuredSecrets(c orchestrator.ServiceConfig, executor orchestrator.Executor) (*secrets.Broker, error) {
+	if len(c.Secrets) == 0 {
+		return nil, nil
+	}
+	proxy, ok := executor.(*adapters.ProxyExecutor)
+	if c.Mode != "tool-api" || !ok {
+		return nil, fmt.Errorf("secrets (get_vault) is available only in tool-api mode")
+	}
+	config, e := secrets.ParseConfig(c.Secrets)
+	if e != nil {
+		return nil, e
+	}
+	for name, alias := range config.Aliases {
+		for _, target := range alias.Targets {
+			if e = proxy.AcceptsSecretHeader(target, alias.Inject.Header); e != nil {
+				return nil, fmt.Errorf("secrets.aliases[%q] target %q: %w", name, target, e)
+			}
+		}
+	}
+	return newSecretBroker(config, secrets.Options{Outbound: c.Outbound})
 }
 
 // auditSink writes each audit event as one JSON line and, when configured,

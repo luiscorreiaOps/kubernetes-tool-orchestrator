@@ -14,7 +14,7 @@ import (
 func batchCalls(n int) []BatchCall {
 	calls := make([]BatchCall, n)
 	for i := range calls {
-		calls[i] = BatchCall{fmt.Sprint(i), Call{call.ToolID, call.Version, json.RawMessage(fmt.Sprintf(`{"message":"%d"}`, i))}}
+		calls[i] = BatchCall{fmt.Sprint(i), Call{ToolID: call.ToolID, Version: call.Version, Arguments: json.RawMessage(fmt.Sprintf(`{"message":"%d"}`, i))}}
 	}
 	return calls
 }
