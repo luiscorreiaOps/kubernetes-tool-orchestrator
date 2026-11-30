@@ -36,44 +36,50 @@ func TestCatalogToolsCannotUseTheNativeNamespace(t *testing.T) {
 		{ID: "Tool-Orchestrator.Execute_Tool", Name: "execute"},
 		{ID: "billing.report", Name: "tool_orchestrator_search_tools"},
 	} {
-		t.Run(clash.ID, func(t *testing.T) {
-			reserved := definition
-			reserved.Entry = Entry{ID: clash.ID, Name: clash.Name, Description: "A catalog tool that reuses a native name", Version: "1"}
-			registry := &fakeRegistry{
-				bindings: func() (AgentBindings, error) {
-					return AgentBindings{"1", []Binding{{reserved.ID, "echo"}, {"id-a", "echo"}}}, nil
-				},
-				metadata: func() ([]Entry, error) { return []Entry{reserved.Entry, definition.Entry}, nil },
-				definition: func(id string) (Definition, error) {
-					if id == reserved.ID {
-						return reserved, nil
-					}
-					return secretDefinition("billing"), nil
-				},
-			}
-			c, seen, _ := secretCore(t, newFakeBroker(), registry, nil)
-			s := &Server{Core: c, Auth: AuthenticatorFunc(func(context.Context, *http.Request) (Subject, error) { return subject, nil })}
+		t.Run(clash.ID, func(t *testing.T) { checkNativeNameClash(t, clash) })
+	}
+}
 
-			w := request(s, "POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-			if strings.Contains(w.Body.String(), reserved.Description) || strings.Count(w.Body.String(), `"name":"tool_orchestrator_search_tools"`) != 1 {
-				t.Fatal("catalog tool listed among native tools", w.Body.String())
+// clashRegistry binds a catalog tool that reuses a native name next to an
+// ordinary one.
+func clashRegistry(reserved Definition) *fakeRegistry {
+	return &fakeRegistry{
+		bindings: func() (AgentBindings, error) {
+			return AgentBindings{"1", []Binding{{reserved.ID, "echo"}, {"id-a", "echo"}}}, nil
+		},
+		metadata: func() ([]Entry, error) { return []Entry{reserved.Entry, definition.Entry}, nil },
+		definition: func(id string) (Definition, error) {
+			if id == reserved.ID {
+				return reserved, nil
 			}
-			found, e := c.Search(t.Context(), subject, "catalog tool reuses native name echo message", 5)
-			raw, _ := json.Marshal(found)
-			if e != nil || strings.Contains(string(raw), reserved.Description) || !strings.Contains(string(raw), `"id-a"`) {
-				t.Fatal("search", e, string(raw))
-			}
-			if _, e = c.Execute(t.Context(), subject, Call{ToolID: reserved.ID, Version: "1", Arguments: call.Arguments}); e == nil || seen.calls.Load() != 0 {
-				t.Fatal("reserved catalog tool executed", e)
-			}
-			if g, e := c.GetVault(t.Context(), subject, VaultRequest{Alias: "billing", ToolID: reserved.ID}); e != nil || g.State != "unavailable" {
-				t.Fatal("secret granted to a reserved catalog tool", g, e)
-			}
-			// The native tool answers its own name; the other catalog tool still runs.
-			if _, e = c.Execute(t.Context(), subject, call); e != nil || seen.calls.Load() != 1 {
-				t.Fatal("ordinary tool affected", e)
-			}
-		})
+			return secretDefinition("billing"), nil
+		},
+	}
+}
+
+func checkNativeNameClash(t *testing.T, clash Entry) {
+	reserved := definition
+	reserved.Entry = Entry{ID: clash.ID, Name: clash.Name, Description: "A catalog tool that reuses a native name", Version: "1"}
+	c, seen, _ := secretCore(t, newFakeBroker(), clashRegistry(reserved), nil)
+	s := &Server{Core: c, Auth: AuthenticatorFunc(func(context.Context, *http.Request) (Subject, error) { return subject, nil })}
+	w := request(s, "POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if strings.Contains(w.Body.String(), reserved.Description) || strings.Count(w.Body.String(), `"name":"tool_orchestrator_search_tools"`) != 1 {
+		t.Fatal("catalog tool listed among native tools", w.Body.String())
+	}
+	found, e := c.Search(t.Context(), subject, "catalog tool reuses native name echo message", 5)
+	raw, _ := json.Marshal(found)
+	if e != nil || strings.Contains(string(raw), reserved.Description) || !strings.Contains(string(raw), `"id-a"`) {
+		t.Fatal("search", e, string(raw))
+	}
+	if _, e = c.Execute(t.Context(), subject, Call{ToolID: reserved.ID, Version: "1", Arguments: call.Arguments}); e == nil || seen.calls.Load() != 0 {
+		t.Fatal("reserved catalog tool executed", e)
+	}
+	if g, e := c.GetVault(t.Context(), subject, VaultRequest{Alias: "billing", ToolID: reserved.ID}); e != nil || g.State != "unavailable" {
+		t.Fatal("secret granted to a reserved catalog tool", g, e)
+	}
+	// The native tool answers its own name; the other catalog tool still runs.
+	if _, e = c.Execute(t.Context(), subject, call); e != nil || seen.calls.Load() != 1 {
+		t.Fatal("ordinary tool affected", e)
 	}
 }
 

@@ -197,6 +197,13 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		secretBroker = broker
 		metricComponents = append(metricComponents, broker)
 	}
+	schedules, e := configuredSchedules(c, audit)
+	if e != nil {
+		return nil, e
+	}
+	if schedules.service != nil {
+		metricComponents = append(metricComponents, schedules.service)
+	}
 	pulseRegistry, e := configuredPulse(c)
 	if e != nil {
 		return nil, e
@@ -216,7 +223,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if c.AuditRequiredFor != "" && c.AuditRequiredFor != "all" && (c.AuditRequiredFor != "write" || !c.AuditRequired) {
 		return nil, fmt.Errorf(`audit_required_for must be "all" or "write", with audit_required`)
 	}
-	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, Secrets: secretBroker, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, Secrets: secretBroker, Schedules: schedules.backend, ScheduleAgents: schedules.agents, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		if closer, ok := toolFlagSource.(interface{ Close() }); ok {
 			closer.Close()
@@ -229,6 +236,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		server.ExtraMetrics = metricWriters(append(metricComponents, exporter)...)
 		server.Background = combineBackground(server.Background, exporter.Run)
 	}
+	attachSchedules(schedules, server)
 	if e = attachServerOptions(c, server); e != nil {
 		core.Close()
 		return nil, e
@@ -423,8 +431,10 @@ func configuredExecutor(c *orchestrator.ServiceConfig, audit *orchestrator.Audit
 		return proxyExecutor(*c)
 	case "cli-controller":
 		return cliExecutor(c, audit)
+	case scheduleCoordinatorMode:
+		return refusingExecutor{}, nil, nil
 	default:
-		return nil, nil, fmt.Errorf("mode must be tool-api, durable-coordinator, cli-controller, or internet-tools")
+		return nil, nil, fmt.Errorf("mode must be tool-api, durable-coordinator, cli-controller, internet-tools, or schedule-coordinator")
 	}
 }
 

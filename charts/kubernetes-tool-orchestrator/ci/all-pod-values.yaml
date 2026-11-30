@@ -15,6 +15,11 @@ cli:
   enabled: true
   session:
     image: example.test/kto-session-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+schedules:
+  enabled: true
+  keysSecret: kto-schedule-keys
+  hub: {url: "https://hub.internal/kto-events"}
+  allowedAgents: [assistant]
 durable:
   enabled: true
   inboxKeySecret: kto-inbox-key

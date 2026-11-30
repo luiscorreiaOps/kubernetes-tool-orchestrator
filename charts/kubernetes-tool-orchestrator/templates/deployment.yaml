@@ -85,6 +85,10 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/tool-orchestrator, readOnly: true}
             - {name: credentials, mountPath: /var/run/tool-orchestrator, readOnly: true}
+            {{- if .Values.schedules.enabled }}
+            # GetSchedule: the service token only, never the signing keys.
+            - {name: schedule-token, mountPath: /var/run/kto-schedule, readOnly: true}
+            {{- end }}
             {{- if .Values.catalog.enabled }}
             # Kubernetes catalog: the path pkg/operator reads (token and ca.crt).
             - {name: catalog-api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
@@ -97,6 +101,15 @@ spec:
             secretName: {{ $secret }}
             optional: false
             defaultMode: 288
+        {{- if .Values.schedules.enabled }}
+        - name: schedule-token
+          secret:
+            secretName: {{ required "schedules.keysSecret is required: a Secret with token, journal.key and hub.key entries" .Values.schedules.keysSecret }}
+            optional: false
+            defaultMode: 288
+            items:
+              - {key: token, path: token}
+        {{- end }}
         {{- if .Values.catalog.enabled }}
         # Short-lived token of the API's ServiceAccount, for the API container
         # only (the pod keeps automountServiceAccountToken: false).

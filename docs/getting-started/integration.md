@@ -1,5 +1,7 @@
 # Runtime integration
 
+<sub>🛠️ Model tools · <code>tool_orchestrator_search_tools</code>, <code>tool_orchestrator_execute_tool</code> · native, always on</sub>
+
 KTO orchestrates tool discovery and dispatch. The AI runtime owns the
 conversation, router, agent handoffs, inference, model tool-call IDs, streaming,
 memory, retrieval, and termination conditions. Installing KTO does not

@@ -48,7 +48,7 @@ spec:
       ports:
         - {protocol: TCP, port: {{ required "catalog.apiServer.port is required with catalog.enabled" .Values.catalog.apiServer.port }}}
     {{- end }}
-    {{- range $component, $on := dict "internet" .Values.internet.enabled "cli-controller" .Values.cli.enabled }}
+    {{- range $component, $on := dict "internet" .Values.internet.enabled "cli-controller" .Values.cli.enabled "schedule" .Values.schedules.enabled }}
     {{- if $on }}
     # The API calls this release's {{ $component }}.
     - to:

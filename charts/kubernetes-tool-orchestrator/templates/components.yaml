@@ -13,6 +13,31 @@
 ---
 {{ include "kto.component" (dict "root" . "component" "cli-controller" "values" .Values.cli "config" (include "kto.cliConfig" .) "automountToken" true "strategy" "RollingUpdate" "callers" $cliCallers) }}
 {{- end }}
+{{- if .Values.schedules.enabled }}
+{{- $keys := required "schedules.keysSecret is required: a Secret with token, journal.key and hub.key entries" .Values.schedules.keysSecret }}
+{{- $volumes := printf "- name: schedules\n  persistentVolumeClaim: {claimName: %s-journal}\n- name: schedule-keys\n  secret:\n    secretName: %s\n    optional: false\n    defaultMode: 288\n    items:\n      - {key: token, path: token}\n      - {key: journal.key, path: journal.key}\n      - {key: hub.key, path: hub.key}" (include "kto.componentName" (dict "root" . "component" "schedule")) $keys }}
+{{- $mounts := "- {name: schedules, mountPath: /var/lib/tool-orchestrator}\n- {name: schedule-keys, mountPath: /var/run/kto-schedule, readOnly: true}" }}
+{{- $init := printf "- name: initialize-journal\n  image: %s\n  imagePullPolicy: %s\n  args: [--initialize-inbox]\n  securityContext:\n    allowPrivilegeEscalation: false\n    readOnlyRootFilesystem: true\n    capabilities: {drop: [ALL]}\n  resources:\n    requests: {cpu: 10m, memory: 32Mi, ephemeral-storage: 1Mi}\n    limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 1Mi}\n  volumeMounts:\n    - {name: schedules, mountPath: /var/lib/tool-orchestrator}" (include "kto.image" . | quote) .Values.image.pullPolicy }}
+---
+{{ include "kto.component" (dict "root" . "component" "schedule" "values" (mergeOverwrite (deepCopy .Values.schedules) (dict "replicaCount" 1 "autoscaling" (dict "enabled" false))) "config" (include "kto.scheduleConfig" .) "automountToken" false "strategy" "Recreate" "callers" (list "api") "extraVolumes" $volumes "extraMounts" $mounts "initContainers" $init) }}
+---
+# One writer only: the schedule journal can be mounted by a single pod.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "kto.componentName" (dict "root" . "component" "schedule") }}-journal
+  labels: {{- include "kto.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ .Values.schedules.storage.accessMode }}]
+  volumeMode: Filesystem
+  {{- with .Values.schedules.storage.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests: {storage: {{ .Values.schedules.storage.size }}}
+{{- end }}
 {{- if .Values.durable.enabled }}
 {{- $key := required "durable.inboxKeySecret is required: a Secret with an inbox.key entry" .Values.durable.inboxKeySecret }}
 {{- $volumes := printf "- name: inbox\n  persistentVolumeClaim: {claimName: %s-inbox}\n- name: inbox-key\n  secret:\n    secretName: %s\n    optional: false\n    defaultMode: 288\n    items:\n      - {key: inbox.key, path: inbox.key}" (include "kto.componentName" (dict "root" . "component" "coordinator")) $key }}

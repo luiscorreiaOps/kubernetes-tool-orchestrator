@@ -256,6 +256,89 @@
         }
       }
     },
+    "schedules": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "hub": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "pattern": "^(|https?://[^\\s@#]+)$"
+            },
+            "allowHTTP": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$"
+        },
+        "allowedAgents": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "keysSecret": {
+          "type": "string"
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "size": {
+              "type": "string"
+            },
+            "storageClassName": {
+              "type": "string"
+            },
+            "accessMode": {
+              "type": "string",
+              "enum": [
+                "ReadWriteOncePod",
+                "ReadWriteOnce"
+              ]
+            }
+          }
+        },
+        "config": {
+          "type": "object"
+        },
+        "credentials": {
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            }
+          }
+        },
+        "resources": {
+          "type": "object"
+        },
+        "env": {
+          "type": "array"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "properties": {
+            "ingress": {
+              "type": "array"
+            },
+            "egress": {
+              "type": "array"
+            }
+          }
+        }
+      }
+    },
     "durable": {
       "type": "object",
       "properties": {

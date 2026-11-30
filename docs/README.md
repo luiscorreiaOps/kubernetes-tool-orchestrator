@@ -41,16 +41,19 @@
 
 ## Features
 
+Pages marked 🛠️ describe a tool the model calls.
+
 - [Batch results by completion and authorized prefetch](features/batch-events.md)
-- [Large results](features/large-results.md)
-- [Pulse: health of models, MCP servers, and tools](features/pulse.md)
-- [GetVault: secret use without secret disclosure](features/get-vault.md)
+- 🛠️ [Large results](features/large-results.md)
+- 🛠️ [Pulse: health of models, MCP servers, and tools](features/pulse.md)
+- 🛠️ [GetVault: secret use without secret disclosure](features/get-vault.md)
+- 🛠️ [GetSchedule: reminders, scheduled instructions and scheduled task plans](features/get-schedule.md)
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
 - [Tool availability flags, rollout and operator history](features/tool-flags.md)
 - [Final dispatch authorization](features/dispatch-authorization.md)
 - [Bounded schema compilation reuse](features/schema-compilation.md)
-- [Internet tools](features/internet-tools.md)
+- 🛠️ [Internet tools](features/internet-tools.md)
 - [Job execution](features/job-execution.md) and [Job dispatch library](features/job-dispatch.md)
 - [Durable invocations](features/durable-invocations.md)
 - [Catalog administration](features/catalog-administration.md)

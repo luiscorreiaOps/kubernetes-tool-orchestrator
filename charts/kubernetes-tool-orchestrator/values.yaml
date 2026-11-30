@@ -236,6 +236,48 @@ cli:
     ingress: []
     egress: []
 
+# ----------------------------------------------------- GetSchedule
+# tool_orchestrator_get_schedule: reminders, scheduled instructions and
+# scheduled task plans for the verified user (docs/features/get-schedule.md).
+# The API forwards each call to one coordinator, which keeps the encrypted
+# journal and sends signed events to the agent runtime. One replica.
+schedules:
+  enabled: false
+  hub:
+    # Required: the agent-runtime endpoint that receives the events.
+    url: ""
+    # Allow a plaintext in-cluster endpoint.
+    allowHTTP: false
+  # Default zone of schedules; any IANA zone works, and each schedule may set
+  # its own timezone.
+  timezone: America/Sao_Paulo
+  # Optional: the only product agents allowed to schedule.
+  allowedAgents: []
+  # Required: a Secret used only by GetSchedule, with the entries `token`
+  # (service token, 32+ bytes), `journal.key` (exactly 32 bytes) and `hub.key`
+  # (the key that signs events, 32+ bytes). The coordinator mounts all three;
+  # the API mounts `token` only, so it can never sign an event.
+  keysSecret: ""
+  storage:
+    size: 64Mi
+    storageClassName: ""
+    accessMode: ReadWriteOncePod
+  # Coordinator-only settings, for example max_active_per_user, horizon_days,
+  # grace_minutes, tick_seconds, deliveries_per_tick or delivery_parallelism.
+  config: {}
+  # The coordinator needs only the identity (auth) and registry credentials:
+  # prefer a narrower Secret than the API's.
+  credentials:
+    existingSecret: ""
+  resources:
+    requests: {cpu: 50m, memory: 64Mi, ephemeral-storage: 16Mi}
+    limits: {cpu: 500m, memory: 128Mi, ephemeral-storage: 32Mi}
+  env: []
+  networkPolicy:
+    # Add egress to the identity provider and to the agent runtime (hub.url).
+    ingress: []
+    egress: []
+
 # ----------------------------------------------------- durable coordinator
 # Receipts with idempotency keys, so a call resent after a lost connection
 # never runs twice (docs/features/durable-invocations.md). The runtime calls

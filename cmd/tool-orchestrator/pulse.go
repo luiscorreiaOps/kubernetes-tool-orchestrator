@@ -34,6 +34,9 @@ func configuredPulse(c orchestrator.ServiceConfig) (*pulse.Registry, error) {
 			targets[alias] = pulse.TargetInfo{Kind: t.Kind, URL: t.URL}
 		}
 	}
+	if url, ok := scheduleTarget(c); ok {
+		targets[orchestrator.ScheduleTargetAlias] = pulse.TargetInfo{Kind: pulse.KindTool, URL: url}
+	}
 	lister, e := adapters.NewMCPToolLister(c.Outbound)
 	if e != nil {
 		return nil, e

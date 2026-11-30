@@ -15,6 +15,7 @@ the other KTO components:
 | Tool API | always | HTTP and MCP tools; search, execute, large results, Pulse |
 | Internet tools | `internet.enabled` | Web search and page reading |
 | CLI controller | `cli.enabled` | Approved command-line tools in isolated pods; `cli.backend: workspace` keeps files per chat |
+| GetSchedule coordinator | `schedules.enabled` | `tool_orchestrator_get_schedule`: reminders, scheduled instructions and scheduled task plans, delivered to the agent runtime |
 | Durable coordinator | `durable.enabled` | Receipts with idempotency keys, so a resent write runs once |
 
 ## Install
@@ -139,6 +140,20 @@ CLI. Skills go in `cli.config.cli.skills`.
 The controller needs egress to the Kubernetes API server: add it to
 `cli.networkPolicy.egress`.
 
+**GetSchedule coordinator.** One replica, `Recreate`, with a persistent volume
+for its encrypted journal (`schedules.storage`, `ReadWriteOncePod` by default).
+The API's config gets `schedules.coordinator_url` and the service token path;
+the coordinator gets `hub.url` (required: the agent-runtime endpoint that
+receives the signed events). `schedules.keysSecret` (required) is a Secret used
+only by GetSchedule, with `token` (shared service token, 32+ bytes),
+`journal.key` (exactly 32 bytes) and `hub.key` (the event signing key): the
+coordinator mounts all three, the API only `token`, so no API pod can sign an
+event. Give the coordinator a narrow `schedules.credentials.existingSecret`
+(identity and registry only). Its NetworkPolicy admits only the API; add
+egress to the identity provider and to `hub.url` in
+`schedules.networkPolicy.egress`. See
+[GetSchedule](../../docs/features/get-schedule.md).
+
 **Durable coordinator.** One replica, `Recreate`, with a persistent volume for
 its inbox (`durable.storage`) and a Secret with an `inbox.key` entry
 (`durable.inboxKeySecret`). The volume defaults to `ReadWriteOncePod`; use
@@ -204,6 +219,7 @@ take effect only when the cluster's network plugin enforces them.
 | `internet.*` | disabled | `enabled`, `blockedDomains`, `config`, `credentials`, `replicaCount`, `autoscaling` (1-3), `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `cli.*` | disabled | `enabled`, `backend`, `config`, `session`, `workspace`, `admission.install`, `credentials`, `replicaCount`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `catalog.*` | disabled | `enabled`, `namespace`, `tenantId`, `refreshSeconds`, `fetchTimeoutSeconds` (20, 5–60), `tokenExpirationSeconds`, `apiServer` (`cidr`, `port`); see the Kubernetes catalog above. |
+| `schedules.*` | disabled | `enabled`, `hub` (`url`, `allowHTTP`), `timezone`, `allowedAgents`, `keysSecret`, `storage`, `config`, `credentials`, `resources`, `env`, `networkPolicy`. |
 | `durable.*` | disabled | `enabled`, `inboxKeySecret`, `storage` (`size`, `storageClassName`, `accessMode`), `config`, `credentials`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `imagePullSecrets` | | Standard pod settings. |
 
