@@ -3,8 +3,8 @@ name: kubernetes-tool-orchestrator
 description: "Kubernetes Tool Orchestrator (KTO): open-source tool execution for AI agents and LLM tool calling, with MCP support, isolated runtimes and policy-based access."
 type: application
 # Set from the release tag by the release workflow.
-version: 0.2.0
-appVersion: "v0.2.0"
+version: 0.3.0
+appVersion: "v0.3.0"
 kubeVersion: ">=1.30.0-0"
 home: https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator
 sources:
@@ -17,13 +17,15 @@ annotations:
   artifacthub.io/prerelease: "false"
   artifacthub.io/changes: |
     - kind: added
-      description: Optional Internet tools, CLI controller (session pods or chat workspaces) and durable coordinator, each behind <component>.enabled
+      description: GetSchedule coordinator (schedules.enabled) with its own keys Secret; the API mounts only the service token
     - kind: added
-      description: common.config shared by every component, and a proxy section applied to outbound calls, workspaces and network policies
+      description: GetStandard validator (standards.enabled) with no egress, a read-only root filesystem and the profiles in the API config
     - kind: added
-      description: Automatic wiring of enabled components as API targets, with network policy paths between them
+      description: Optional Prometheus Operator PodMonitor (metrics.podMonitor.enabled)
+    - kind: added
+      description: podAnnotations on every component, for example Datadog autodiscovery
     - kind: changed
-      description: Network policies now allow DNS by default (networkPolicy.dns)
+      description: The schedule and standards components join the API network policy wiring
   artifacthub.io/links: |
     - name: Documentation
       url: https://github.com/luiscorreiaOps/kubernetes-tool-orchestrator/tree/main/docs
