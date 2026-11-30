@@ -65,11 +65,14 @@ func secretsBlock(t *testing.T, address, caFile string, targets ...string) json.
 func TestConfiguredSecretsValidation(t *testing.T) {
 	c := configFixture(t)
 	proxy := proxyFixture(t)
-	if broker, e := configuredSecrets(c, proxy); broker != nil || e != nil {
+	if broker, e := configuredSecrets(c, proxy, nil); broker != nil || e != nil {
 		t.Fatal("enabled without configuration")
 	}
 	c.Secrets = secretsBlock(t, "https://vault.internal", "", "http")
-	if broker, e := configuredSecrets(c, proxy); broker == nil || e != nil {
+	if broker, e := configuredSecrets(c, proxy, nil); broker == nil || e != nil {
+		t.Fatal(e)
+	}
+	if broker, e := configuredSecrets(c, proxy, &orchestrator.LargeResultOptions{Self: "10.0.0.5:8443"}); broker == nil || e != nil {
 		t.Fatal(e)
 	}
 	failures := map[string]func(*orchestrator.ServiceConfig) orchestrator.Executor{
@@ -100,7 +103,7 @@ func TestConfiguredSecretsValidation(t *testing.T) {
 		c := configFixture(t)
 		c.Secrets = secretsBlock(t, "https://vault.internal", "", "http")
 		executor := change(&c)
-		if _, e := configuredSecrets(c, executor); e == nil {
+		if _, e := configuredSecrets(c, executor, nil); e == nil {
 			t.Fatal("accepted:", name)
 		}
 	}

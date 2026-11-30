@@ -169,7 +169,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	broker, e := configuredSecrets(c, executor)
+	broker, e := configuredSecrets(c, executor, largeOptions)
 	if e != nil {
 		return nil, e
 	}
@@ -231,7 +231,7 @@ var newSecretBroker = secrets.New
 // configuredSecrets validates the secrets block and builds its broker. Every
 // alias target must be an http or mcp target that accepts its header; any
 // other kind (CLI, workspace, internet, toolorchestrator) fails startup.
-func configuredSecrets(c orchestrator.ServiceConfig, executor orchestrator.Executor) (*secrets.Broker, error) {
+func configuredSecrets(c orchestrator.ServiceConfig, executor orchestrator.Executor, large *orchestrator.LargeResultOptions) (*secrets.Broker, error) {
 	if len(c.Secrets) == 0 {
 		return nil, nil
 	}
@@ -250,7 +250,12 @@ func configuredSecrets(c orchestrator.ServiceConfig, executor orchestrator.Execu
 			}
 		}
 	}
-	return newSecretBroker(config, secrets.Options{Outbound: c.Outbound})
+	options := secrets.Options{Outbound: c.Outbound}
+	if large != nil {
+		// With peers, a handle names its replica so another one forwards it.
+		options.Self = large.Self
+	}
+	return newSecretBroker(config, options)
 }
 
 // auditSink writes each audit event as one JSON line and, when configured,

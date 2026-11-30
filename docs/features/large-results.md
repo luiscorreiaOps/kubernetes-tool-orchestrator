@@ -142,7 +142,9 @@ again from `next_offset` until a page reports `complete: true`.
   address is taken from the reference and accepted only if the headless peer
   Service currently resolves to it, so a forged reference cannot make KTO call
   any other address. The receiving listener requires a peer certificate and
-  validates the runtime bearer again. Mount the TLS files, allow replica-to-replica
+  validates the runtime bearer again. The same peer listener also serves
+  [GetVault](get-vault.md#multiple-replicas) handle redemptions forwarded to the
+  replica that granted them. Mount the TLS files, allow replica-to-replica
   traffic on the peer port, and restart replicas after certificate rotation.
   The Helm chart adds these network rules when the peer service is declared in
   its values, and always with `existingConfigMap` (it cannot read that
