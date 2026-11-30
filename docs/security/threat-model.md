@@ -28,7 +28,7 @@ establish trust by themselves.
 | Session abuses resources | Atomic user slots, deadlines, cgroups, workspace and output bounds | Namespace/node/replica/billing ceilings and fairness policy |
 | Crash leaves a downstream session | Independent cleanup when the process survives | Downstream MCP session cap and expiration are mandatory |
 | Crash leaves a session pod object | Pod deadline; caller-independent cleanup | Authorized orphan reconciliation and cleanup monitoring |
-| Sensitive output reaches model/logs | Field/pattern/literal masking; bounded result; payload-free logs | Classification, target filtering, collector/audit configuration |
+| Sensitive output reaches model/logs | Field/pattern/literal masking (also JSON inside strings, on inline, paged and streamed results); per-tool `result_reveal` of personal-data categories only, never credentials; bounded result; payload-free logs | Classification, target filtering, collector/audit configuration |
 | Target credential stored in config | Workload identity for `aws_sigv4` and `azure_entra` (federated token as client assertion); no static key or secret read | Scope the IAM role / Entra app registration to the targets' resources only |
 | On-behalf-of token used beyond the user | User bearer sent only to the identity platform; tokens cached per user token and scope, never shared | Entra consent and conditional access; the target enforces the user's permissions |
 | Dependency or image compromise | Pinned toolchain/digests, checksums, scans and release evidence | Review provenance/signatures, signing identities, and updates |

@@ -7,6 +7,7 @@
 - [Configuration reference](getting-started/configuration.md)
 - [What to fill in per environment](getting-started/environment.md): configuration blocks, mounted files, environment variables and manifest placeholders
 - [Runtime integration](getting-started/integration.md): verified context, meta-tools, registration and removal
+- [Adopt KTO without replacing an existing runtime](getting-started/runtime-migration.md)
 - Agent runtimes: [Amazon Bedrock AgentCore](getting-started/agentcore.md), [Microsoft Foundry hosted agents](getting-started/foundry.md) ([examples](../examples/agent-runtimes/README.md))
 - [Tool registry bridge](../examples/registry-bridge/README.md): provider for tools, bindings and access rules kept in Amazon DynamoDB or Azure Cosmos DB, executed through an MCP gateway, AWS Lambda, or Azure Functions
 

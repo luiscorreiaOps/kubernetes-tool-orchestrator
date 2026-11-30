@@ -14,12 +14,15 @@ variables, manifest placeholders), see [what to fill in](environment.md).
 
 ## Service
 
-Unknown top-level fields and unknown `dispatch_guard` fields stop startup. An
-unknown field inside `registry` (and its `upstream`), `auth`, `credentials`,
-`policy`, `internet_policy` or `task_policy` is logged at startup as
-`toolorchestrator config warning: <block>: json: unknown field "<name>"`; it is
-ignored, so a misspelled `required_groups` would not apply. Fix every warning:
-a future release will reject these fields too.
+Unknown fields stop startup, at the top level and inside the typed blocks
+(`targets`, `large_results`, `result_cache`, `pulse`, `rate_limits`, `otlp`,
+`outbound`, `durable_inbox`, `dispatch_guard` and the others), with two
+exceptions. An unknown field inside `registry` (and its `upstream`), `auth`,
+`credentials`, `policy`, `internet_policy` or `task_policy` is logged at
+startup as `toolorchestrator config warning: <block>: json: unknown field
+"<name>"` and ignored, so a misspelled `required_groups` would not apply; fix
+every warning, a future release will reject these fields too. Unknown fields
+inside `cli` and `internet` are currently ignored without a warning.
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -130,7 +133,13 @@ tool ID:
   are always masked. Asking to reveal them, or any unknown category, fails
   startup.
 - The same rule applies to inline, cached, paged and streamed results.
-- Tools not listed keep every category masked.
+- Tools not listed keep every category masked. Keys must match tool IDs
+  exactly; an ID that matches no tool is accepted and has no effect.
+- A bare run of digits is masked as a CPF or CNPJ only when its check digits
+  are valid, and as a card number only with an issuer prefix 2-6 and a valid
+  Luhn checksum, so timestamps and numeric IDs stay readable. Punctuated
+  documents (`123.456.789-01`) are always masked. JSON numbers follow the same
+  rules on every path.
 
 ## Identity: `auth`
 
