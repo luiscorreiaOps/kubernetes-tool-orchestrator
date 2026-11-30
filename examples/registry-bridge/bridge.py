@@ -95,6 +95,9 @@ MAX_ATTRIBUTE_FIELDS = 16
 MAX_ATTRIBUTE_VALUES = 64
 MAX_INJECTED_TOOLS = 64
 MAX_INJECTED_ARGUMENTS = 16
+MAX_SECRET_ALIAS_TOOLS = 64
+MAX_SECRET_ALIASES = 16  # KTO MaxSecretAliases
+MAX_SECRET_ALIAS_PRINCIPALS = 64
 MAX_RESULT_BYTES = 16 * 1024 * 1024  # KTO MaxLargeResultBytes
 MAX_SIGNATURE_CHARS = 4096
 MAX_SIGNATURE_PARAMS = 64
@@ -884,6 +887,10 @@ DEFAULTS = {
     # KTO tool ID -> {argument: attribute}: values KTO writes into the tool's
     # arguments for this user, removed from the schema the model sees.
     "injected_arguments": {},
+    # KTO tool ID -> {alias: {"subs": [...], "groups": [...], "agents": [...]}}:
+    # GetVault aliases granted on the definition to a user whose `sub` is in
+    # `subs` or who holds one of `groups`, optionally only for the listed agents.
+    "secret_aliases": {},
     "cache": {"tool_seconds": 2},
     "workers": 16,
 }
@@ -921,6 +928,7 @@ def load_config(raw: dict) -> dict:
         if not valid_text(config["naming"][kind]) or not template_names(config["naming"][kind]) <= allowed:
             raise ValueError(f"naming.{kind} must be a template over {sorted(allowed)}")
     _check_attributes(config)
+    _check_secret_aliases(config["secret_aliases"])
     _check_access(config["access"], set(config["attributes"]["fields"]))
     _check_execution(config["execution"])
     if config["effects"]["default"] not in ("read", "write") or config["kto"]["write_policy"] not in ("deny", "allow_bound"):
@@ -975,6 +983,34 @@ def _check_attributes(config: dict) -> None:
             not ARGUMENT_NAME.match(str(argument)) or attribute not in fields for argument, attribute in mapping.items()
         ):
             raise ValueError(f"injected_arguments.{tool_id} maps 1..16 argument names to configured attributes")
+
+
+SECRET_ALIAS_NAME = re.compile(r"^[a-z][a-z0-9_.-]{0,62}$")  # KTO secretAliasName
+SECRET_ALIAS_RULE_KEYS = ("subs", "groups", "agents")
+
+
+def _check_secret_aliases(aliases) -> None:
+    if not isinstance(aliases, dict) or len(aliases) > MAX_SECRET_ALIAS_TOOLS:
+        raise ValueError("secret_aliases maps at most 64 tool IDs")
+    for tool_id, rules in aliases.items():
+        if not valid_text(tool_id) or not isinstance(rules, dict) or not 1 <= len(rules) <= MAX_SECRET_ALIASES:
+            raise ValueError(f"secret_aliases.{tool_id} maps 1..16 alias names to grant rules")
+        for alias, rule in rules.items():
+            if not isinstance(alias, str) or not SECRET_ALIAS_NAME.fullmatch(alias) or not _valid_alias_rule(rule):
+                raise ValueError(
+                    f"secret_aliases.{tool_id}.{alias}: the name must match [a-z][a-z0-9_.-]{{0,62}} and the rule "
+                    "may only hold subs, groups and agents (lists of at most 64 IDs), with subs or groups not empty"
+                )
+
+
+def _valid_alias_rule(rule) -> bool:
+    if not isinstance(rule, dict) or not set(rule) <= set(SECRET_ALIAS_RULE_KEYS):
+        return False
+    for key in SECRET_ALIAS_RULE_KEYS:
+        values = rule.get(key, [])
+        if not isinstance(values, list) or len(values) > MAX_SECRET_ALIAS_PRINCIPALS or not all(valid_text(v) for v in values):
+            return False
+    return bool(rule.get("subs") or rule.get("groups"))
 
 
 def _check_execution(execution: dict) -> None:
@@ -1607,7 +1643,7 @@ class Bridge:
         definition = self.definitions([candidate], bearer, consistent=True).get(tool_id)
         if definition is None:
             raise Denied(404, "tool_not_served")
-        return self.inject(definition, identity, bearer)
+        return self.grant_aliases(self.inject(definition, identity, bearer), subject, identity)
 
     def user_attributes(self, identity: Identity, bearer: str) -> dict:
         """Attribute name -> values for this user; empty when none are configured or known."""
@@ -1627,6 +1663,21 @@ class Bridge:
             raise Denied(503, "attributes_unavailable")
         injected = {argument: attributes[attribute] for argument, attribute in mapping.items()}
         return dict(definition, injected_arguments=injected, input_schema=without_properties(definition["input_schema"], mapping))
+
+    def grant_aliases(self, definition: dict, subject: dict, identity: Identity) -> dict:
+        """Adds the GetVault aliases this user and agent may use with this tool
+        as `secret_aliases`; the field is left out when none is granted."""
+        rules = self.config["secret_aliases"].get(definition["tool_id"])
+        if not rules:
+            return definition
+        groups = set(identity.groups)
+        granted = sorted(
+            alias
+            for alias, rule in rules.items()
+            if (identity.actor_id in rule.get("subs", ()) or groups.intersection(rule.get("groups", ())))
+            and (not rule.get("agents") or subject["agent_id"] in rule["agents"])
+        )
+        return dict(definition, secret_aliases=granted) if granted else definition
 
     def check_tool_context(self, subject: dict, identity: Identity, body: dict, bearer: str, effect: bool = False) -> dict:
         definition = self.definition(subject, identity, body.get("tool_id"), bearer)

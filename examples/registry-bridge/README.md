@@ -262,6 +262,31 @@ user and tool from a secret store), the bridge returns no tool credential
 except the user token for the gateway target; it never reads or returns saved
 secrets.
 
+### GetVault aliases
+
+For tools that need an operator-held secret (an API key KTO injects as a
+header through [GetVault](../../docs/features/get-vault.md)), the bridge can
+grant alias names per user on `/definition`. `secret_aliases` maps a KTO tool
+ID to alias rules:
+
+```json
+"secret_aliases": {
+  "<billing tool id>": {
+    "billing-api-key": {"groups": ["billing-support"], "agents": ["support-assistant"]},
+    "billing-admin-key": {"subs": ["00u1admin0000example"]}
+  }
+}
+```
+
+An alias is granted when the verified user's `sub` is in `subs` or the user
+holds one of `groups` (from `runtime_proof.group_claims`), and, when `agents`
+is set, only for those agents. The definition then carries the granted names,
+sorted, as `"secret_aliases": [...]`; when none is granted the field is left
+out. The bridge returns names only: the secret source, header and approved
+targets stay in the KTO `secrets` configuration, and both must allow a use. A
+tool must still be bound and allowed by the access table before any alias is
+considered. Without the setting no definition carries the field.
+
 ## Configuration
 
 `BRIDGE_CONFIG` points to the JSON file; missing keys take the defaults shown
@@ -286,6 +311,7 @@ in `config.aws.example.json` and `config.azure.example.json`.
 | `access` | Access table, key attributes, `resource_prefix`, `subject_templates`, `agent_template`, `public_keys`, `mode`, caches. |
 | `attributes` | `url` (https; `allow_http` for tests), `fields` (name → dot path, at most 16; names usable in `access.subject_templates` and `injected_arguments`), `timeout_seconds` (1–10), `cache_seconds` (0–600). Disabled when `url` is `null`. |
 | `injected_arguments` | KTO tool ID → `{argument: attribute}`, for example `{"<rag tool id>": {"allowed_kb_ids": "kb_ids"}}`. The definition carries the user's values as `injected_arguments`, which KTO writes into the validated arguments, and the argument is removed from the schema the model sees. Without the user's attributes the tool is not served (503 `attributes_unavailable`), so it never runs unrestricted. |
+| `secret_aliases` | KTO tool ID (at most 64) → `{alias: {"subs": [...], "groups": [...], "agents": [...]}}`, at most 16 aliases per tool named `[a-z][a-z0-9_.-]{0,62}`, each list at most 64 IDs, `subs` or `groups` not empty, no other keys. The [GetVault aliases](#getvault-aliases) this user and agent may use with the tool; an invalid setting stops the bridge at startup. Default `{}`: no definition carries the field. |
 | `effects` | `default` and `write_tools` (KTO IDs or gateway names). |
 | `kto.write_policy` | `/authorize` answer for write tools: `deny` (default) or `allow_bound`. |
 | `execution` | `mode` (`gateway` or `function`) and the settings above. |
