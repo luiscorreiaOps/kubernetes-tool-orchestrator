@@ -460,7 +460,7 @@ Each step emits an event to the audit queue (JSON lines on standard output):
 | `component` | `outcome` | When |
 | --- | --- | --- |
 | `secret-grant` | `granted` / `unavailable` | Every `get_vault` request that passes input validation and rate limits (when audit is required and no capacity can be reserved, the request is refused without an event). |
-| `secret-consume` | `consumed` / `rejected` | Every handle presented at dispatch. |
+| `secret-consume` | `consumed` / `rejected` | Every handle presented at dispatch. On the owner replica of a forwarded handle, `consumed_for_peer` / `rejected`. |
 | `secret-resolve` | `resolved` / `failed` | Every backend resolution after a successful consume. |
 
 Fields: `timestamp`, `invocation_id`, masked `tenant_id`, `actor_id`,
@@ -490,6 +490,7 @@ OTLP spans.
 | `consumed_capacity` | The redeemed-handle set is full of unexpired IDs. |
 | `delegated_context` | A delegated sub-agent presented a handle. |
 | `audit_unavailable` | No audit capacity for the next step. |
+| `owner_unavailable` | The replica that granted the handle did not answer a forwarded redemption. |
 | `backend_unreachable`, `backend_timeout`, `backend_overloaded`, `backend_auth_failed`, `backend_rejected` | Backend failure (connection or TLS, deadline, concurrency, workload identity or Vault login, non-200 answer including redirects). |
 | `response_too_large`, `response_invalid`, `value_type_mismatch`, `value_invalid` | Answer or value refusal. |
 
@@ -505,14 +506,28 @@ No label carries an alias, identity, ARN, path, or value.
 
 ## Multiple replicas
 
-A handle is sealed with the replica's process instance ID. Only the replica
-that granted it can redeem it; another replica, or the same one after a
-restart, answers `unavailable` (`instance_mismatch`). Route a chat's
-`get_vault` and the following execution to the same replica, for example with
-session affinity on `X-Chat-Session-ID` at the ingress or mesh, or have the
-runtime request a new handle when a redemption is refused. The redeemed-handle
-set is per process; handles from other replicas never reach it because of the
-instance check. Rate limits apply per replica.
+Without peers, a handle is sealed with the replica's process instance ID and
+only that replica can redeem it; another replica, or the same one after a
+restart, answers `unavailable` (`instance_mismatch`).
+
+With [large results peers](large-results.md) (`peer_service` and `peer_tls`),
+no session affinity is needed. A handle names the replica that granted it,
+bound to the sealed payload so it cannot be changed. When an execution
+reaches another replica, that replica:
+
+1. confirms the named owner is a current address of the headless peer Service
+   (an unknown address is never contacted: `instance_mismatch`);
+2. forwards the redemption once over mTLS on the peer port, with the caller's
+   own credential and context headers;
+3. receives only the alias and audit fingerprint, never the value, and then
+   rechecks the registry grant and resolves the value from the backend itself.
+
+The owner authenticates the caller again, accepts only handles that name it,
+audits `secret-consume` (`consumed_for_peer`) before answering, and keeps the
+single-use set, so a handle is still redeemed at most once across all
+replicas. The redemption route exists only on the peer listener. A restarted
+owner, or one that does not answer (`owner_unavailable`), makes the runtime
+request a new handle. Rate limits apply per replica.
 
 The handle key file can be shared by all replicas or differ per replica; it is
 read at startup. Rotating it means restarting, which invalidates every
@@ -525,7 +540,7 @@ outstanding handle.
 | Startup fails naming `secrets` | The field in the message: unknown field, alias target not `http`/`mcp`, `session_pool` target, reserved header, ARN region, key file mode or size. |
 | Startup fails with `requires workload identity` | EKS Pod Identity association or IRSA annotation on the service account. |
 | `get_vault` always `unavailable` | The `secret-grant` event's `error_reason`: `alias_not_granted` (registry), `alias_unknown` / `tool_not_allowed` / `target_not_allowed` (operator catalog), `tool_unavailable` (binding or version). |
-| Execution fails with `secret handle unavailable` | The `secret-consume` / `secret-resolve` events: `instance_mismatch` (another replica), `handle_expired` (TTL), `handle_replayed`, `binding_mismatch`, or a backend reason. |
+| Execution fails with `secret handle unavailable` | The `secret-consume` / `secret-resolve` events: `instance_mismatch` (another replica without peers, or a restarted one), `owner_unavailable`, `handle_expired` (TTL), `handle_replayed`, `binding_mismatch`, or a backend reason. |
 | `backend_auth_failed` | AWS: workload identity credentials. Vault: role binding, audience, token file. |
 | `backend_rejected` | IAM or Vault policy on the exact resource, a missing secret or version, or a redirect. |
 | `value_invalid` | The stored value has control characters, surrounding spaces, non-ASCII bytes, or exceeds 8 KiB. |

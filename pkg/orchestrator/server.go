@@ -153,6 +153,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if traceID, _, _ := TraceContextIDs(r.Context()); traceID != "" {
 		w.Header().Set("X-Tool-Trace-ID", traceID)
 	}
+	r = s.withSecretPeer(r)
 	if s.InvocationHandler != nil && s.InvocationHandler(w, r, subject) {
 		return
 	}
@@ -279,6 +280,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.executeBatch(w, r, subject)
 	case "/v1/results/read":
 		e = s.readLargeResult(w, r, subject)
+	case secretRedeemPath:
+		if !fromPeerListener(r.Context()) || !s.Core.SecretsEnabled() {
+			http.NotFound(w, r)
+			return
+		}
+		e = s.redeemForPeer(w, r, subject)
 	case "/v1/pulse/report":
 		e = s.pulseReport(w, r, subject)
 	case "/mcp":

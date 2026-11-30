@@ -24,7 +24,9 @@ import (
 // is: format version, this process's instance ID, a 128-bit random handle ID,
 // the expiry, a SHA-256 digest of the binding and the alias. Only this
 // process can open it (key + instance), it cannot be forged or altered, and
-// it reveals nothing to its holder.
+// it reveals nothing to its holder. A replica with peers prefixes its own
+// peer address, "kvh_" + base64url(owner) + "." + sealed, and binds it as
+// associated data, so other replicas forward the handle to its owner.
 const (
 	handlePrefix       = "kvh_"
 	handleVersion      = 1
@@ -78,6 +80,8 @@ type sealer struct {
 	mu       sync.Mutex
 	consumed map[[handleIDBytes]byte]time.Time
 	capacity int
+	// owner is this replica's peer address, empty without peers.
+	owner string
 }
 
 func newSealer(key []byte, capacity int) *sealer {
@@ -127,19 +131,40 @@ func (s *sealer) seal(b orchestrator.SecretBinding, ttl time.Duration) (orchestr
 	digest := bindingDigest(b, b.Alias)
 	copy(payload[1+instanceBytes+handleIDBytes+8:], digest[:])
 	payload = append(payload, b.Alias...)
-	sealed := s.aead.Seal(nonce, nonce, payload, []byte(handleAssociation))
-	return orchestrator.SecretGrant{Handle: handlePrefix + base64.RawURLEncoding.EncodeToString(sealed), HandleID: fingerprint(id), Expires: expires}, nil
+	sealed := s.aead.Seal(nonce, nonce, payload, association(s.owner))
+	handle := handlePrefix + base64.RawURLEncoding.EncodeToString(sealed)
+	if s.owner != "" {
+		handle = handlePrefix + base64.RawURLEncoding.EncodeToString([]byte(s.owner)) + "." + handle[len(handlePrefix):]
+	}
+	return orchestrator.SecretGrant{Handle: handle, HandleID: fingerprint(id), Expires: expires}, nil
+}
+
+func association(owner string) []byte {
+	if owner == "" {
+		return []byte(handleAssociation)
+	}
+	return []byte(handleAssociation + "\x00" + owner)
 }
 
 // redeem opens a handle, burns it, and only then compares its binding, so a
 // handle presented with any mismatching field can never be used again.
 func (s *sealer) redeem(handle string, b orchestrator.SecretBinding) (orchestrator.SecretClaim, error) {
 	encoded, ok := strings.CutPrefix(handle, handlePrefix)
+	owner := ""
+	if _, body, routed := strings.Cut(encoded, "."); routed {
+		if owner = orchestrator.SecretHandleOwner(handle); owner == "" {
+			return orchestrator.SecretClaim{}, orchestrator.SecretError("handle_invalid")
+		}
+		if owner != s.owner {
+			return orchestrator.SecretClaim{}, orchestrator.SecretError("instance_mismatch")
+		}
+		encoded = body
+	}
 	sealed, e := base64.RawURLEncoding.DecodeString(encoded)
 	if !ok || e != nil || len(sealed) < nonceBytes+payloadFixed+1+s.aead.Overhead() {
 		return orchestrator.SecretClaim{}, orchestrator.SecretError("handle_invalid")
 	}
-	payload, e := s.aead.Open(nil, sealed[:nonceBytes], sealed[nonceBytes:], []byte(handleAssociation))
+	payload, e := s.aead.Open(nil, sealed[:nonceBytes], sealed[nonceBytes:], association(owner))
 	if e != nil || payload[0] != handleVersion {
 		return orchestrator.SecretClaim{}, orchestrator.SecretError("handle_invalid")
 	}

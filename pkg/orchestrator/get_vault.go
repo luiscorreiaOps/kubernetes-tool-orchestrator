@@ -101,7 +101,7 @@ var SecretReasons = map[string]bool{
 	"instance_mismatch": true, "binding_mismatch": true, "consumed_capacity": true, "delegated_context": true,
 	"audit_unavailable": true, "header_conflict": true, "backend_unreachable": true, "backend_rejected": true,
 	"backend_timeout": true, "backend_overloaded": true, "backend_auth_failed": true, "response_too_large": true,
-	"response_invalid": true, "value_type_mismatch": true, "value_invalid": true, reasonInternal: true,
+	"response_invalid": true, "value_type_mismatch": true, "value_invalid": true, "owner_unavailable": true, reasonInternal: true,
 }
 
 // SecretError is the error a SecretBroker returns: unavailable, with reason.
@@ -401,7 +401,7 @@ func (c *Core) redeemSecret(ctx context.Context, s Subject, d Definition, bindin
 		c.secretCounts.rejected.Add(1)
 		return SecretHeader{}, SecretError("audit_unavailable")
 	}
-	claim, e := c.options.Secrets.Redeem(ctx, handle, binding)
+	claim, e := c.redeemHandle(ctx, handle, binding)
 	binding.Alias = claim.Alias
 	if e == nil {
 		current, lookup := c.options.Registry.Definition(ctx, s, d.ID)

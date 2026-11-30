@@ -83,8 +83,8 @@ func (p *peerHandler) serve(ctx context.Context, address string) error {
 
 func (p *peerHandler) servePeer(w http.ResponseWriter, r *http.Request) {
 	if (r.Method == http.MethodGet && r.URL.Path == "/v1/pulse") ||
-		(r.Method == http.MethodPost && r.URL.Path == "/v1/results/read") {
-		p.ServeHTTP(w, r)
+		(r.Method == http.MethodPost && (r.URL.Path == "/v1/results/read" || r.URL.Path == "/v1/secrets/redeem")) {
+		p.ServeHTTP(w, orchestrator.FromPeerListener(r))
 		return
 	}
 	http.NotFound(w, r)

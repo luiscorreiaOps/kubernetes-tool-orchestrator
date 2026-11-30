@@ -22,6 +22,9 @@ type Options struct {
 	// Outbound is the service outbound policy, used by backends that do not
 	// set their own.
 	Outbound egress.Config
+	// Self is this replica's peer address when large_results peers are
+	// configured; handles then name it so other replicas forward them here.
+	Self string
 }
 
 type resolver interface {
@@ -57,6 +60,7 @@ func New(c Config, o Options) (*Broker, error) {
 	}
 	defer clear(key)
 	b := &Broker{config: c, sealer: newSealer(key, cmp.Or(c.ConsumedHandles, DefaultConsumedHandles)), backends: map[string]backend{}, outcomes: map[[2]string]uint64{}}
+	b.sealer.owner = o.Self
 	for id, config := range c.Backends {
 		client, e := newClient(config, o.Outbound)
 		if e != nil {
