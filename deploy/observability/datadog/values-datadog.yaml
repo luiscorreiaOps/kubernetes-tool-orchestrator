@@ -1,0 +1,76 @@
+# Helm values that let the Datadog Agent collect KTO metrics, logs and traces.
+# Merge them with your values: helm upgrade ... -f values.yaml -f values-datadog.yaml
+# Replace <env>, <namespace> and the Secret names. See docs/operations/datadog.md.
+
+# Unified service tagging: every metric, log and trace gets env, service, version.
+podLabels:
+  tags.datadoghq.com/env: <env>
+  tags.datadoghq.com/service: kto
+  tags.datadoghq.com/version: "1.0.0"
+
+podAnnotations:
+  # Metrics: the Agent scrapes /metrics with the metrics token. The token is
+  # read by the Agent's secret backend from a Kubernetes Secret, never written
+  # here. Counters become kto.<name>.count; histograms become distributions.
+  ad.datadoghq.com/api.checks: |
+    {"openmetrics": {"init_config": {}, "instances": [{
+      "openmetrics_endpoint": "http://%%host%%:8080/metrics",
+      "namespace": "kto",
+      "raw_metric_prefix": "tool_orchestrator_",
+      "metrics": [".*"],
+      "histogram_buckets_as_distributions": true,
+      "share_labels": {"pulse_resource_info": {"match": ["resource"], "labels": ["kind"]}},
+      "headers": {"Authorization": "Bearer ENC[k8s_secret@<namespace>/kto-metrics/token]"}
+    }]}}
+  # Logs: audit events are JSON lines on standard output.
+  ad.datadoghq.com/api.logs: '[{"source": "kto", "service": "kto"}]'
+
+common:
+  config:
+    # /metrics answers only with this token (24-256 bytes). Add the entry
+    # `metrics-token` to the credentials Secret (same value as kto-metrics/token).
+    metrics_token_file: /var/run/tool-orchestrator/metrics-token
+    # Traces: one span per execution and native tool call, to the Agent's OTLP
+    # receiver (enable otlp.receiver.protocols.http in the Agent).
+    otlp:
+      endpoint: http://datadog-agent.datadog.svc:4318/v1/traces
+      allow_http: true
+      service_name: kto
+
+# The GetSchedule coordinator exposes its own metrics (active schedules,
+# deliveries). Its container is named "schedule".
+schedules:
+  podLabels:
+    tags.datadoghq.com/env: <env>
+    tags.datadoghq.com/service: kto
+  podAnnotations:
+    ad.datadoghq.com/schedule.checks: |
+      {"openmetrics": {"init_config": {}, "instances": [{
+        "openmetrics_endpoint": "http://%%host%%:8080/metrics",
+        "namespace": "kto",
+        "raw_metric_prefix": "tool_orchestrator_",
+        "metrics": [".*"],
+        "histogram_buckets_as_distributions": true,
+        "headers": {"Authorization": "Bearer ENC[k8s_secret@<namespace>/kto-metrics/token]"}
+      }]}}
+    ad.datadoghq.com/schedule.logs: '[{"source": "kto", "service": "kto"}]'
+  networkPolicy:
+    ingress:
+      - from:
+          - namespaceSelector:
+              matchLabels: {kubernetes.io/metadata.name: datadog}
+        ports: [{protocol: TCP, port: 8080}]
+
+# Let the Agent reach /metrics, and the API send spans to the Agent, through
+# the chart's NetworkPolicy (the Agent runs in the "datadog" namespace here).
+networkPolicy:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: datadog}
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: datadog}
+      ports: [{protocol: TCP, port: 4318}]

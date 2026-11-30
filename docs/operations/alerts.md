@@ -34,6 +34,16 @@ Thresholds are starting points; tune them from measured workloads.
 | `ToolOrchestratorWorkspaceSnapshotFailures` | warning | Durable workspace snapshots could not be saved or restored (chats may resume with an older or empty workspace, or without handoff copies) |
 | `ToolOrchestratorInboxStorageFailures` | critical | The durable coordinator reports journal write or delete failures (`durable-coordinator` mode only) |
 | `ToolOrchestratorScheduleDeliveriesFailing` | critical | The GetSchedule coordinator retries or misses runs and delivers none for 15 minutes |
+| `ToolOrchestratorStorageNearlyFull` | warning | The GetSchedule store or records, or the durable inbox, is above 80%, or large results memory above 90% |
+| `ToolOrchestratorVolumeNearlyFull` / `ToolOrchestratorVolumeFull` | warning / critical | A volume (PVC) in the namespace is above 80% / 90% |
+| `ToolOrchestratorScheduleStorageFailures` | critical | The GetSchedule journal cannot be written (full or broken volume) |
+| `ToolOrchestratorModelOffline` / `ToolOrchestratorModelDegraded` | critical / warning | Pulse reports a model (`llm` or `provider` resource) offline, or degraded for 10 minutes |
+| `ToolOrchestratorNetworkErrors` | warning | A pod drops packets or has network errors |
+| `ToolOrchestratorMemoryNearLimit` / `ToolOrchestratorOOMKilled` | warning / critical | A pod uses more than 90% of its memory limit / was killed for memory |
+| `ToolOrchestratorCPUThrottled` | warning | A pod is throttled in more than 25% of CPU periods |
+| `ToolOrchestratorAutoscalerAtMaximum` | warning | An autoscaler cannot add replicas |
+| `ToolOrchestratorPodsPending` | warning | Pods cannot be scheduled |
+| `ToolOrchestratorSLO*BudgetBurnFast` / `…Slow` | critical / warning | The 99% error budget of executions, GetSchedule deliveries or GetStandard is being spent too fast ([SLOs](slo.md)) |
 | `ToolOrchestratorStandardValidatorErrors` | warning | GetStandard checks end in errors; guarded tools are refused meanwhile |
 
 Rate-based alerts require a minimum request rate so that idle clusters do not

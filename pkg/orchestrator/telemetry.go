@@ -78,8 +78,8 @@ func (c *Core) largeResultMetrics(w io.Writer) {
 	c.large.mu.Lock()
 	stored, count := c.large.bytes, len(c.large.order)
 	c.large.mu.Unlock()
-	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_large_results_total counter\ntool_orchestrator_large_results_total{event=\"stored\"} %d\ntool_orchestrator_large_results_total{event=\"evicted\"} %d\ntool_orchestrator_large_results_total{event=\"read\"} %d\ntool_orchestrator_large_results_total{event=\"not_found\"} %d\n# TYPE tool_orchestrator_large_results_stored gauge\ntool_orchestrator_large_results_stored %d\n# TYPE tool_orchestrator_large_results_stored_bytes gauge\ntool_orchestrator_large_results_stored_bytes %d\n",
-		c.large.stored.Load(), c.large.evicted.Load(), c.large.reads.Load(), c.large.missing.Load(), count, stored)
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_large_results_total counter\ntool_orchestrator_large_results_total{event=\"stored\"} %d\ntool_orchestrator_large_results_total{event=\"evicted\"} %d\ntool_orchestrator_large_results_total{event=\"read\"} %d\ntool_orchestrator_large_results_total{event=\"not_found\"} %d\n# TYPE tool_orchestrator_large_results_stored gauge\ntool_orchestrator_large_results_stored %d\n# TYPE tool_orchestrator_large_results_stored_bytes gauge\ntool_orchestrator_large_results_stored_bytes %d\n# TYPE tool_orchestrator_large_results_capacity_bytes gauge\ntool_orchestrator_large_results_capacity_bytes %d\n# TYPE tool_orchestrator_large_results_capacity gauge\ntool_orchestrator_large_results_capacity %d\n",
+		c.large.stored.Load(), c.large.evicted.Load(), c.large.reads.Load(), c.large.missing.Load(), count, stored, c.large.options.TotalBytes, c.large.options.Entries)
 }
 
 func (c *Core) schemaCacheMetrics(w io.Writer) {

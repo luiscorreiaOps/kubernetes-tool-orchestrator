@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -49,6 +50,7 @@ type Server struct {
 	Ready              func() bool
 	once               sync.Once
 	requests           chan struct{}
+	httpStats          *httpMetrics
 	MetricsToken       func() string
 	ExtraMetrics       func(io.Writer)
 	Background         func(context.Context)
@@ -121,11 +123,18 @@ func retryAfter(e error) time.Duration {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.once.Do(s.initialize)
+	started := time.Now()
+	wrapped, recorder := record(w)
+	defer func() { s.httpStats.observe(r.URL.Path, cmp.Or(recorder.status, http.StatusOK), time.Since(started)) }()
+	s.serveHTTP(wrapped, r)
+}
+
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if s.probe(w, r) || s.coordinatorGate(w, r) {
 		return
 	}
-	s.once.Do(s.initialize)
 	select {
 	case s.requests <- struct{}{}:
 		defer func() { <-s.requests }()
@@ -164,6 +173,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) initialize() {
+	s.httpStats = newHTTPMetrics()
 	s.requests = make(chan struct{}, MaxHTTPRequests)
 	if s.Limits == nil {
 		s.Limits, _ = NewRequestLimits(nil, nil)
@@ -408,6 +418,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request, source string) 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	s.Core.Metrics(w)
 	s.Limits.writeMetrics(w)
+	s.httpStats.write(w)
 	if s.ExtraMetrics != nil {
 		s.ExtraMetrics(w)
 	}

@@ -161,6 +161,8 @@ type health struct {
 	last   time.Time
 	recent []bool
 	counts [4]atomic.Uint64 // delivered, retry, rejected, missed
+	// storageFailures counts journal writes that failed (a full or broken volume).
+	storageFailures atomic.Uint64
 }
 
 func (h *health) tick(t time.Time) {
@@ -387,17 +389,29 @@ func (s *Service) purge(ctx context.Context, now time.Time) {
 	}
 }
 
-// WriteMetrics exposes delivery counters and the number of active schedules.
+// WriteMetrics exposes delivery counters, active schedules, and how full the
+// store is (bytes the quotas count and records, against their capacity).
 func (s *Service) WriteMetrics(w io.Writer) {
 	s.mu.Lock()
-	active := 0
+	active, held := 0, 0
+	stored, _, _ := s.usage(orchestrator.Subject{})
 	for _, r := range s.records {
 		if r.Status == statusActive {
 			active++
 		}
 	}
+	now := s.now()
+	for _, until := range s.hold {
+		if now.Before(until) {
+			held++
+		}
+	}
+	records := len(s.records)
 	s.mu.Unlock()
 	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schedules_active gauge\ntool_orchestrator_schedules_active %d\n", active)
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schedule_storage_bytes gauge\ntool_orchestrator_schedule_storage_bytes %d\n# TYPE tool_orchestrator_schedule_storage_capacity_bytes gauge\ntool_orchestrator_schedule_storage_capacity_bytes %d\n", stored, maxStoredBytes)
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schedule_records gauge\ntool_orchestrator_schedule_records %d\n# TYPE tool_orchestrator_schedule_record_capacity gauge\ntool_orchestrator_schedule_record_capacity %d\n", records, maxSchedules)
+	_, _ = fmt.Fprintf(w, "# TYPE tool_orchestrator_schedules_held gauge\ntool_orchestrator_schedules_held %d\n# TYPE tool_orchestrator_schedule_storage_failures_total counter\ntool_orchestrator_schedule_storage_failures_total %d\n", held, s.health.storageFailures.Load())
 	_, _ = fmt.Fprintln(w, "# TYPE tool_orchestrator_schedule_deliveries_total counter")
 	for i, outcome := range []string{delivered, retry, rejected, "missed"} {
 		_, _ = fmt.Fprintf(w, "tool_orchestrator_schedule_deliveries_total{outcome=%q} %d\n", outcome, s.health.counts[i].Load())

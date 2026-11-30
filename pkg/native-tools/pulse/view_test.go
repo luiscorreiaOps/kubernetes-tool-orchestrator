@@ -145,7 +145,7 @@ func TestMetrics(t *testing.T) {
 	var out bytes.Buffer
 	r.WriteMetrics(&out)
 	text := out.String()
-	for _, line := range []string{`tool_orchestrator_pulse_state{resource="primary",state="operational"} 1`, `tool_orchestrator_pulse_state{resource="primary",state="unknown"} 0`, `tool_orchestrator_pulse_latency_p95_seconds{resource="primary"} 1.5`, `tool_orchestrator_pulse_transitions_total{resource="primary"} 1`, `tool_orchestrator_pulse_state{resource="orchestrator",state="unknown"} 1`} {
+	for _, line := range []string{`tool_orchestrator_pulse_state{resource="primary",state="operational"} 1`, `tool_orchestrator_pulse_state{resource="primary",state="unknown"} 0`, `tool_orchestrator_pulse_latency_p95_seconds{resource="primary"} 1.5`, `tool_orchestrator_pulse_transitions_total{resource="primary"} 1`, `tool_orchestrator_pulse_state{resource="orchestrator",state="unknown"} 1`, `tool_orchestrator_pulse_resource_info{resource="orchestrator",kind="orchestrator"} 1`, `tool_orchestrator_pulse_resource_info{resource="primary",kind="llm"} 1`} {
 		if !strings.Contains(text, line+"\n") {
 			t.Fatal(line, text)
 		}

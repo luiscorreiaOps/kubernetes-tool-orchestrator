@@ -1,0 +1,337 @@
+{
+  "monitors": [
+    {
+      "name": "[KTO] Execution latency p95 above 5 s",
+      "type": "query alert",
+      "query": "max(last_5m):p95:kto.tool_execution_duration_seconds{*} > 5",
+      "message": "KTO execution latency p95 is above 5 seconds. Check saturation, slow tools and Pulse. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto",
+        "slo:latency"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 5
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] API latency p95 above 5 s",
+      "type": "query alert",
+      "query": "max(last_5m):p95:kto.http_request_duration_seconds{!route:/healthz,!route:/readyz,!route:/metrics,!route:/v1/execute-batch/events} > 5",
+      "message": "KTO endpoint latency p95 is above 5 seconds. Check the endpoints section of the KTO dashboard. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto",
+        "slo:latency"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 5
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] GetSchedule store nearly full",
+      "type": "query alert",
+      "query": "max(last_10m):100 * max:kto.schedule_storage_bytes{*} / max:kto.schedule_storage_capacity_bytes{*} > 90",
+      "message": "The GetSchedule store is nearly full; new schedules will be refused. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 90,
+          "warning": 80
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Durable inbox nearly full",
+      "type": "query alert",
+      "query": "max(last_10m):100 * max:kto.inbox_reserved_bytes{*} / max:kto.inbox_byte_capacity{*} > 90",
+      "message": "The durable inbox is nearly full; new invocations will be refused. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 90,
+          "warning": 80
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Volume nearly full",
+      "type": "query alert",
+      "query": "max(last_10m):100 * max:kubernetes.kubelet.volume.stats.used_bytes{service:kto} by {persistentvolumeclaim} / max:kubernetes.kubelet.volume.stats.capacity_bytes{service:kto} by {persistentvolumeclaim} > 90",
+      "message": "A KTO volume ({{persistentvolumeclaim.name}}) is nearly full. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 90,
+          "warning": 80
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] GetSchedule journal writes failing",
+      "type": "query alert",
+      "query": "sum(last_10m):sum:kto.schedule_storage_failures.count{*}.as_count() > 0",
+      "message": "The coordinator cannot write its journal (full or broken volume). {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 0
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Model offline",
+      "type": "query alert",
+      "query": "max(last_5m):max:kto.pulse_state{state:offline,kind IN (llm,provider)} by {resource} >= 1",
+      "message": "Model {{resource.name}} is offline according to Pulse. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 1
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Model degraded",
+      "type": "query alert",
+      "query": "min(last_10m):max:kto.pulse_state{state:degraded,kind IN (llm,provider)} by {resource} >= 1",
+      "message": "Model {{resource.name}} is slow or erroring according to Pulse. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 1
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Network drops or errors",
+      "type": "query alert",
+      "query": "avg(last_10m):sum:kubernetes.network.rx_dropped{service:kto} by {pod_name} + sum:kubernetes.network.tx_dropped{service:kto} by {pod_name} + sum:kubernetes.network.rx_errors{service:kto} by {pod_name} + sum:kubernetes.network.tx_errors{service:kto} by {pod_name} > 1",
+      "message": "Pod {{pod_name.name}} drops packets or has network errors. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 1
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Memory near limit",
+      "type": "query alert",
+      "query": "avg(last_10m):100 * sum:kubernetes.memory.working_set{service:kto} by {pod_name} / sum:kubernetes.memory.limits{service:kto} by {pod_name} > 90",
+      "message": "Pod {{pod_name.name}} is close to its memory limit. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 90,
+          "warning": 80
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] CPU throttled",
+      "type": "query alert",
+      "query": "avg(last_15m):100 * sum:kubernetes.cpu.cfs.throttled.periods{service:kto} by {pod_name} / sum:kubernetes.cpu.cfs.periods{service:kto} by {pod_name} > 25",
+      "message": "Pod {{pod_name.name}} is CPU throttled. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 25
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Autoscaler at maximum",
+      "type": "query alert",
+      "query": "min(last_15m):100 * sum:kubernetes_state.hpa.current_replicas{service:kto} by {horizontalpodautoscaler} / sum:kubernetes_state.hpa.max_replicas{service:kto} by {horizontalpodautoscaler} >= 100",
+      "message": "Autoscaler {{horizontalpodautoscaler.name}} cannot add replicas. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 100
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    },
+    {
+      "name": "[KTO] Pods pending",
+      "type": "query alert",
+      "query": "min(last_10m):sum:kubernetes_state.pod.status_phase{service:kto,phase:pending} > 0",
+      "message": "KTO pods cannot be scheduled. {{#is_alert}}@your-team{{/is_alert}}",
+      "tags": [
+        "service:kto"
+      ],
+      "options": {
+        "thresholds": {
+          "critical": 0
+        },
+        "notify_no_data": false,
+        "require_full_window": false
+      }
+    }
+  ],
+  "slos": [
+    {
+      "name": "KTO API availability",
+      "type": "metric",
+      "description": "Requests to KTO endpoints answered without a 5xx (health, readiness and metrics excluded).",
+      "query": {
+        "numerator": "sum:kto.http_requests.count{!route:/healthz,!route:/readyz,!route:/metrics,!code:5xx}.as_count()",
+        "denominator": "sum:kto.http_requests.count{!route:/healthz,!route:/readyz,!route:/metrics}.as_count()"
+      },
+      "thresholds": [
+        {
+          "timeframe": "30d",
+          "target": 99.0,
+          "warning": 99.5
+        }
+      ],
+      "tags": [
+        "service:kto"
+      ]
+    },
+    {
+      "name": "KTO execution availability",
+      "type": "metric",
+      "description": "Executions that end without a failure of KTO or of a tool target. Caller errors are excluded.",
+      "query": {
+        "numerator": "sum:kto.execution_attempts.count{outcome:ok}.as_count()",
+        "denominator": "sum:kto.execution_attempts.count{outcome IN (ok,overloaded,timeout,unavailable,internal,invalid_schema,execution_failed)}.as_count()"
+      },
+      "thresholds": [
+        {
+          "timeframe": "30d",
+          "target": 99.0,
+          "warning": 99.5
+        },
+        {
+          "timeframe": "7d",
+          "target": 99.0,
+          "warning": 99.5
+        }
+      ],
+      "tags": [
+        "service:kto"
+      ]
+    },
+    {
+      "name": "KTO execution latency",
+      "type": "monitor",
+      "description": "Time the p95 execution latency stays at or below 5 s. Create the monitor in `monitors` first and put its id in monitor_ids.",
+      "monitor_ids": [
+        "<latency monitor id>"
+      ],
+      "thresholds": [
+        {
+          "timeframe": "30d",
+          "target": 99.0,
+          "warning": 99.5
+        }
+      ],
+      "tags": [
+        "service:kto"
+      ]
+    },
+    {
+      "name": "KTO GetSchedule deliveries",
+      "type": "metric",
+      "description": "Scheduled runs delivered to the agent runtime, of the runs that finished (delivered, missed or refused).",
+      "query": {
+        "numerator": "sum:kto.schedule_deliveries.count{outcome:delivered}.as_count()",
+        "denominator": "sum:kto.schedule_deliveries.count{outcome IN (delivered,missed,rejected)}.as_count()"
+      },
+      "thresholds": [
+        {
+          "timeframe": "30d",
+          "target": 99.0,
+          "warning": 99.5
+        }
+      ],
+      "tags": [
+        "service:kto"
+      ]
+    },
+    {
+      "name": "KTO GetStandard availability",
+      "type": "metric",
+      "description": "Standard checks and enforcements answered by the validator.",
+      "query": {
+        "numerator": "sum:kto.standard_checks.count{!result:error}.as_count()",
+        "denominator": "sum:kto.standard_checks.count{*}.as_count()"
+      },
+      "thresholds": [
+        {
+          "timeframe": "30d",
+          "target": 99.0,
+          "warning": 99.5
+        }
+      ],
+      "tags": [
+        "service:kto"
+      ]
+    },
+    {
+      "name": "KTO API latency",
+      "type": "monitor",
+      "description": "Time the p95 endpoint latency stays at or below 5 s (batch event streaming excluded). Create the API latency monitor first and put its id here.",
+      "monitor_ids": [
+        "<API latency monitor id>"
+      ],
+      "thresholds": [
+        {
+          "timeframe": "30d",
+          "target": 99.0,
+          "warning": 99.5
+        }
+      ],
+      "tags": [
+        "service:kto"
+      ]
+    }
+  ]
+}

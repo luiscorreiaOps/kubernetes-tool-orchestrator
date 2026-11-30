@@ -74,9 +74,20 @@ data out of tool IDs, target aliases and resource ids. See
 [Pulse](../features/pulse.md). These metrics cover core execution attempts;
 HTTP rejection and node resource telemetry need ingress/cluster metrics as well.
 
-Grafana can visualize these metrics from a compatible metrics backend. Datadog
-can collect them through its OpenMetrics integration; configure its collector to
-send the telemetry bearer and scrape the private service endpoint. Native
+Every endpoint is measured: `tool_orchestrator_http_requests_total{route,code}`
+(code is the status class `2xx`…`5xx`) and
+`tool_orchestrator_http_request_duration_seconds{route}`. `route` is one of
+the fixed KTO paths, or `other`, so request paths never become labels.
+Storage gauges report how full each store is:
+`tool_orchestrator_schedule_storage_bytes` and `_capacity_bytes`,
+`tool_orchestrator_schedule_records` and `_record_capacity`,
+`tool_orchestrator_schedules_held`, `tool_orchestrator_schedule_storage_failures_total`,
+`tool_orchestrator_large_results_capacity_bytes` next to the inbox gauges.
+`tool_orchestrator_pulse_resource_info{resource,kind}` gives the kind of each
+Pulse resource, so models (`llm`, `provider`) can be shown apart.
+
+Ready-made dashboards for Datadog and Grafana, the values that collect metrics,
+logs and traces, and the [SLOs](slo.md) are in [dashboards](dashboards.md). Native
 Datadog/Prometheus Kubernetes collection should supply pod CPU, memory, restarts,
 node pressure, throttling, and pending-pod metrics instead of duplicating those
 collectors inside this application.

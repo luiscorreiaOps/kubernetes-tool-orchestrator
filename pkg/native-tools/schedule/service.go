@@ -165,6 +165,7 @@ func (s *Service) save(ctx context.Context, r *record) error {
 	body, _ := json.Marshal(r)
 	defer clear(body)
 	if e := s.journal.Put(ctx, r.ID, body); e != nil {
+		s.health.storageFailures.Add(1)
 		return &orchestrator.Error{Code: "unavailable", Message: "schedule storage unavailable"}
 	}
 	s.records[r.ID], s.sizes[r.ID] = r, len(body)

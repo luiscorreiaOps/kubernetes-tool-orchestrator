@@ -227,6 +227,7 @@ take effect only when the cluster's network plugin enforces them.
 | `internet.*` | disabled | `enabled`, `blockedDomains`, `config`, `credentials`, `replicaCount`, `autoscaling` (1-3), `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `cli.*` | disabled | `enabled`, `backend`, `config`, `session`, `workspace`, `admission.install`, `credentials`, `replicaCount`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `catalog.*` | disabled | `enabled`, `namespace`, `tenantId`, `refreshSeconds`, `fetchTimeoutSeconds` (20, 5–60), `tokenExpirationSeconds`, `apiServer` (`cidr`, `port`); see the Kubernetes catalog above. |
+| `metrics.podMonitor.*` | disabled | `enabled`, `tokenSecret` (`name`, `key`), `interval`, `labels`: a Prometheus Operator PodMonitor for `/metrics` of the API and the KTO components. |
 | `standards.*` | disabled | `enabled`, `image`, `tokenSecret`, `profiles`, `replicaCount`, `checkSeconds`, `maxInflight`, `tmpSize`, `resources`. |
 | `schedules.*` | disabled | `enabled`, `hub` (`url`, `allowHTTP`), `timezone`, `allowedAgents`, `keysSecret`, `storage`, `config`, `credentials`, `resources`, `env`, `networkPolicy`. |
 | `durable.*` | disabled | `enabled`, `inboxKeySecret`, `storage` (`size`, `storageClassName`, `accessMode`), `config`, `credentials`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
