@@ -27,6 +27,25 @@ Keep calls under the configured deadline (`timeout_seconds`, at most 120). For
 large responses, enable [large results](../features/large-results.md) so the
 model reads them in pages.
 
+### Reserved names
+
+Tool IDs and names starting with `tool_orchestrator` are reserved for KTO's
+native tools (`tool_orchestrator_search_tools`, `tool_orchestrator_execute_tool`,
+`tool_orchestrator_get_vault`, `tool_orchestrator_read_result`,
+`tool_orchestrator_pulse`). The check ignores case and treats `-`, `.` and
+spaces as `_`. A catalog tool in that namespace is never bound, listed,
+discovered, granted a secret or executed, whatever registry serves it:
+
+| Registry | What happens |
+| --- | --- |
+| Config file (`memory`) | Startup fails with "reserved for native tools". |
+| Kubernetes CRDs | The ToolDefinition is quarantined (`catalog_tools{state="quarantined"}`). |
+| Your registry (`http`) | The tool is left out of bindings and search; executing it is forbidden. |
+
+Native tools are called by name; catalog tools only through
+`tool_orchestrator_execute_tool` with their `tool_id`. The two can never
+collide. No Kubernetes namespace or permission is involved: it is a naming rule.
+
 ## 2. Choose where the catalog lives
 
 | | Config file | Your registry | Kubernetes CRDs |
@@ -252,6 +271,7 @@ To call CLI tools through the API, add a `toolorchestrator` target with
 
 ## Checklist
 
+- [ ] The tool ID and name do not start with `tool_orchestrator` (reserved).
 - [ ] The description says when to use the tool; search ranks by it.
 - [ ] The input schema is inline (no `$ref`, `$defs` or `$id`) and as strict as possible.
 - [ ] The tool checks access to its own records.

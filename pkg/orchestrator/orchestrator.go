@@ -218,6 +218,8 @@ type Options struct {
 	Secrets SecretBroker
 }
 type Core struct {
+	// registry is options.Registry behind the native-name reservation.
+	registry                                 Registry
 	flagNow                                  func() time.Time
 	requiredFlags                            map[string]bool
 	flagAllowed, flagDenied, flagUnavailable atomic.Uint64
@@ -321,7 +323,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{running: runningSet{all: map[uint64]runningExecution{}}, budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{registry: nativeNamespaceGuard{o.Registry}, running: runningSet{all: map[uint64]runningExecution{}}, budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -380,7 +382,7 @@ func (c *Core) bindings(ctx context.Context, s Subject) (AgentBindings, error) {
 	if !s.Valid() {
 		return AgentBindings{}, fail(codeUnauthorized, "verified tenant, actor, product agent and session required")
 	}
-	b, e := c.options.Registry.Bindings(ctx, s)
+	b, e := c.registry.Bindings(ctx, s)
 	if e != nil {
 		return AgentBindings{}, fail(codeForbidden, "product-agent access unavailable or forbidden")
 	}
@@ -414,7 +416,7 @@ func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
 	if e != nil {
 		return nil, e
 	}
-	entries, e := c.options.Registry.Metadata(ctx, s, ids(b))
+	entries, e := c.registry.Metadata(ctx, s, ids(b))
 	if e != nil {
 		return nil, fail(codeUnavailable, "catalog metadata unavailable")
 	}
@@ -463,7 +465,7 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 	out := []Discovered{}
 	budget := len(`{"tools":[]}`)
 	for i := 0; i < len(matches) && i < limit; i++ {
-		d, e := c.options.Registry.Definition(ctx, s, matches[i].entry.ID)
+		d, e := c.registry.Definition(ctx, s, matches[i].entry.ID)
 		if e != nil {
 			return nil, fail(codeUnavailable, "selected tool definition unavailable")
 		}
@@ -615,7 +617,7 @@ func (c *Core) authorizedDefinition(ctx context.Context, s Subject, call Call) (
 	if !ok {
 		return Definition{}, Binding{}, "", fail(codeForbidden, "tool unavailable or forbidden")
 	}
-	d, e := c.options.Registry.Definition(ctx, s, call.ToolID)
+	d, e := c.registry.Definition(ctx, s, call.ToolID)
 	if e != nil {
 		return Definition{}, Binding{}, "", fail(codeForbidden, "tool unavailable or forbidden")
 	}
@@ -999,7 +1001,7 @@ func (c *Core) recheckBinding(ctx context.Context, s Subject, d Definition, bind
 	if !ok || latest != binding || fresh.Revision != revision {
 		return fail(codeVersionConflict, "bindings changed; repeat discovery")
 	}
-	current, e := c.options.Registry.Definition(ctx, s, d.ID)
+	current, e := c.registry.Definition(ctx, s, d.ID)
 	if e != nil || current.Version != d.Version {
 		return fail(codeVersionConflict, "tool changed; repeat discovery")
 	}

@@ -52,6 +52,7 @@ func TestMemoryRegistryIsolationAndVersions(t *testing.T) {
 		func(s *Snapshot) { s.Agents[0].Revision = "" }, func(s *Snapshot) { s.Agents = append(s.Agents, s.Agents[0]) },
 		func(s *Snapshot) { s.Agents[0].Bindings[0].RemoteName = "other" }, func(s *Snapshot) { s.Agents[0].Bindings = append(s.Agents[0].Bindings, s.Agents[0].Bindings[0]) },
 		func(s *Snapshot) { s.Tools[0].Definition.Description = "changed" }, func(s *Snapshot) { s.Agents[0].Actors = append(s.Agents[0].Actors, "other") },
+		func(s *Snapshot) { s.Tools[0].Definition.ID = "tool_orchestrator_get_vault" }, func(s *Snapshot) { s.Tools[0].Definition.Name = "TOOL-ORCHESTRATOR.search" },
 	}
 	for i, change := range cases {
 		s := testSnapshot()

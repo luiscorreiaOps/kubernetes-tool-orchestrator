@@ -90,6 +90,9 @@ func (b *snapshotBuilder) addTool(t RegisteredTool) error {
 	if len(b.tenants) > orchestrator.MaxTenants || b.tenantTools[t.TenantID] > orchestrator.MaxToolsPerTenant || b.bytes > orchestrator.MaxConfigBytes || !orchestrator.ValidEntry(d.Entry) || !orchestrator.ValidText(t.TenantID, orchestrator.MaxIdentifierBytes) || !orchestrator.ValidText(d.Target, orchestrator.MaxIdentifierBytes) || !orchestrator.ValidText(d.RemoteName, orchestrator.MaxIdentifierBytes) || len(d.SecretRef) > 256 || (d.Effect != "read" && d.Effect != "write") {
 		return fmt.Errorf("tool catalog envelope exceeded")
 	}
+	if orchestrator.ReservedToolName(d.ID) || orchestrator.ReservedToolName(d.Name) {
+		return fmt.Errorf("tool ids and names starting with tool_orchestrator are reserved for native tools")
+	}
 	if _, ok := b.tools[key]; ok {
 		return fmt.Errorf("duplicate scoped tool")
 	}

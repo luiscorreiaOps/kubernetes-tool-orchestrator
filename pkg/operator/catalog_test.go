@@ -212,6 +212,9 @@ func TestCatalogPolicyAndDefinitionValidation(t *testing.T) {
 		func(s *Snapshot) { s.Tools[0].Spec.Version = "" },
 		func(s *Snapshot) { s.Tools = append(s.Tools, s.Tools[0]) },
 		func(s *Snapshot) { s.Tools[0].Spec.InputSchemaJSON = `{"type":"object","$ref":"https://unsafe.test"}` },
+		// The native tool namespace is reserved for ids and names.
+		func(s *Snapshot) { s.Tools[0].Spec.ToolID = "tool_orchestrator_get_vault" },
+		func(s *Snapshot) { s.Tools[0].Spec.Name = "Tool-Orchestrator.Search_Tools" },
 	}
 	for i, change := range changes {
 		snapshot := catalogFixture()

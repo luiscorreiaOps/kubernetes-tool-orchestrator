@@ -100,7 +100,7 @@ func (c *Core) stillAuthorized(ctx context.Context, s Subject, d Definition, cac
 		// The registry is asked directly: c.bindings turns any registry error
 		// into forbidden (right for new calls), but an outage is not a revocation.
 		var e error
-		if fresh, e = c.options.Registry.Bindings(ctx, s); e != nil {
+		if fresh, e = c.registry.Bindings(ctx, s); e != nil {
 			return fail(codeUnavailable, "bindings unavailable; running execution kept")
 		}
 		cache[s] = fresh
