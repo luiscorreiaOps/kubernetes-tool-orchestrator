@@ -24,7 +24,7 @@ identity; do not expose it on a public ingress.
 | `tool_orchestrator_active_executions` | Currently occupied execution slots |
 | `tool_orchestrator_admitted_executions` | Active plus queued work |
 | `tool_orchestrator_execution_capacity` | Configured slot capacity |
-| `tool_orchestrator_audit_events_dropped_total` | Explicitly discarded events from the bounded audit queue |
+| `tool_orchestrator_audit_events_dropped_total` | Explicitly discarded events from the bounded audit queue. At shutdown, KTO first lets in-flight requests finish and delivers queued events for up to 2 seconds; only events a blocked sink cannot take are counted here. |
 | `tool_orchestrator_rate_limited_requests_total{limit}` | Requests rejected with 429 by a rate limit: `actor`, `source`, `identity_concurrency`, `metrics`, or `pulse_report` (no identity labels) |
 | `tool_orchestrator_large_results_total{event}` | Large results `stored`, `evicted`, `read`, and `not_found` (only when `large_results` is enabled) |
 | `tool_orchestrator_large_results_stored` | Large results currently kept on this replica |

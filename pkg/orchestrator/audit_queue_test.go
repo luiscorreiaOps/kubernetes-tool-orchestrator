@@ -9,7 +9,8 @@ import (
 )
 
 func TestAuditQueueBoundsAndShutdownAccounting(t *testing.T) {
-	sink := ObserverFunc(func(Event) {})
+	var delivered []string
+	sink := ObserverFunc(func(e Event) { delivered = append(delivered, e.ToolID) })
 	for _, capacity := range []int{0, MaxAuditQueue + 1} {
 		if _, e := NewAuditQueue(capacity, sink); e == nil {
 			t.Fatal("unbounded queue accepted")
@@ -30,18 +31,22 @@ func TestAuditQueueBoundsAndShutdownAccounting(t *testing.T) {
 	q.Run(ctx)
 	q.Run(ctx)
 	q.Observe(Event{ToolID: "stopped"})
-	if q.Dropped() != 4 || len(q.events) != 0 {
-		t.Fatal("queue/shutdown loss was not counted", q.Dropped())
+	// The queued event is delivered at shutdown; the rest are counted.
+	if q.Dropped() != 3 || len(q.events) != 0 || len(delivered) != 1 || delivered[0] != "first" {
+		t.Fatal("queue/shutdown loss was not counted", q.Dropped(), delivered)
 	}
 	c := fixture(t, nil, func(o *Options) { o.Observer = q })
 	var metrics bytes.Buffer
 	c.Metrics(&metrics)
-	if !strings.Contains(metrics.String(), "tool_orchestrator_audit_events_dropped_total 4") {
+	if !strings.Contains(metrics.String(), "tool_orchestrator_audit_events_dropped_total 3") {
 		t.Fatal("audit loss was hidden")
 	}
 }
 
 func TestBlockedAuditSinkCannotBlockCallsOrShutdown(t *testing.T) {
+	grace := AuditFlushGrace
+	AuditFlushGrace = 50 * time.Millisecond
+	t.Cleanup(func() { AuditFlushGrace = grace })
 	started, release, sinkFinished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	q, e := NewAuditQueue(2, ObserverFunc(func(Event) { close(started); <-release; close(sinkFinished) }))
 	if e != nil {
