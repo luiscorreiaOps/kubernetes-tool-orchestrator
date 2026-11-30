@@ -249,6 +249,13 @@ func TestPurgeAfterRetention(t *testing.T) {
 	if f.explain(ana, id).Error != "not_found" || len(f.journal.items) != 0 {
 		t.Fatal("not purged")
 	}
+	expired := false
+	for _, e := range *f.events {
+		expired = expired || (e.Component == "get_schedule_retention" && e.Outcome == "expired" && e.ScheduleID == id)
+	}
+	if !expired {
+		t.Fatal("expiry not audited")
+	}
 }
 
 func TestHealthAndMetrics(t *testing.T) {

@@ -723,3 +723,79 @@ func TestUpdateStopsInFlightOldVersion(t *testing.T) {
 		t.Fatalf("%+v", event)
 	}
 }
+
+// An update that does not change the time keeps the exact instant, also in
+// the hour a daylight saving change repeats.
+func TestUpdateKeepsTheInstantInARepeatedHour(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	f.clock.set(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC))
+	// 01:30 happens twice in New York on 2026-11-01; this is the second one.
+	id := f.create(ana, orchestrator.ScheduleRequest{Kind: "remind", Text: "x", At: "2026-11-01T01:30:00-05:00", Timezone: "America/New_York"})
+	if v := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "y"}).Schedule; *v.NextRun != "2026-11-01T01:30:00-05:00" {
+		t.Fatal("the run moved to the other 01:30", *v.NextRun)
+	}
+}
+
+// A schedule can still be edited right before it runs, or while its run is
+// being retried, and the new text is what gets delivered.
+func TestUpdateRightBeforeTheRun(t *testing.T) {
+	f := newFixture(t, defaultLimits(), 503)
+	id := f.create(ana, orchestrator.ScheduleRequest{Kind: "remind", Text: "old text"})
+	f.clock.set(time.Date(2026, 12, 7, 14, 59, 50, 0, saoPaulo))
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "newer text"}); !out.OK {
+		t.Fatal(out)
+	}
+	f.clock.set(at(7, 15, 0))
+	f.service.Tick(context.Background()) // 503: retried
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "newest text"}); !out.OK {
+		t.Fatal(out)
+	}
+	// A refused update says the schedule did not change.
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, At: "never"}); !strings.Contains(out.Message, "not changed") {
+		t.Fatal(out)
+	}
+	f.service.Tick(context.Background())
+	if event, _ := f.hub.last(); event.Text != "newest text" {
+		t.Fatal(event.Text)
+	}
+}
+
+// A delivery of a version that was updated meanwhile is kept in the history.
+func TestSupersededDeliveryStaysInHistory(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	id := f.create(ana, orchestrator.ScheduleRequest{Repeat: "daily"})
+	f.clock.set(at(7, 15, 0))
+	old := f.service.records[id].clone()
+	f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "edited while sending"})
+	f.service.finish(context.Background(), old, run{Outcome: delivered, Reason: "ok", Attempts: 1}, f.clock.Now())
+	explained := f.explain(ana, id)
+	runs := *explained.Runs
+	if len(runs) != 1 || runs[0].Occurrence != 0 || runs[0].Outcome != delivered || explained.Schedule.Text != "edited while sending" || *explained.Schedule.NextRun != "2026-12-07T15:00:00-03:00" {
+		t.Fatalf("%+v", explained)
+	}
+}
+
+// Room is made from the caller's own ended schedules first, and every removal
+// of a history is audited.
+func TestEvictionPrefersOwnHistoryAndIsAudited(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	id := func(i int) string { return strings.Repeat("b", 60) + hex4(i) }
+	for i := range maxSchedules {
+		f.service.records[id(i)] = &record{ID: id(i), TenantID: "acme", ActorID: "bruno", Status: statusDone, Ended: int64(10 + i)}
+	}
+	f.service.records[id(500)].ActorID = "ana" // ana's only ended schedule, newer than many of bruno's
+	f.create(ana, orchestrator.ScheduleRequest{})
+	if _, ok := f.service.records[id(500)]; ok {
+		t.Fatal("the caller's own ended schedule should go first")
+	}
+	if _, ok := f.service.records[id(0)]; !ok {
+		t.Fatal("another user's history was removed while the caller had its own")
+	}
+	found := false
+	for _, e := range *f.events {
+		found = found || (e.Component == "get_schedule_retention" && e.Outcome == "evicted" && e.ScheduleID == id(500))
+	}
+	if !found {
+		t.Fatal("eviction not audited")
+	}
+}

@@ -335,16 +335,23 @@ func (s *Service) finish(ctx context.Context, r *record, outcome run, now time.T
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, ok := s.records[r.ID]
-	if !ok || current.Occurrence != r.Occurrence {
+	if !ok {
+		return
+	}
+	if current.Occurrence != r.Occurrence {
+		// The schedule was updated while this version was being delivered:
+		// keep the run in its history, so a delivery is never missing from
+		// it, and leave the new version as it is.
+		next := current.clone()
+		outcome.Occurrence, outcome.Scheduled, outcome.Finished = r.Occurrence, r.Next, now.Unix()
+		next.Runs = keepRuns(append(next.Runs, outcome))
+		s.store(ctx, next, now)
 		return
 	}
 	next := current.clone()
 	at, skipped := following(next, now)
 	outcome.Occurrence, outcome.Scheduled, outcome.Skipped, outcome.Finished = r.Occurrence, r.Next, skipped, now.Unix()
-	next.Runs = append(next.Runs, outcome)
-	if len(next.Runs) > maxRunsKept {
-		next.Runs = next.Runs[len(next.Runs)-maxRunsKept:]
-	}
+	next.Runs = keepRuns(append(next.Runs, outcome))
 	next.Attempts, next.LastReason = 0, ""
 	if next.Status == statusActive {
 		if at == nil {
@@ -354,6 +361,12 @@ func (s *Service) finish(ctx context.Context, r *record, outcome run, now time.T
 		}
 	}
 	s.store(ctx, next, now)
+}
+
+// keepRuns keeps the newest maxRunsKept runs, oldest first.
+func keepRuns(runs []run) []run {
+	slices.SortStableFunc(runs, func(a, b run) int { return cmp.Compare(a.Occurrence, b.Occurrence) })
+	return runs[max(0, len(runs)-maxRunsKept):]
 }
 
 // store saves a dispatch update. When storage refuses it, the schedule is
@@ -368,8 +381,8 @@ func (s *Service) purge(ctx context.Context, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, r := range s.records {
-		if r.Status != statusActive && now.Sub(time.Unix(r.Ended, 0)) > retention {
-			s.forget(ctx, id)
+		if r.Status != statusActive && now.Sub(time.Unix(r.Ended, 0)) > retention && s.forget(ctx, id) {
+			s.retained(r, "expired")
 		}
 	}
 }

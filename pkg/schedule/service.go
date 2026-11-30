@@ -290,7 +290,7 @@ func validText(text string) bool {
 }
 
 func (s *Service) create(ctx context.Context, subject orchestrator.Subject, in orchestrator.ScheduleRequest) (orchestrator.ScheduleResponse, error) {
-	r, refusal := s.prepare(subject, in)
+	r, refusal := s.prepare(subject, in, false)
 	if refusal != nil {
 		return *refusal, nil
 	}
@@ -312,7 +312,9 @@ func (s *Service) create(ctx context.Context, subject orchestrator.Subject, in o
 }
 
 // prepare validates a create request and builds the record it would store.
-func (s *Service) prepare(subject orchestrator.Subject, in orchestrator.ScheduleRequest) (*record, *orchestrator.ScheduleResponse) {
+// keepAt marks an update that keeps the current run time: it is not held to
+// the minimum lead, so a schedule can still be edited right before it runs.
+func (s *Service) prepare(subject orchestrator.Subject, in orchestrator.ScheduleRequest, keepAt bool) (*record, *orchestrator.ScheduleResponse) {
 	refused := func(code, message string) (*record, *orchestrator.ScheduleResponse) {
 		r := refuse(code, message)
 		return nil, &r
@@ -336,7 +338,7 @@ func (s *Service) prepare(subject orchestrator.Subject, in orchestrator.Schedule
 		return refused("invalid_timezone", "timezone must be an IANA name such as America/Sao_Paulo")
 	}
 	r := &record{TenantID: subject.TenantID, ActorID: subject.ActorID, AgentID: subject.AgentID, SessionID: subject.SessionID, Kind: in.Kind, Text: in.Text, Plan: plan, Timezone: zoneName, Repeat: cmp.Or(in.Repeat, repeatNone), Status: statusActive}
-	if refusal = s.checkTimes(r, in, zone, s.now()); refusal != nil {
+	if refusal = s.checkTimes(r, in, zone, s.now(), keepAt); refusal != nil {
 		return nil, refusal
 	}
 	if in.TaskPlan != nil {
@@ -369,7 +371,7 @@ func (s *Service) admit(ctx context.Context, subject orchestrator.Subject, r, re
 		refusal = refuse("limit_reached", "your schedules use all of your storage; cancel one or schedule a smaller plan")
 	default:
 		for len(s.records) >= maxSchedules || total+need > maxStoredBytes {
-			freed, ok := s.evictOldestEnded(ctx)
+			freed, ok := s.evictOldestEnded(ctx, subject)
 			if !ok {
 				refusal = refuse("capacity_reached", "the schedule service is full; try again later")
 				return &refusal
@@ -394,19 +396,23 @@ func (s *Service) update(ctx context.Context, subject orchestrator.Subject, in o
 	if in == (orchestrator.ScheduleRequest{Action: in.Action, ScheduleID: in.ScheduleID}) {
 		return refuse("invalid_arguments", "update needs at least one of kind, text, at, timezone, repeat, until or task_plan"), nil
 	}
-	merged, refusal := mergeUpdate(current, in)
+	unchanged := func(refusal *orchestrator.ScheduleResponse) orchestrator.ScheduleResponse {
+		refusal.Message += ". The schedule was not changed and still runs as before."
+		return *refusal
+	}
+	merged, keepAt, refusal := mergeUpdate(current, in)
 	if refusal != nil {
-		return *refusal, nil
+		return unchanged(refusal), nil
 	}
 	owner := subject
 	owner.AgentID, owner.SessionID = current.AgentID, current.SessionID
-	next, refusal := s.prepare(owner, merged)
+	next, refusal := s.prepare(owner, merged, keepAt)
 	if refusal != nil {
-		return *refusal, nil
+		return unchanged(refusal), nil
 	}
 	next.ID, next.Created, next.Runs, next.Occurrence = current.ID, current.Created, slices.Clone(current.Runs), current.Occurrence+1
 	if refusal = s.admit(ctx, subject, next, current); refusal != nil {
-		return *refusal, nil
+		return unchanged(refusal), nil
 	}
 	if e := s.save(ctx, next); e != nil {
 		return orchestrator.ScheduleResponse{}, e
@@ -414,10 +420,12 @@ func (s *Service) update(ctx context.Context, subject orchestrator.Subject, in o
 	return orchestrator.ScheduleResponse{OK: true, Message: "schedule updated", Schedule: s.view(next)}, nil
 }
 
-// mergeUpdate fills the fields an update leaves out from the current record.
-// A new time zone without a new time keeps the wall-clock time; a plan is
+// mergeUpdate fills the fields an update leaves out from the current record
+// and reports whether the run time is kept. Without a new time or zone the
+// exact instant is kept (also in an hour repeated by a daylight saving
+// change); a new zone without a new time keeps the wall-clock time. A plan is
 // kept only while the kind stays task.
-func mergeUpdate(r *record, in orchestrator.ScheduleRequest) (orchestrator.ScheduleRequest, *orchestrator.ScheduleResponse) {
+func mergeUpdate(r *record, in orchestrator.ScheduleRequest) (orchestrator.ScheduleRequest, bool, *orchestrator.ScheduleResponse) {
 	merged := in
 	merged.Action, merged.ScheduleID = orchestrator.ScheduleCreate, ""
 	merged.Kind = cmp.Or(in.Kind, r.Kind)
@@ -425,7 +433,11 @@ func mergeUpdate(r *record, in orchestrator.ScheduleRequest) (orchestrator.Sched
 	merged.Timezone = cmp.Or(in.Timezone, r.Timezone)
 	merged.Repeat = cmp.Or(in.Repeat, r.Repeat)
 	zone, _ := LoadZone(r.Timezone)
-	if in.At == "" {
+	keepAt := in.At == "" && merged.Timezone == r.Timezone
+	switch {
+	case keepAt:
+		merged.At = time.Unix(r.Next, 0).In(zone).Format(time.RFC3339)
+	case in.At == "":
 		merged.At = time.Unix(r.Next, 0).In(zone).Format("2006-01-02T15:04:05")
 	}
 	if in.Until == "" && merged.Repeat != repeatNone && r.Repeat != repeatNone {
@@ -435,11 +447,11 @@ func mergeUpdate(r *record, in orchestrator.ScheduleRequest) (orchestrator.Sched
 		var plan orchestrator.TaskPlan
 		if json.Unmarshal(r.Plan, &plan) != nil {
 			refusal := refuse("invalid_task_plan", "the stored task plan cannot be reused; send task_plan")
-			return merged, &refusal
+			return merged, keepAt, &refusal
 		}
 		merged.TaskPlan = &plan
 	}
-	return merged, nil
+	return merged, keepAt, nil
 }
 
 // checkKind validates kind and its plan, and returns the plan to store.
@@ -471,7 +483,7 @@ func (s *Service) checkKind(in orchestrator.ScheduleRequest) (*orchestrator.Sche
 	return &r, nil
 }
 
-func (s *Service) checkTimes(r *record, in orchestrator.ScheduleRequest, zone *time.Location, now time.Time) *orchestrator.ScheduleResponse {
+func (s *Service) checkTimes(r *record, in orchestrator.ScheduleRequest, zone *time.Location, now time.Time, keepAt bool) *orchestrator.ScheduleResponse {
 	fail := func(code, message string) *orchestrator.ScheduleResponse {
 		r := refuse(code, message)
 		return &r
@@ -484,7 +496,7 @@ func (s *Service) checkTimes(r *record, in orchestrator.ScheduleRequest, zone *t
 	if !ok {
 		return fail("invalid_at", "at must be an ISO 8601 date and time, for example 2026-12-08T15:00")
 	}
-	if first.Before(now.Add(minLead)) || first.After(horizon) {
+	if (!keepAt && first.Before(now.Add(minLead))) || first.After(horizon) {
 		return fail("invalid_at", fmt.Sprintf("at must be between %d seconds and %d days from now", int(minLead.Seconds()), int(s.limits.Horizon.Hours()/24)))
 	}
 	if r.Repeat == "weekdays" && weekend(first) {
@@ -507,20 +519,38 @@ func (s *Service) checkTimes(r *record, in orchestrator.ScheduleRequest, zone *t
 	return nil
 }
 
-// evictOldestEnded forgets the oldest ended schedule to make room and
-// returns the bytes it freed.
-func (s *Service) evictOldestEnded(ctx context.Context) (int, bool) {
-	var oldest *record
+// evictOldestEnded forgets an ended schedule to make room and returns the
+// bytes it freed: the caller's own oldest ended schedule first, otherwise the
+// oldest ended schedule of any user. Active schedules are never evicted, and
+// every eviction is audited, so a missing history is always explained.
+func (s *Service) evictOldestEnded(ctx context.Context, subject orchestrator.Subject) (int, bool) {
+	var own, oldestOfAll *record
 	for _, r := range s.records {
-		if r.Status != statusActive && (oldest == nil || r.Ended < oldest.Ended) {
-			oldest = r
+		if r.Status == statusActive {
+			continue
+		}
+		if r.owner(subject) && (own == nil || r.Ended < own.Ended) {
+			own = r
+		}
+		if oldestOfAll == nil || r.Ended < oldestOfAll.Ended {
+			oldestOfAll = r
 		}
 	}
+	oldest := cmp.Or(own, oldestOfAll)
 	if oldest == nil {
 		return 0, false
 	}
 	freed := s.footprint(oldest)
-	return freed, s.forget(ctx, oldest.ID)
+	if !s.forget(ctx, oldest.ID) {
+		return 0, false
+	}
+	s.retained(oldest, "evicted")
+	return freed, true
+}
+
+// retained audits that an ended schedule and its run history were removed.
+func (s *Service) retained(r *record, outcome string) {
+	s.observe(orchestrator.Event{Component: "get_schedule_retention", Timestamp: s.now().UTC(), TenantID: orchestrator.AuditID(r.TenantID), ActorID: orchestrator.AuditID(r.ActorID), AgentID: orchestrator.AuditID(r.AgentID), SessionID: orchestrator.AuditID(r.SessionID), ToolID: orchestrator.GetScheduleToolName, Operation: "forget", Outcome: outcome, ScheduleID: r.ID, ResourceCount: len(r.Runs)})
 }
 
 // identical returns the caller's active schedule equal to r, if any.

@@ -75,7 +75,9 @@ One tool, `tool_orchestrator_get_schedule`, with an `action`:
 | `explain` | `schedule_id` | The schedule, its current state and its last 20 runs, each with `outcome`, a fixed `reason` and an `explanation` |
 
 `at` and `until` are ISO 8601. Without an offset they are read in `timezone`
-(default: the coordinator's `timezone`). Daily, weekdays and weekly runs keep
+(default: the coordinator's `timezone`); a local time that a daylight saving
+change repeats means its first occurrence, so send an offset (for example
+`2026-11-01T01:30:00-05:00`) to pick the second. Daily, weekdays and weekly runs keep
 the wall-clock time across daylight saving changes; hourly runs are 3600 s
 apart. A refusal is a normal answer the model can act on, for example
 `{"ok": false, "error": "invalid_at", "message": "at must be between 30 seconds and 90 days from now"}`.
@@ -83,10 +85,15 @@ apart. A refusal is a normal answer the model can act on, for example
 (times, quotas, secrets and, with a new `task_plan`, the caller's current
 permissions), and a refused update leaves the schedule exactly as it was. It
 keeps the `schedule_id`, the original agent and chat and the run history.
-Fields left out keep their values; a new `timezone` without a new `at` keeps
-the wall-clock time; a plan is kept while the kind stays `task`. The update
-starts a new occurrence, so a delivery of the previous version that is in
-flight is not sent. Only the owner can update an active schedule; another
+Fields left out keep their values. Without a new `at` or `timezone` the exact
+run instant is kept, also in the hour a daylight saving change repeats, and
+the schedule can be edited right before its run or while the run is being
+retried (the new content is what gets delivered). A new `timezone` without a
+new `at` keeps the wall-clock time. A plan is kept while the kind stays
+`task`. The update starts a new occurrence, so a delivery of the previous
+version is not sent once the update is stored; one already on the wire is
+still recorded in the history. A refused update says that the schedule was
+not changed. Only the owner can update an active schedule; another
 user's id gets `not_found`. Creating a schedule identical to
 one of the caller's active schedules that has not run yet (same agent, chat,
 kind, text, plan, time and repeat) returns the existing one, so a create
@@ -173,9 +180,12 @@ carry `environment`. Coordinator metrics:
   20 runs of history per schedule. Storage quotas count bytes and reserve, for
   every active schedule, the room its run history and a cancel need: 1 MiB per
   user and 12 MiB in total (the journal holds 16 MiB and 4,096 records). Task
-  plans are limited to 32 KiB. When the store is full the oldest ended schedule
-  is evicted first, never an active one; ended schedules are forgotten after 30
-  days.
+  plans are limited to 32 KiB. When the store is full, ended schedules make
+  room, never active ones: the caller's own oldest ended schedule first, then
+  the oldest ended schedule of any user. Ended schedules are forgotten after 30
+  days. Every removal is audited (`get_schedule_retention`, outcome `evicted`
+  or `expired`, with the schedule id and the number of runs it held), so the
+  `explain` history is a convenience and the audit log is the record.
 - **Cancellation wins.** A run is checked again right before it is sent: a
   schedule canceled after the tick picked it up is not delivered, and one
   canceled while its run is being delivered stays canceled.
