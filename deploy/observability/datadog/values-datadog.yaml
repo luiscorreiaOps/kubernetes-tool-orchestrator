@@ -1,17 +1,26 @@
 # Helm values that let the Datadog Agent collect KTO metrics, logs and traces.
 # Merge them with your values: helm upgrade ... -f values.yaml -f values-datadog.yaml
-# Replace <env>, <namespace> and the Secret names. See docs/operations/datadog.md.
+# Replace <env>, <version>, <namespace>, <datadog-namespace> and <node-cidr>.
+# See docs/operations/dashboards.md.
 
 # Unified service tagging: every metric, log and trace gets env, service, version.
 podLabels:
   tags.datadoghq.com/env: <env>
   tags.datadoghq.com/service: kto
-  tags.datadoghq.com/version: "1.0.0"
+  tags.datadoghq.com/version: "<version>"
+
+# The node's Datadog Agent receives the traces (OTLP 4318), like other
+# workloads that use DD_AGENT_HOST.
+env:
+  - name: DD_AGENT_HOST
+    valueFrom:
+      fieldRef: {fieldPath: status.hostIP}
 
 podAnnotations:
   # Metrics: the Agent scrapes /metrics with the metrics token. The token is
   # read by the Agent's secret backend from a Kubernetes Secret, never written
-  # here. Counters become kto.<name>.count; histograms become distributions.
+  # here. Counters become kto.<name>.count; histograms become distributions;
+  # the Pulse resource kind becomes a tag (models are kind llm or provider).
   ad.datadoghq.com/api.checks: |
     {"openmetrics": {"init_config": {}, "instances": [{
       "openmetrics_endpoint": "http://%%host%%:8080/metrics",
@@ -22,7 +31,8 @@ podAnnotations:
       "share_labels": {"pulse_resource_info": {"match": ["resource"], "labels": ["kind"]}},
       "headers": {"Authorization": "Bearer ENC[k8s_secret@<namespace>/kto-metrics/token]"}
     }]}}
-  # Logs: audit events are JSON lines on standard output.
+  # Logs: audit events are JSON lines on standard output, each with a level
+  # (INFO, WARN, ERROR), so Agent filters on the level keep them.
   ad.datadoghq.com/api.logs: '[{"source": "kto", "service": "kto"}]'
 
 common:
@@ -30,19 +40,31 @@ common:
     # /metrics answers only with this token (24-256 bytes). Add the entry
     # `metrics-token` to the credentials Secret (same value as kto-metrics/token).
     metrics_token_file: /var/run/tool-orchestrator/metrics-token
-    # Traces: one span per execution and native tool call, to the Agent's OTLP
-    # receiver (enable otlp.receiver.protocols.http in the Agent).
+    # Traces: one span per execution and native tool call, to the node's Agent
+    # (enable otlp.receiver.protocols.http in the Agent). The host comes from
+    # DD_AGENT_HOST at startup.
     otlp:
-      endpoint: http://datadog-agent.datadog.svc:4318/v1/traces
+      endpoint: http://localhost:4318/v1/traces
+      endpoint_host_env: DD_AGENT_HOST
       allow_http: true
       service_name: kto
+    # Logs: dd.service, dd.env, dd.version, dd.trace_id and dd.span_id on
+    # every audit line, so Datadog links logs and traces.
+    datadog_logs:
+      service: kto
+      version: "<version>"
 
 # The GetSchedule coordinator exposes its own metrics (active schedules,
-# deliveries). Its container is named "schedule".
+# deliveries, store usage). Its container is named "schedule".
 schedules:
   podLabels:
     tags.datadoghq.com/env: <env>
     tags.datadoghq.com/service: kto
+    tags.datadoghq.com/version: "<version>"
+  env:
+    - name: DD_AGENT_HOST
+      valueFrom:
+        fieldRef: {fieldPath: status.hostIP}
   podAnnotations:
     ad.datadoghq.com/schedule.checks: |
       {"openmetrics": {"init_config": {}, "instances": [{
@@ -58,19 +80,23 @@ schedules:
     ingress:
       - from:
           - namespaceSelector:
-              matchLabels: {kubernetes.io/metadata.name: datadog}
+              matchLabels: {kubernetes.io/metadata.name: <datadog-namespace>}
         ports: [{protocol: TCP, port: 8080}]
+    egress:
+      - to:
+          - ipBlock: {cidr: <node-cidr>}
+        ports: [{protocol: TCP, port: 4318}]
 
-# Let the Agent reach /metrics, and the API send spans to the Agent, through
-# the chart's NetworkPolicy (the Agent runs in the "datadog" namespace here).
+# Let the Agent (in <datadog-namespace>, for example datadog-operator) reach
+# /metrics, and the API send spans to the Agent on its node (<node-cidr> is the
+# nodes' address range).
 networkPolicy:
   ingress:
     - from:
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: datadog}
+            matchLabels: {kubernetes.io/metadata.name: <datadog-namespace>}
       ports: [{protocol: TCP, port: 8080}]
   egress:
     - to:
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: datadog}
+        - ipBlock: {cidr: <node-cidr>}
       ports: [{protocol: TCP, port: 4318}]

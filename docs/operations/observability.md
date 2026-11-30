@@ -74,6 +74,14 @@ data out of tool IDs, target aliases and resource ids. See
 [Pulse](../features/pulse.md). These metrics cover core execution attempts;
 HTTP rejection and node resource telemetry need ingress/cluster metrics as well.
 
+Every audit line carries a `level`: `INFO` for successes, `WARN` for correct
+refusals and caller errors, `ERROR` for failures of KTO or a dependency.
+`datadog_logs` (`{"service": "kto", "version": "1.4.0"}`) adds `dd.service`,
+`dd.env`, `dd.version`, `dd.trace_id` and `dd.span_id` (the low 64 bits of the
+trace and span ids, in decimal) so Datadog links logs and traces. With an agent
+on each node, `otlp.endpoint_host_env` (for example `DD_AGENT_HOST`, set from
+`status.hostIP`) replaces the endpoint's host at startup.
+
 Every endpoint is measured: `tool_orchestrator_http_requests_total{route,code}`
 (code is the status class `2xx`…`5xx`) and
 `tool_orchestrator_http_request_duration_seconds{route}`. `route` is one of

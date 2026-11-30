@@ -120,7 +120,15 @@ type Policy interface {
 type Event struct {
 	// Environment is the operator-configured deployment environment (for
 	// example dev, hml or prd), stamped on every event by the audit sink.
-	Environment         string    `json:"environment,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	// Level is INFO, WARN or ERROR from the outcome (see AuditLevel).
+	Level string `json:"level,omitempty"`
+	// DD* correlate the event with traces in Datadog (datadog_logs, opt-in).
+	DDService           string    `json:"dd.service,omitempty"`
+	DDEnv               string    `json:"dd.env,omitempty"`
+	DDVersion           string    `json:"dd.version,omitempty"`
+	DDTraceID           string    `json:"dd.trace_id,omitempty"`
+	DDSpanID            string    `json:"dd.span_id,omitempty"`
 	FeatureFlagRevision string    `json:"feature_flag_revision,omitempty"`
 	BatchID             string    `json:"batch_id,omitempty"`
 	TraceID             string    `json:"trace_id,omitempty"`
