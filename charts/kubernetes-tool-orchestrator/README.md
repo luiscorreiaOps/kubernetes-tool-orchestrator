@@ -178,7 +178,10 @@ catalog:
 
 `networkPolicy.enabled` (default true) gives every component a policy that
 denies all traffic except: DNS to `kube-dns` (`networkPolicy.dns`), calls
-between this release's components, and the proxy when `proxy.cidr` is set.
+between this release's components, the proxy when `proxy.cidr` is set,
+API-to-API traffic on the peer port (`large_results.peer_port`, default 8443,
+mTLS) when `config.large_results.peer_service` is set or `existingConfigMap`
+is used, and the Kubernetes API server with `catalog.enabled`.
 Add the rest per component: the runtime's ingress, identity and catalog
 providers, tool targets, the Kubernetes API for the CLI controller. Policies
 take effect only when the cluster's network plugin enforces them.
@@ -199,7 +202,7 @@ take effect only when the cluster's network plugin enforces them.
 | `networkPolicy.*` | enabled, DNS allowed | See above. |
 | `internet.*` | disabled | `enabled`, `blockedDomains`, `config`, `credentials`, `replicaCount`, `autoscaling` (1-3), `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `cli.*` | disabled | `enabled`, `backend`, `config`, `session`, `workspace`, `admission.install`, `credentials`, `replicaCount`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
-| `catalog.*` | disabled | `enabled`, `namespace`, `tenantId`, `refreshSeconds`, `tokenExpirationSeconds`, `apiServer` (`cidr`, `port`); see the Kubernetes catalog above. |
+| `catalog.*` | disabled | `enabled`, `namespace`, `tenantId`, `refreshSeconds`, `fetchTimeoutSeconds` (20, 5–60), `tokenExpirationSeconds`, `apiServer` (`cidr`, `port`); see the Kubernetes catalog above. |
 | `durable.*` | disabled | `enabled`, `inboxKeySecret`, `storage` (`size`, `storageClassName`, `accessMode`), `config`, `credentials`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `imagePullSecrets` | | Standard pod settings. |
 

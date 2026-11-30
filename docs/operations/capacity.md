@@ -191,7 +191,7 @@ the stated range. "Per replica" bounds multiply with the replica count.
 | Durable inbox (`durable_inbox`) | capacity required | 4,096 records; retention 10–3,600 s; journal 16 MiB | per replica | 429 |
 | Durable inbox per actor | 128 records, 8 pending | same | per actor, per replica | 429 |
 | Internet worker concurrency | required | 32 | per replica | 429 `overloaded` |
-| Internet requests per actor (`requests_per_minute`) | required in the policy (lowest across the delegation chain) | 60/min; 1,024 tracked actors | per actor, per replica | 429 `overloaded` |
+| Internet requests per actor (`requests_per_minute`) | required in the policy (lowest across the delegation chain) | 60/min; 1,024 tracked actors | per actor, per replica; counted before the guardrail call, and cached reads and a Brave fallback each count | 429 `overloaded` |
 | Internet page read / text / cache | 512 KiB / 32 KiB / 128 entries, 1 MiB | same | per request / per replica | Truncated / evicted |
 | Pulse resources / groups / samples / history | — | 64 / 32 / 512 / 32 | per replica | Startup error / ring overwrites oldest |
 | Pulse reports per actor (`pulse.report_limits`) | 32 samples/s, burst 128 | 128/s, burst 512 | per tenant+actor, per replica | 429 `overloaded` with `Retry-After` |

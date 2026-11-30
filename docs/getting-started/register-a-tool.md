@@ -179,7 +179,8 @@ network egress:
   runs the API as `tool-orchestrator-catalog-reader` (the account
   `deploy/operator` binds to its list-only Role) with the same projected token,
   and adds a NetworkPolicy to the API server whose documentation address
-  `192.0.2.1/32` you replace with the endpoints of the `kubernetes` Service.
+  `192.0.2.1/32` and port 443 you replace with the endpoints of the
+  `kubernetes` Service and their port (often 6443).
   Put the `registry` above in `tool-orchestrator-api-config`.
 
 Keep the registry of other components (Internet worker, CLI controller,

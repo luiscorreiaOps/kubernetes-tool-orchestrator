@@ -56,7 +56,6 @@ sequenceDiagram
 | `peer_service` | none | | Headless Service of the API replicas and the DNS identity verified by mTLS. |
 | `peer_port` | 8443 | | Dedicated HTTPS port on each replica, distinct from the API port. |
 | `peer_tls` | none | required with a peer service | Mounted CA, certificate and key. Certificates need the peer service DNS SAN and both server and client authentication usages. Use a CA dedicated to the peers. |
-| `peer_port` | 8080 | | Port used between replicas. |
 
 It applies to HTTP, MCP, and forwarded CLI targets in `tool-api` mode. Without
 `large_results`, the previous behavior stays: results above 64 KiB are rejected.
@@ -126,9 +125,12 @@ again from `next_offset` until a page reports `complete: true`.
   by delegation ancestors of a sub-task. Every page rechecks the current tool
   binding, route, version and flags for the original execution chain. Denied
   callers receive the same response as for an expired reference.
-- Secrets, personal data patterns, and the call's credential are masked before
-  the result is kept. Masking scans overlapping windows, so a value that crosses
-  a window boundary is still redacted.
+- Before the result is kept it is masked as inline results are: sensitive
+  fields by name (also inside a JSON document carried in a string, such as an
+  MCP `content[].text`), secret and personal-data patterns, and the call's
+  credential, except the categories `result_reveal` allows for the tool.
+  Masking scans overlapping windows, so a value that crosses a window boundary
+  is still redacted.
 - Masking uses the RE2 engine (same syntax and match semantics as Go's
   `regexp`) and runs at about 30 MB/s per core: about 0.15 s for 4 MiB and
   0.6 s for 16 MiB. At most 4 results are masked at once per replica; a call
@@ -143,7 +145,8 @@ again from `next_offset` until a page reports `complete: true`.
   validates the runtime bearer again. Mount the TLS files, allow replica-to-replica
   traffic on the peer port, and restart replicas after certificate rotation.
   The Helm chart adds these network rules when the peer service is declared in
-  its values. For an external ConfigMap, supply equivalent NetworkPolicy rules
-  and keep the headless Service port aligned with `peer_port`.
+  its values, and always with `existingConfigMap` (it cannot read that
+  ConfigMap); keep the chart's peer port aligned with `peer_port`. With
+  kustomize, add equivalent NetworkPolicy rules yourself.
 - Memory is bounded by `total_bytes`, `actor_bytes`, and `entries`; a restarted
   replica loses its results and the model is told to run the tool again.
