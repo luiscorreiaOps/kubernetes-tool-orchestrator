@@ -204,6 +204,15 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if schedules.service != nil {
 		metricComponents = append(metricComponents, schedules.service)
 	}
+	standards, e := configuredStandards(c)
+	if e != nil {
+		return nil, e
+	}
+	var standardsPort orchestrator.Standards
+	if standards != nil {
+		standardsPort = standards
+		metricComponents = append(metricComponents, standards)
+	}
 	pulseRegistry, e := configuredPulse(c)
 	if e != nil {
 		return nil, e
@@ -223,7 +232,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if c.AuditRequiredFor != "" && c.AuditRequiredFor != "all" && (c.AuditRequiredFor != "write" || !c.AuditRequired) {
 		return nil, fmt.Errorf(`audit_required_for must be "all" or "write", with audit_required`)
 	}
-	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, Secrets: secretBroker, Schedules: schedules.backend, ScheduleAgents: schedules.agents, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, Secrets: secretBroker, Schedules: schedules.backend, ScheduleAgents: schedules.agents, Standards: standardsPort, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		if closer, ok := toolFlagSource.(interface{ Close() }); ok {
 			closer.Close()

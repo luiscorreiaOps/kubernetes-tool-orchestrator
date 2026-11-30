@@ -1,0 +1,12 @@
+# Company rules that linters do not cover. Replace with your own.
+rules:
+  - id: use-design-system-button
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Use the design system <Button> from @company/ui instead of a raw <button>.
+    pattern: <button ...>...</button>
+  - id: http-through-api-client
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Call HTTP APIs through apiClient from @company/api, not fetch.
+    pattern: fetch(...)

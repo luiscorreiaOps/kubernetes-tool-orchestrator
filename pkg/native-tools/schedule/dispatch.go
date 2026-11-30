@@ -291,7 +291,7 @@ func (s *Service) deliver(ctx context.Context, r *record, name, reason string) (
 }
 
 func (s *Service) audit(r *record, operation, outcome, reason string) {
-	s.observe(orchestrator.Event{Component: "get_schedule_delivery", Timestamp: s.now().UTC(), TenantID: orchestrator.AuditID(r.TenantID), ActorID: orchestrator.AuditID(r.ActorID), AgentID: orchestrator.AuditID(r.AgentID), SessionID: orchestrator.AuditID(r.SessionID), ToolID: orchestrator.GetScheduleToolName, Operation: operation, Outcome: outcome, ErrorReason: reason, ScheduleID: r.ID, ResourceCount: r.Occurrence})
+	s.observe(orchestrator.Event{Component: orchestrator.ScheduleDeliveryComponent, Timestamp: s.now().UTC(), TenantID: orchestrator.AuditID(r.TenantID), ActorID: orchestrator.AuditID(r.ActorID), AgentID: orchestrator.AuditID(r.AgentID), SessionID: orchestrator.AuditID(r.SessionID), ToolID: orchestrator.GetScheduleToolName, Operation: operation, Outcome: outcome, ErrorReason: reason, ScheduleID: r.ID, ResourceCount: r.Occurrence})
 }
 
 // process handles one due run. Late runs are never executed: the user is

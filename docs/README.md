@@ -48,6 +48,7 @@ Pages marked 🛠️ describe a tool the model calls.
 - 🛠️ [Pulse: health of models, MCP servers, and tools](features/pulse.md)
 - 🛠️ [GetVault: secret use without secret disclosure](features/get-vault.md)
 - 🛠️ [GetSchedule: reminders, scheduled instructions and scheduled task plans](features/get-schedule.md)
+- 🛠️ [GetStandard: generated code that follows the company standard](features/get-standard.md)
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
 - [Tool availability flags, rollout and operator history](features/tool-flags.md)

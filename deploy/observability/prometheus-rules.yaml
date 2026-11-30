@@ -118,6 +118,25 @@ spec:
           annotations:
             summary: Durable coordinator journal writes or deletes are failing.
             description: The durable coordinator on {{ $labels.pod }} reports storage failures. Check the volume and node filesystem metrics.
+        - alert: ToolOrchestratorScheduleDeliveriesFailing
+          expr: |
+            sum by (namespace) (increase(tool_orchestrator_schedule_deliveries_total{outcome=~"retry|missed"}[15m])) > 0
+            and
+            sum by (namespace) (increase(tool_orchestrator_schedule_deliveries_total{outcome="delivered"}[15m])) == 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: GetSchedule deliveries to the agent runtime are failing.
+            description: The schedule coordinator in {{ $labels.namespace }} retries or misses runs and delivers none. Check the agent runtime endpoint (hub.url), its key and the coordinator's egress. schedule explain tells users why their runs were missed.
+        - alert: ToolOrchestratorStandardValidatorErrors
+          expr: sum by (namespace) (increase(tool_orchestrator_standard_checks_total{result="error"}[10m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: The GetStandard validator is failing.
+            description: Checks in {{ $labels.namespace }} end in errors. Guarded tools are refused while the validator cannot answer. Check the validator pods, their token and the profile rules (a missing rules file answers 500).
     - name: tool-orchestrator.pulse
       rules:
         - alert: ToolOrchestratorPulseResourceOffline

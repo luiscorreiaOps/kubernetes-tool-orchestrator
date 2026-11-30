@@ -11,9 +11,11 @@ off unless its configuration block is set.
 | `tool_orchestrator_get_vault` | [GetVault](../../docs/features/get-vault.md) | `secrets` | `orchestrator/get_vault.go` | [`secrets/`](secrets) |
 | `tool_orchestrator_get_schedule` | [GetSchedule](../../docs/features/get-schedule.md) | `schedules` | `orchestrator/get_schedule.go` | [`schedule/`](schedule) |
 | `tool_orchestrator_pulse` | [Pulse](../../docs/features/pulse.md) | `pulse` | `orchestrator/pulse_http.go` | [`pulse/`](pulse) |
+| `tool_orchestrator_get_standard` | [GetStandard](../../docs/features/get-standard.md) | `standards` | `orchestrator/get_standard.go` | [`standard/`](standard) |
 
 The model-facing side (tool definition, arguments, authorization and audit)
 lives in the core because it uses the verified subject and the core's checks.
 The engine in this folder holds what the feature needs on its own: backends
 and handles for GetVault, the encrypted journal and delivery for GetSchedule,
-health state and probes for Pulse.
+health state and probes for Pulse, profiles, guarded content and the
+validator client for GetStandard.

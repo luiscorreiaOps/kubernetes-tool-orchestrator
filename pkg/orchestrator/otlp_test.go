@@ -212,3 +212,44 @@ func TestOTLPResourceCarriesTheEnvironment(t *testing.T) {
 		t.Fatal("environment validation")
 	}
 }
+
+// GetSchedule and GetStandard events become spans with their own names and
+// attributes; a refusal or a check with violations is not a KTO failure.
+func TestOTLPSpansForNativeTools(t *testing.T) {
+	collector := &otlpCollector{status: 200}
+	server := httptest.NewServer(collector)
+	defer server.Close()
+	x, err := NewOTLPExporter(OTLPConfig{Endpoint: server.URL, AllowHTTP: true}, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	x.Observe(Event{Component: scheduleComponent, Operation: "create", Timestamp: now, Outcome: "refused", ScheduleID: "sch"})
+	x.Observe(Event{Component: ScheduleDeliveryComponent, Operation: "schedule.due", Timestamp: now, Outcome: "retry", ResourceCount: 3})
+	x.Observe(Event{Component: standardComponent, Operation: "enforce", Timestamp: now, Outcome: "violations", Resource: "frontend", ResourceCount: 2})
+	x.Observe(Event{Component: standardComponent, Operation: "check", Timestamp: now, Outcome: "unavailable"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	x.Run(ctx)
+	spans := spansOf(collector.payloads[0])
+	want := []struct {
+		name, attribute string
+		status          float64
+	}{
+		{"kto.get_schedule.create", `"kto.schedule_id","value":{"stringValue":"sch"}`, otlpStatusOK},
+		{"kto.get_schedule.delivery", `"kto.occurrence","value":{"intValue":"3"}`, otlpStatusError},
+		{"kto.get_standard.enforce", `"kto.violations","value":{"intValue":"2"}`, otlpStatusOK},
+		{"kto.get_standard.check", `"kto.violations","value":{"intValue":"0"}`, otlpStatusError},
+	}
+	for i, w := range want {
+		span := spans[i].(map[string]any)
+		encoded, _ := json.Marshal(span["attributes"])
+		if span["name"] != w.name || span["status"].(map[string]any)["code"] != w.status || !strings.Contains(string(encoded), w.attribute) {
+			t.Fatal(i, span["name"], string(encoded))
+		}
+	}
+	encoded, _ := json.Marshal(spans[2].(map[string]any)["attributes"])
+	if !strings.Contains(string(encoded), `"kto.profile","value":{"stringValue":"frontend"}`) {
+		t.Fatal(string(encoded))
+	}
+}

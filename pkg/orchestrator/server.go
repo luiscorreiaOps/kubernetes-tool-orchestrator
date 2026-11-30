@@ -283,6 +283,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.getVault(w, r, subject)
 	case scheduleRoute:
 		e = s.getSchedule(w, r, subject)
+	case standardRoute:
+		e = s.getStandard(w, r, subject)
 	case "/v1/execute-batch/events":
 		s.executeBatchEvents(w, r, subject)
 		return
@@ -504,6 +506,13 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 		out, e = s.Core.Execute(ctx, subject, a)
 	case "tool_orchestrator_read_result":
 		out, e = s.rpcReadResult(r, subject, p.Arguments)
+	case GetStandardToolName:
+		var a StandardRequest
+		if !strictJSON(p.Arguments, &a) {
+			e = fail(codeInvalidArguments, "invalid get_standard arguments")
+			break
+		}
+		out, e = s.Core.GetStandard(ctx, subject, a)
 	case GetScheduleToolName:
 		var a ScheduleRequest
 		if !strictJSON(p.Arguments, &a) {
@@ -545,6 +554,9 @@ func (s *Server) modelTools() []Discovered {
 	}
 	if s.Core.SchedulesEnabled() {
 		tools = append(tools, GetScheduleTool())
+	}
+	if s.Core.StandardsEnabled() {
+		tools = append(tools, GetStandardTool())
 	}
 	return tools
 }

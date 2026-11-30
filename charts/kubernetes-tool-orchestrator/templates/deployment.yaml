@@ -85,6 +85,10 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/tool-orchestrator, readOnly: true}
             - {name: credentials, mountPath: /var/run/tool-orchestrator, readOnly: true}
+            {{- if .Values.standards.enabled }}
+            # GetStandard: the token the validator requires.
+            - {name: standards-token, mountPath: /var/run/kto-standards, readOnly: true}
+            {{- end }}
             {{- if .Values.schedules.enabled }}
             # GetSchedule: the service token only, never the signing keys.
             - {name: schedule-token, mountPath: /var/run/kto-schedule, readOnly: true}
@@ -101,6 +105,15 @@ spec:
             secretName: {{ $secret }}
             optional: false
             defaultMode: 288
+        {{- if .Values.standards.enabled }}
+        - name: standards-token
+          secret:
+            secretName: {{ required "standards.tokenSecret is required: a Secret with a token entry" .Values.standards.tokenSecret }}
+            optional: false
+            defaultMode: 288
+            items:
+              - {key: token, path: token}
+        {{- end }}
         {{- if .Values.schedules.enabled }}
         - name: schedule-token
           secret:
