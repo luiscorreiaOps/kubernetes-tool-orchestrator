@@ -225,6 +225,7 @@ func validJSONStream(r io.Reader) bool {
 // so the published text is exactly what maskLargeResult returns for the whole
 // result. Raw bytes are kept only from the first unpublished one.
 type streamMasker struct {
+	structural protection.StructuralMasker
 	credential string
 	emit       func(string) bool
 	raw        []byte
@@ -234,7 +235,7 @@ type streamMasker struct {
 }
 
 func (m *streamMasker) feed(data []byte, final bool) bool {
-	m.raw = append(m.raw, data...)
+	m.raw = append(m.raw, m.structural.Feed(data, final)...)
 	total := m.base + len(m.raw)
 	text := func(from, to int) string { return string(m.raw[from-m.base : to-m.base]) }
 	for m.start < total && (final || m.start+largeResultMaskChunkBytes+largeResultMaskOverlap <= total) {
