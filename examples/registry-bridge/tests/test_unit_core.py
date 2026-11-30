@@ -141,24 +141,28 @@ class OIDCProofTest(unittest.TestCase):
     def test_identity_with_groups_and_custom_id(self):
         verifier = self.verifier(group_claims=["groups", "roles"], custom_id_claim="cid")
         identity = verifier.verify(sign(self.claims(roles="r1", cid="c-9", aud=["x", "kto"]), self.n, self.d))
-        self.assertEqual(identity, bridge.Identity("t", ACTOR, ("g1", "g2", "r1"), "c-9", "chat-1"))
+        self.assertEqual(identity, bridge.Identity("t", ACTOR, ("g1", "g2", "r1"), "c-9", ""))
         self.assertEqual(verifier.verify(sign(self.claims(cid=12), self.n, self.d)).custom_id, "")
         self.assertEqual(self.verifier().verify(sign(self.claims(cid="c-9"), self.n, self.d)).custom_id, "")
         with mock.patch("builtins.open", side_effect=AssertionError("JWKS re-read")):
             verifier.verify(sign(self.claims(), self.n, self.d))  # keys are cached
 
     def test_chat_claim_configuration(self):
+        # Opt-in: without chat_session_claim the token needs no chat.
+        self.assertEqual(self.verifier().verify(sign(self.claims(chat_session_id=None), self.n, self.d)).chat_session_id, "")
+        self.assertEqual(self.verifier(chat_session_claim="").verify(sign(self.claims(), self.n, self.d)).chat_session_id, "")
         with self.assertRaises(ValueError):
-            self.verifier(chat_session_claim="")
+            self.verifier(chat_session_claim="x" * 65)
         verifier = self.verifier(chat_session_claim="context.chat")
         self.assertEqual(verifier.verify(sign(self.claims(context={"chat": "nested"}), self.n, self.d)).chat_session_id, "nested")
+        self.assertEqual(self.verifier(chat_session_claim="chat_session_id").verify(sign(self.claims(), self.n, self.d)).chat_session_id, "chat-1")
 
     def test_tenant_claim(self):
         verifier = bridge.OIDCProof({"issuer": "https://idp.example", "audience": "kto", "jwks_file": self.jwks, "tenant_claim": "org"})
         self.assertEqual(verifier.verify(sign(self.claims(org="acme"), self.n, self.d)).tenant_id, "acme")
 
     def test_rejections(self):
-        verifier = self.verifier(leeway_seconds=0)
+        verifier = self.verifier(leeway_seconds=0, chat_session_claim="chat_session_id")
         cases = [
             ("a.b", "runtime_proof_malformed"),
             ("!!!.e30.e30", "runtime_proof_malformed"),

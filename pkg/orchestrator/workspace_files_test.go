@@ -203,12 +203,15 @@ func TestWorkspaceFileDispatchAndAudit(t *testing.T) {
 	queue, _ := NewAuditQueue(1, ObserverFunc(func(Event) {}))
 	guardCalls := 0
 	allow := false
+	var lastArgs string
 	s := filesServer(t, files, &events, func(o *Options) {
 		o.AuditRequired, o.AuditWritesOnly, o.Observer = true, true, queue
 		o.DispatchGuard = dispatchGuardFunc(func(_ context.Context, _ Subject, tool Definition, args json.RawMessage) (time.Time, error) {
 			guardCalls++
-			if tool.Effect != "write" || !strings.Contains(string(args), `"operation":"upload"`) || !strings.Contains(string(args), `"content_sha256"`) {
-				t.Fatal(tool.Effect, string(args))
+			lastArgs = string(args)
+			// The guard sees the tool's declared effect and the operation.
+			if tool.Effect != definition.Effect || !strings.Contains(lastArgs, `"operation":"upload"`) || !strings.Contains(lastArgs, `"size_bytes":3`) {
+				t.Fatal(tool.Effect, lastArgs)
 			}
 			if !allow {
 				return time.Time{}, errors.New("approval denied")
@@ -216,8 +219,8 @@ func TestWorkspaceFileDispatchAndAudit(t *testing.T) {
 			return time.Now().Add(time.Second), nil
 		})
 	})
-	request := func(body, digest string) int {
-		r := httptest.NewRequest(http.MethodPut, workspaceFilesPath+"?tool_id=id-a&version=1&path=example.txt", strings.NewReader(body))
+	request := func(path, body, digest string) int {
+		r := httptest.NewRequest(http.MethodPut, workspaceFilesPath+"?tool_id=id-a&version=1&path="+path, strings.NewReader(body))
 		if digest != "" {
 			r.Header.Set("X-Workspace-Content-SHA256", digest)
 		}
@@ -226,32 +229,48 @@ func TestWorkspaceFileDispatchAndAudit(t *testing.T) {
 		return w.Code
 	}
 	const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	// Audit capacity is reserved before anything else: a full queue refuses.
 	queue.Observe(Event{})
-	if status := request("abc", digest); status != 503 || guardCalls != 0 || len(files.files) != 0 {
+	if status := request("example.txt", "abc", digest); status != 503 || guardCalls != 0 || len(files.files) != 0 {
 		t.Fatal(status, guardCalls, files.files)
 	}
 	<-queue.events
-	if status := request("abc", ""); status != 400 || guardCalls != 0 {
+	// A malformed digest is rejected before the guard.
+	if status := request("example.txt", "", digest); status != 400 || guardCalls != 0 {
 		t.Fatal(status, guardCalls)
 	}
 	<-queue.events
-	if status := request("", digest); status != 400 || guardCalls != 0 {
-		t.Fatal(status, guardCalls)
+	duplicate := httptest.NewRequest(http.MethodPut, workspaceFilesPath+"?tool_id=id-a&version=1&path=example.txt", strings.NewReader("abc"))
+	duplicate.Header.Add("X-Workspace-Content-SHA256", digest)
+	duplicate.Header.Add("X-Workspace-Content-SHA256", digest)
+	recorder := httptest.NewRecorder()
+	if s.ServeHTTP(recorder, duplicate); recorder.Code != 400 || guardCalls != 0 {
+		t.Fatal("duplicate digest header", recorder.Code, guardCalls)
 	}
 	<-queue.events
-	if status := request("abc", digest); status != 403 || guardCalls != 1 || len(files.files) != 0 {
-		t.Fatal(status, guardCalls, files.files)
+	// The guard runs for every upload and can deny it.
+	if status := request("example.txt", "abc", digest); status != 403 || guardCalls != 1 || len(files.files) != 0 || !strings.Contains(lastArgs, `"content_sha256":"`+digest+`"`) {
+		t.Fatal(status, guardCalls, files.files, lastArgs)
 	}
 	<-queue.events
 	allow = true
-	if status := request("xyz", digest); status != 400 || len(files.files) != 0 {
+	// Content that does not match the approved digest is never committed.
+	if status := request("example.txt", "xyz", digest); status != 400 || len(files.files) != 0 {
 		t.Fatal(status, files.files)
 	}
 	<-queue.events
-	if status := request("abc", digest); status != 201 || string(files.files["example.txt"]) != "abc" {
+	if status := request("example.txt", "abc", digest); status != 201 || string(files.files["example.txt"]) != "abc" {
 		t.Fatal(status, files.files)
 	}
 	if event := <-queue.events; event.Outcome != "ok" || event.Operation != "upload" {
+		t.Fatal(event)
+	}
+	// Without a digest (existing clients) the upload still goes through the
+	// guard and audit, which see no content_sha256.
+	if status := request("other.txt", "def", ""); status != 201 || string(files.files["other.txt"]) != "def" || strings.Contains(lastArgs, "content_sha256") {
+		t.Fatal(status, files.files, lastArgs)
+	}
+	if event := <-queue.events; event.Outcome != "ok" {
 		t.Fatal(event)
 	}
 	if emit, err := (&Core{}).transferAudit("read"); emit != nil || err != nil {

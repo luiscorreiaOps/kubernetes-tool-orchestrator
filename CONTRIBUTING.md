@@ -37,7 +37,7 @@ runtime you used in the pull request.
 
 Publication jobs use the protected GitHub environment named `release`. The
 Docker Hub token must be scoped to that environment as
-`DOCKERHUB_RELEASE_TOKEN`. Restrict it to protected `main` and version tags,
+`DOCKERHUB_TOKEN`. Restrict it to protected `main` and version tags,
 and require a reviewer. CI updates `latest` only from `main`. The release
 workflow checks that the tagged commit belongs to `main` and runs the same
 validation suite before publishing.
