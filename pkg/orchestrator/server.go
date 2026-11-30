@@ -37,6 +37,8 @@ func (f AuthenticatorFunc) Authenticate(c context.Context, r *http.Request) (Sub
 }
 
 type Server struct {
+	// PeerClient authenticates the dedicated HTTPS replication listener.
+	PeerClient         *http.Client
 	BatchEventsEnabled bool
 	TraceContext       *TraceContextConfig
 	Core               *Core
@@ -129,6 +131,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := s.Limits.source(r)
+	if r.URL.Path == "/metrics" && r.Method == http.MethodGet {
+		s.metrics(w, r, source)
+		return
+	}
 	if e := s.Limits.blocked(source); e != nil {
 		respondError(w, e)
 		return
@@ -136,10 +142,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(r.Header.Get(authorizationHeader)) > MaxRuntimeAuthorizationBytes {
 		s.Limits.failed(source)
 		respondError(w, fail(codeUnauthorized, "runtime credential exceeds envelope"))
-		return
-	}
-	if r.URL.Path == "/metrics" && r.Method == http.MethodGet {
-		s.metrics(w, r, source)
 		return
 	}
 	subject, r, e := s.admit(r, source)
@@ -365,17 +367,21 @@ func (s *Server) executeBatch(w http.ResponseWriter, r *http.Request, subject Su
 	return nil
 }
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request, source string) {
-	if e := s.Limits.admitMetrics(); e != nil {
-		respondError(w, e)
-		return
-	}
 	token := ""
 	if s.MetricsToken != nil {
 		token = s.MetricsToken()
 	}
 	if s.Core == nil || len(token) < 24 || len(token) > 256 || subtle.ConstantTimeCompare([]byte(r.Header.Get(authorizationHeader)), []byte("Bearer "+token)) != 1 {
+		if e := s.Limits.blocked(source); e != nil {
+			respondError(w, e)
+			return
+		}
 		s.Limits.failed(source)
 		respondError(w, fail(codeForbidden, "telemetry credential required"))
+		return
+	}
+	if e := s.Limits.admitMetrics(); e != nil {
+		respondError(w, e)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")

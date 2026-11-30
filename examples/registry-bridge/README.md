@@ -237,9 +237,19 @@ messages and stack traces never reach the model.
 KTO does not send the user bearer to tool targets. Protect `/execute` with
 `execution.function.auth.mode: ticket` (recommended): definitions carry
 `secret_ref: execution-ticket`, `/credential` mints an HMAC ticket bound to
-tenant, user, agent, session, tool, version, and name (lifetime
-`ttl_seconds`), and `/execute` rejects calls without a matching ticket. Mode
-`network` relies on a NetworkPolicy that admits only KTO pods.
+tenant, user, agent, chat, tool version, target, invocation and finalized
+arguments. Set KTO `credentials.kind` to `http_invocation` for this mode.
+The bridge verifies injected arguments before issuance and atomically consumes
+each invocation before calling the function. Tickets expire after 1–60 seconds.
+The bridge must also allow bound writes in `kto.write_policy` to issue write tickets.
+
+Set `execution.function.auth.replay_store` to a dedicated store shared by all
+bridge replicas. For AWS, use a DynamoDB table with string partition key
+`id`, TTL on `expires_at` and `dynamodb:PutItem` on that table.
+For Azure, use a Cosmos DB container partitioned by `/id` with TTL enabled
+and permission to create items in that container. Use one write region for
+the replay store. A store failure denies dispatch. The `network` mode relies
+on a NetworkPolicy that admits only KTO pods.
 
 The functions have a 30-second timeout (`execution.function.timeout_seconds`):
 keep KTO `timeout_seconds` at that value or less.
@@ -422,10 +432,14 @@ kind through both options, denial of a private tool to another user, and
 - Private network only: a ClusterIP Service and a NetworkPolicy that admits
   only KTO pods. Use TLS or a mesh with mTLS when traffic leaves the node.
 - Every user request is checked against the verified bearer (`oidc` mode); a
-  service token alone never authorizes a user action. `static` mode is a test
-  fixture.
+  service token alone never authorizes a user action. When the identity
+  provider can put the chat in the access token, set
+  `runtime_proof.chat_session_claim`: the bridge then requires that claim and
+  compares it with the requested chat. Without it, the requested chat is used,
+  scoped to the verified actor. Static test identities may pin a chat with
+  `chat_session_id`.
 - Logs contain method, path, status, duration, and quarantine reasons; never
   tokens, arguments, or results.
 - Bounded: 256 KiB request bodies (320 KiB for `/execute`), 10-second socket
-  timeout, capped concurrency, bounded caches, discovery responses up to 1 MiB,
+  deadline for reading request headers and body, capped concurrency, bounded caches, discovery responses up to 1 MiB,
   results up to 16 MiB, no retries of function invocations.

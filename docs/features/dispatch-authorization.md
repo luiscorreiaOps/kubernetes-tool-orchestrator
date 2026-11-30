@@ -34,7 +34,9 @@ this new endpoint: enabling it against that bridge fails closed.
 2. Resolve the tool-bound credential, when needed. This guard is not a policy
    boundary for the credential service itself; that service must independently
    authorize the resolution using runtime proof and current grants.
-3. Call the guard once for the invocation; require a receipt bound to its scope.
+3. Call the guard once for the invocation and require a receipt bound to its
+   scope. A credential provider configured as `http_invocation` receives
+   the finalized arguments and invocation ID only after this step succeeds.
 4. Commit any existing durable-coordinator dispatch checkpoint.
 5. Check cancellation and receipt expiry again, then invoke the executor.
 

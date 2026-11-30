@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeFiles struct {
@@ -54,6 +55,7 @@ func filesServer(t *testing.T, files *fakeFiles, events *[]Event, change func(*O
 	var mu sync.Mutex
 	c := fixture(t, nil, func(o *Options) {
 		o.Executor = files
+		o.Policy = policyFunc(func(context.Context, Subject, Definition, json.RawMessage) error { return nil })
 		o.Observer = ObserverFunc(func(e Event) { mu.Lock(); defer mu.Unlock(); *events = append(*events, e) })
 		if change != nil {
 			change(o)
@@ -192,5 +194,105 @@ func TestWorkspaceFilesNotServedByOtherExecutors(t *testing.T) {
 	}
 	if w := filesRequest(s, http.MethodDelete, "", nil); w.Code != 405 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestWorkspaceFileDispatchAndAudit(t *testing.T) {
+	var events []Event
+	files := &fakeFiles{files: map[string][]byte{}, limit: 8, enabled: true}
+	queue, _ := NewAuditQueue(1, ObserverFunc(func(Event) {}))
+	guardCalls := 0
+	allow := false
+	var lastArgs string
+	s := filesServer(t, files, &events, func(o *Options) {
+		o.AuditRequired, o.AuditWritesOnly, o.Observer = true, true, queue
+		o.DispatchGuard = dispatchGuardFunc(func(_ context.Context, _ Subject, tool Definition, args json.RawMessage) (time.Time, error) {
+			guardCalls++
+			lastArgs = string(args)
+			// The guard sees the tool's declared effect and the operation.
+			if tool.Effect != definition.Effect || !strings.Contains(lastArgs, `"operation":"upload"`) || !strings.Contains(lastArgs, `"size_bytes":3`) {
+				t.Fatal(tool.Effect, lastArgs)
+			}
+			if !allow {
+				return time.Time{}, errors.New("approval denied")
+			}
+			return time.Now().Add(time.Second), nil
+		})
+	})
+	request := func(path, body, digest string) int {
+		r := httptest.NewRequest(http.MethodPut, workspaceFilesPath+"?tool_id=id-a&version=1&path="+path, strings.NewReader(body))
+		if digest != "" {
+			r.Header.Set("X-Workspace-Content-SHA256", digest)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w.Code
+	}
+	const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	// Audit capacity is reserved before anything else: a full queue refuses.
+	queue.Observe(Event{})
+	if status := request("example.txt", "abc", digest); status != 503 || guardCalls != 0 || len(files.files) != 0 {
+		t.Fatal(status, guardCalls, files.files)
+	}
+	<-queue.events
+	// A malformed digest is rejected before the guard.
+	if status := request("example.txt", "", digest); status != 400 || guardCalls != 0 {
+		t.Fatal(status, guardCalls)
+	}
+	<-queue.events
+	duplicate := httptest.NewRequest(http.MethodPut, workspaceFilesPath+"?tool_id=id-a&version=1&path=example.txt", strings.NewReader("abc"))
+	duplicate.Header.Add("X-Workspace-Content-SHA256", digest)
+	duplicate.Header.Add("X-Workspace-Content-SHA256", digest)
+	recorder := httptest.NewRecorder()
+	if s.ServeHTTP(recorder, duplicate); recorder.Code != 400 || guardCalls != 0 {
+		t.Fatal("duplicate digest header", recorder.Code, guardCalls)
+	}
+	<-queue.events
+	// The guard runs for every upload and can deny it.
+	if status := request("example.txt", "abc", digest); status != 403 || guardCalls != 1 || len(files.files) != 0 || !strings.Contains(lastArgs, `"content_sha256":"`+digest+`"`) {
+		t.Fatal(status, guardCalls, files.files, lastArgs)
+	}
+	<-queue.events
+	allow = true
+	// Content that does not match the approved digest is never committed.
+	if status := request("example.txt", "xyz", digest); status != 400 || len(files.files) != 0 {
+		t.Fatal(status, files.files)
+	}
+	<-queue.events
+	if status := request("example.txt", "abc", digest); status != 201 || string(files.files["example.txt"]) != "abc" {
+		t.Fatal(status, files.files)
+	}
+	if event := <-queue.events; event.Outcome != "ok" || event.Operation != "upload" {
+		t.Fatal(event)
+	}
+	// Without a digest (existing clients) the upload still goes through the
+	// guard and audit, which see no content_sha256.
+	if status := request("other.txt", "def", ""); status != 201 || string(files.files["other.txt"]) != "def" || strings.Contains(lastArgs, "content_sha256") {
+		t.Fatal(status, files.files, lastArgs)
+	}
+	if event := <-queue.events; event.Outcome != "ok" {
+		t.Fatal(event)
+	}
+	if emit, err := (&Core{}).transferAudit("read"); emit != nil || err != nil {
+		t.Fatal(err)
+	}
+	observeTransfer(nil, t.Context(), subject, "id", "list", time.Now(), 0, nil)
+}
+
+func TestWorkspaceTransferRechecksBindingAfterAdmission(t *testing.T) {
+	var events []Event
+	files := &fakeFiles{files: map[string][]byte{}, limit: 8, enabled: true}
+	calls := 0
+	s := filesServer(t, files, &events, func(o *Options) {
+		o.Registry = &fakeRegistry{bindings: func() (AgentBindings, error) {
+			calls++
+			if calls == 1 {
+				return AgentBindings{"1", []Binding{{"id-a", "echo"}}}, nil
+			}
+			return AgentBindings{"2", nil}, nil
+		}}
+	})
+	if w := filesRequest(s, http.MethodGet, "&path=a.bin", nil); w.Code != 409 || len(s.Core.pending) != 0 {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }

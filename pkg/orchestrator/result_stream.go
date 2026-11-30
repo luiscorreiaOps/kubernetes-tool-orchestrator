@@ -77,13 +77,13 @@ func (c *Core) executeStreaming(ctx context.Context, s Subject, d Definition, ar
 		if e != nil {
 			return nil, staged(ctx, StageDownstream, downstreamFailure(DownstreamError("unavailable", "downstream connection failed")))
 		}
-		output, e := c.protectOrKeep(ctx, s, head, credential, c.reveal(d))
+		output, e := c.protectOrKeep(ctx, s, d, head, credential)
 		if e != nil {
 			return nil, staged(ctx, StageProtection, e)
 		}
 		return output, nil
 	}
-	ref, entry := c.large.open(s, DelegationSubjects(ctx), cancel)
+	ref, entry := c.large.open(s, DelegationSubjects(ctx), cancel, resultScope(d))
 	go c.follow(ctx, watched, s, d, ref, entry, head, body, credential, started, func() { unwatch(); cancel(); c.large.endStream() })
 	select {
 	case <-entry.ready:
@@ -282,9 +282,9 @@ func (l *largeResults) endStream() { <-l.streams }
 
 // open stores an empty streamed entry that reserves the largest result size
 // against the quotas until it ends.
-func (l *largeResults) open(s Subject, ancestors []Subject, cancel func()) (string, *largeEntry) {
+func (l *largeResults) open(s Subject, ancestors []Subject, cancel func(), scope largeResultScope) (string, *largeEntry) {
 	ref := l.newRef()
-	entry := &largeEntry{subject: s, readers: append([]Subject{s}, ancestors...), size: l.options.MaxBytes, streaming: true, ready: make(chan struct{}), cancel: cancel}
+	entry := &largeEntry{scope: scope, subject: s, readers: append([]Subject{s}, ancestors...), size: l.options.MaxBytes, streaming: true, ready: make(chan struct{}), cancel: cancel}
 	l.insert(ref, entry)
 	return ref, entry
 }

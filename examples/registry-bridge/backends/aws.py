@@ -20,7 +20,7 @@ def check_config(config: dict) -> None:
 
 
 class DynamoStore:
-    """GetItem/Query only, on a boto3 DynamoDB client (thread-safe)."""
+    """Catalog reads and conditional ticket consumption on a DynamoDB client."""
 
     upstream_modules = ("botocore", "boto3")
 
@@ -39,6 +39,17 @@ class DynamoStore:
     def get(self, table: str, key: dict, consistent: bool = True) -> dict | None:
         response = self.client.get_item(TableName=table, Key={k: self._serializer.serialize(v) for k, v in key.items()}, ConsistentRead=consistent)
         return self._item(response.get("Item"))
+
+    def consume_ticket(self, table: str, key: str, expires_at: int) -> bool:
+        try:
+            self.client.put_item(
+                TableName=table,
+                Item={"id": {"S": key}, "expires_at": {"N": str(expires_at + 60)}},
+                ConditionExpression="attribute_not_exists(id)",
+            )
+        except self.client.exceptions.ConditionalCheckFailedException:
+            return False
+        return True
 
     def sort_keys(self, table: str, partition_attribute: str, value: str, sort_attribute: str, prefix: str, max_pages: int = 10) -> set[str]:
         """Sort keys under one partition key that begin with `prefix` (strongly consistent)."""

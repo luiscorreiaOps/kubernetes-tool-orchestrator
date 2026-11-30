@@ -31,6 +31,7 @@ type OIDCConfig struct {
 	AllowHTTPJWKS      bool     `json:"allow_http_jwks,omitempty"`
 	RequiredGroups     []string `json:"required_groups,omitempty"`
 	GroupsClaim        string   `json:"groups_claim,omitempty"`
+	ChatSessionClaim   string   `json:"chat_session_claim,omitempty"`
 }
 
 const (
@@ -63,20 +64,21 @@ var (
 )
 
 // OIDCAuth verifies identity-provider access tokens locally against the
-// issuer's JWKS. Agent and chat session come from request headers; agent access
-// is then enforced by the registry's agent bindings, which list allowed actors.
+// issuer's JWKS. The registry authorizes the requested agent for the
+// authenticated actor; with chat_session_claim the token also binds the chat.
 type OIDCAuth struct {
-	issuer         string
-	audience       string
-	tenant         string
-	tenantClaim    string
-	actorClaim     string
-	groupsClaim    string
-	requiredGroups []string
-	algorithms     map[string]bool
-	skew           time.Duration
-	keys           *jwksCache
-	now            func() time.Time
+	issuer           string
+	audience         string
+	tenant           string
+	tenantClaim      string
+	actorClaim       string
+	groupsClaim      string
+	chatSessionClaim string
+	requiredGroups   []string
+	algorithms       map[string]bool
+	skew             time.Duration
+	keys             *jwksCache
+	now              func() time.Time
 }
 
 // NewOIDCAuth validates the configuration and prepares a lazily loaded JWKS
@@ -97,7 +99,8 @@ func NewOIDCAuth(config OIDCConfig, outbound egress.Config) (*OIDCAuth, error) {
 	return &OIDCAuth{
 		issuer: config.Issuer, audience: config.Audience, tenant: config.Tenant, tenantClaim: config.TenantClaim,
 		actorClaim: cmpDefault(config.ActorClaim, oidcDefaultActorClaim), groupsClaim: cmpDefault(config.GroupsClaim, oidcDefaultGroupsClaim),
-		requiredGroups: slices.Clone(config.RequiredGroups), algorithms: algorithms,
+		chatSessionClaim: config.ChatSessionClaim,
+		requiredGroups:   slices.Clone(config.RequiredGroups), algorithms: algorithms,
 		skew: time.Duration(skew) * time.Second, keys: cache, now: time.Now,
 	}, nil
 }
@@ -127,6 +130,7 @@ func validateOIDCConfig(c OIDCConfig) error {
 		c.ClockSkewSeconds >= 0 && c.ClockSkewSeconds <= oidcMaxSkewSeconds,
 		c.JWKSRefreshSeconds == 0 || (c.JWKSRefreshSeconds >= oidcMinRefreshSecs && c.JWKSRefreshSeconds <= oidcMaxRefreshSecs),
 		validJWKSURL(c.JWKSURL, c.AllowHTTPJWKS),
+		c.ChatSessionClaim == "" || validOIDCText(c.ChatSessionClaim, oidcMaxClaimNameBytes),
 		validRequiredGroups(c.RequiredGroups),
 	}
 	if slices.Contains(checks, false) {
@@ -197,6 +201,14 @@ func (a *OIDCAuth) Authenticate(ctx context.Context, r *http.Request) (orchestra
 	subject, e := a.subject(claims)
 	if e != nil {
 		return orchestrator.Subject{}, e
+	}
+	// With chat_session_claim set, the issuer vouches for the chat: the
+	// header must equal the signed claim. Without it, the chat comes from the
+	// header and isolation between chats relies on the actor's own access.
+	if a.chatSessionClaim != "" {
+		if verified, _ := oidcClaim(claims, a.chatSessionClaim).(string); verified != session {
+			return orchestrator.Subject{}, errOIDCContextHeader
+		}
 	}
 	subject.AgentID, subject.SessionID = agent, session
 	return subject, nil

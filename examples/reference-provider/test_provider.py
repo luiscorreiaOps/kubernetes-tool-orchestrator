@@ -77,6 +77,21 @@ class ProviderTest(unittest.TestCase):
             json.dump(data, handle)
         os.replace(temporary, cls.catalog_file)  # new inode: the store reloads
 
+    def test_request_read_deadline(self):
+        with mock.patch.object(provider.Handler, "timeout", 0.15):
+            with socket.create_connection(self.server.server_address, timeout=2) as connection:
+                headers = ("POST /bindings HTTP/1.0\r\nContent-Type: application/json\r\n"
+                           "Content-Length: 5\r\nAuthorization: Bearer " + SERVICE_TOKEN + "\r\n\r\n")
+                connection.sendall(headers.encode() + b"{}")
+                with connection.makefile("rb") as response:
+                    self.assertIn(b"400", response.readline())
+        health = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+        try:
+            health.request("GET", "/healthz")
+            self.assertEqual(health.getresponse().status, 200)
+        finally:
+            health.close()
+
     def setUp(self):
         self.write_catalog(self.base_catalog)
 

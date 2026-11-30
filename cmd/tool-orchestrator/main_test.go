@@ -41,6 +41,8 @@ func TestBuildProviderFailures(t *testing.T) {
 		func(c *orchestrator.ServiceConfig) {
 			c.RateLimits = &orchestrator.RateLimitConfig{RequestsPerSecond: orchestrator.MaxActorRequestsPerSecond + 1}
 		},
+		// result_reveal can never reveal credentials: startup fails.
+		func(c *orchestrator.ServiceConfig) { c.ResultReveal = map[string][]string{"echo": {"token"}} },
 	}
 	for i, change := range tests {
 		c := configFixture(t)
