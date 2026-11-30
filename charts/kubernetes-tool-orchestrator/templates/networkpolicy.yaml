@@ -20,6 +20,13 @@ spec:
     {{- if .Values.proxy.cidr }}
     {{- include "kto.proxyEgress" . | nindent 4 }}
     {{- end }}
+    {{- if .Values.catalog.enabled }}
+    # The API lists the Kubernetes catalog from the API server.
+    - to:
+        - ipBlock: {cidr: {{ required "catalog.apiServer.cidr is required with catalog.enabled and networkPolicy.enabled: the Kubernetes API server address (kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes)" .Values.catalog.apiServer.cidr | quote }}}
+      ports:
+        - {protocol: TCP, port: {{ required "catalog.apiServer.port is required with catalog.enabled" .Values.catalog.apiServer.port }}}
+    {{- end }}
     {{- range $component, $on := dict "internet" .Values.internet.enabled "cli-controller" .Values.cli.enabled }}
     {{- if $on }}
     # The API calls this release's {{ $component }}.

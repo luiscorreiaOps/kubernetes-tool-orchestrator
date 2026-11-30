@@ -85,6 +85,10 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/tool-orchestrator, readOnly: true}
             - {name: credentials, mountPath: /var/run/tool-orchestrator, readOnly: true}
+            {{- if .Values.catalog.enabled }}
+            # Kubernetes catalog: the path pkg/operator reads (token and ca.crt).
+            - {name: catalog-api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+            {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ include "kto.configMapName" . }}, optional: false}
@@ -93,6 +97,20 @@ spec:
             secretName: {{ $secret }}
             optional: false
             defaultMode: 288
+        {{- if .Values.catalog.enabled }}
+        # Short-lived token of the API's ServiceAccount, for the API container
+        # only (the pod keeps automountServiceAccountToken: false).
+        - name: catalog-api-access
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: {{ int .Values.catalog.tokenExpirationSeconds }}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
