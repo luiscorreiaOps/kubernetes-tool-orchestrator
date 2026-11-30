@@ -291,7 +291,7 @@ func TestDurableFailurePaths(t *testing.T) {
 
 func TestDurableRestoreAndArchiveFailuresAreCounted(t *testing.T) {
 	f, _ := durableFixture(t, false)
-	base, index, agent := durableNames(testSubject)
+	base, index, agent := workspaceDurableNames(testSubject, workspaceDefinition().RemoteName)
 	if err := f.cli.durable.save(t.Context(), base, index, agent, []byte("not a tar.gz")); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestDurableRestoreCountsStorageFailuresButNotMissingSnapshots(t *testing.T)
 	_, index, _ := durableNames(testSubject)
 	other := testSubject
 	other.AgentID = "other-agent"
-	otherBase, _, otherAgent := durableNames(other)
+	otherBase, _, otherAgent := workspaceDurableNames(other, workspaceDefinition().RemoteName)
 	_ = f.cli.durable.remember(t.Context(), index, handoffEntry{Agent: otherAgent, Base: otherBase, At: time.Now()})
 	f.cli.durable.store = failingGetStoreWithIndex{store, index}
 	expireWorkspaces(f)
