@@ -121,6 +121,7 @@
         "mode": "ticket",
         "secret_ref": "execution-ticket",
         "key_file": "/var/run/bridge/ticket-key",
+        "replay_store": "kto-ticket-replays",
         "ttl_seconds": 60
       },
       "timeout_seconds": 30,

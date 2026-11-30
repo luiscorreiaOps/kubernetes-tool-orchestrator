@@ -26,7 +26,7 @@ func oidcTestToken(t *testing.T, key *rsa.PrivateKey, subject string) string {
 		return base64.RawURLEncoding.EncodeToString(data)
 	}
 	now := time.Now().Unix()
-	input := encode(map[string]any{"alg": "RS256", "kid": "k1"}) + "." + encode(map[string]any{"iss": oidcTestIssuer, "aud": "api://kto", "sub": subject, "sid": "login-session", "exp": now + 300, "iat": now})
+	input := encode(map[string]any{"alg": "RS256", "kid": "k1"}) + "." + encode(map[string]any{"iss": oidcTestIssuer, "aud": "api://kto", "sub": subject, "sid": "login-session", "chat_session_id": "chat-a", "exp": now + 300, "iat": now})
 	digest := crypto.SHA256.New()
 	digest.Write([]byte(input))
 	signature, e := rsa.SignPKCS1v15(nil, key, crypto.SHA256, digest.Sum(nil))

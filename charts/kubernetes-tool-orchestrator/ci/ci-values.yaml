@@ -6,6 +6,12 @@ config:
   auth: {kind: oidc, issuer: "https://idp.example.test/", audience: kto, jwks_url: "https://idp.example.test/keys", tenant: default}
   registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
   targets: {}
+  large_results:
+    peer_service: ci-kubernetes-tool-orchestrator-peers.default.svc.cluster.local
+    peer_tls:
+      ca_file: /var/run/tool-orchestrator/peer-ca.pem
+      cert_file: /var/run/tool-orchestrator/peer-cert.pem
+      key_file: /var/run/tool-orchestrator/peer-key.pem
 serviceAccount:
   annotations: {azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000001}
 podLabels: {azure.workload.identity/use: "true"}

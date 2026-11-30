@@ -3,7 +3,10 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"hash"
 	"io"
 	"net/http"
 	"strconv"
@@ -55,11 +58,8 @@ func (c *Core) workspaceTransfer(ctx context.Context, s Subject, toolID, version
 	if e != nil {
 		return nil, Definition{}, 0, nil, e
 	}
-	arguments, _ := json.Marshal(map[string]string{"operation": operation, "path": name})
 	if e = c.checkToolFlags(ctx, s, d.Entry); e == nil {
-		if e = c.recheckBinding(ctx, s, d, binding, revision); e == nil {
-			e = c.authorizeEffect(ctx, s, d, arguments)
-		}
+		e = c.recheckBinding(ctx, s, d, binding, revision)
 	}
 	if e != nil {
 		release()
@@ -68,15 +68,29 @@ func (c *Core) workspaceTransfer(ctx context.Context, s Subject, toolID, version
 	return files, d, limit, release, nil
 }
 
-func (c *Core) observeTransfer(ctx context.Context, s Subject, toolID, operation string, started time.Time, size int64, err error) {
+func (c *Core) transferAudit(effect string) (func(Event), error) {
+	if c.options.AuditRequired && (!c.options.AuditWritesOnly || effect == "write") {
+		emit, ok := c.options.Observer.(AuditReserver).Reserve()
+		if !ok {
+			return nil, fail(codeUnavailable, "audit capacity unavailable; transfer refused")
+		}
+		return emit, nil
+	}
 	if c.options.Observer == nil {
+		return nil, nil
+	}
+	return c.options.Observer.Observe, nil
+}
+
+func observeTransfer(emit func(Event), ctx context.Context, s Subject, toolID, operation string, started time.Time, size int64, err error) {
+	if emit == nil {
 		return
 	}
 	outcome := "ok"
 	if err != nil {
 		outcome = metricOutcomes[outcomeIndex(Code(err))]
 	}
-	c.options.Observer.Observe(Event{Component: workspaceFilesComponent, Timestamp: time.Now().UTC(), InvocationID: InvocationID(ctx), TenantID: AuditID(s.TenantID), ActorID: AuditID(s.ActorID), AgentID: AuditID(s.AgentID), SessionID: AuditID(s.SessionID), ToolID: AuditID(toolID), Operation: operation, Outcome: outcome, ResultBytes: int(size), DurationMS: time.Since(started).Milliseconds()})
+	emit(Event{Component: workspaceFilesComponent, Timestamp: time.Now().UTC(), InvocationID: InvocationID(ctx), TenantID: AuditID(s.TenantID), ActorID: AuditID(s.ActorID), AgentID: AuditID(s.AgentID), SessionID: AuditID(s.SessionID), ToolID: AuditID(toolID), Operation: operation, Outcome: outcome, ResultBytes: int(size), DurationMS: time.Since(started).Milliseconds()})
 }
 
 // countingReader reports how many bytes an upload delivered.
@@ -89,6 +103,39 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	r.n += int64(n)
 	return n, err
+}
+
+// verifiedUpload withholds the final bytes until the approved digest matches.
+// An interrupted stream cannot commit a short file in the workspace.
+type verifiedUpload struct {
+	io.Reader
+	hash      hash.Hash
+	expected  string
+	remaining int64
+}
+
+func (v *verifiedUpload) Read(p []byte) (int, error) {
+	n, err := v.Reader.Read(p)
+	_, _ = v.hash.Write(p[:n])
+	v.remaining -= int64(n)
+	if v.remaining == 0 && hex.EncodeToString(v.hash.Sum(nil)) != v.expected {
+		return 0, fail(codeInvalidArguments, "workspace file digest mismatch")
+	}
+	return n, err
+}
+
+func uploadDigest(r *http.Request) (string, error) {
+	values := r.Header.Values("X-Workspace-Content-SHA256")
+	if len(values) != 1 {
+		return "", fail(codeInvalidArguments, "valid X-Workspace-Content-SHA256 required")
+	}
+	digest := values[0]
+	decoded, err := hex.DecodeString(digest)
+	if err != nil || len(decoded) != sha256.Size || digest != hex.EncodeToString(decoded) ||
+		(r.ContentLength == 0 && digest != hex.EncodeToString(sha256.New().Sum(nil))) {
+		return "", fail(codeInvalidArguments, "valid X-Workspace-Content-SHA256 required")
+	}
+	return digest, nil
 }
 
 // workspaceFiles serves PUT (upload, or replace with replace=true), GET with
@@ -111,36 +158,81 @@ func (s *Server) workspaceFiles(w http.ResponseWriter, r *http.Request, subject 
 		operation = "list"
 	}
 	started := time.Now()
+	effect := "read"
+	if r.Method == http.MethodPut {
+		effect = "write"
+	}
+	emit, e := s.Core.transferAudit(effect)
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	var size int64
+	defer func() { observeTransfer(emit, ctx, subject, toolID, operation, started, size, e) }()
 	if value, present := query["replace"]; present && (operation != "replace" || len(value) != 1) {
-		e := fail(codeInvalidArguments, "replace must be true, once, on a PUT")
-		s.Core.observeTransfer(ctx, subject, toolID, operation, started, 0, e)
+		e = fail(codeInvalidArguments, "replace must be true, once, on a PUT")
 		respondError(w, e)
 		return
 	}
 	files, d, limit, release, e := s.Core.workspaceTransfer(ctx, subject, toolID, version, operation, name)
 	if e != nil {
-		s.Core.observeTransfer(ctx, subject, toolID, operation, started, 0, e)
 		respondError(w, e)
 		return
 	}
 	defer release()
-	var size int64
-	switch operation {
-	case "upload", "replace":
-		// The server read timeout is sized for JSON requests; an upload may
-		// take until the call deadline.
+	args := map[string]any{"operation": operation, "path": name}
+	var digest string
+	if effect == "write" {
 		switch {
 		case r.ContentLength < 0:
 			e = &Error{Code: "length_required", Message: "Content-Length required: the file size is checked before it is stored"}
 		case r.ContentLength > limit:
 			e = fail(codeLimitExceeded, "file exceeds the workspace file limit")
-		default:
-			deadline, _ := ctx.Deadline()
-			_ = http.NewResponseController(w).SetReadDeadline(deadline)
-			body := &countingReader{Reader: http.MaxBytesReader(w, r.Body, r.ContentLength)}
-			e = files.UploadWorkspaceFile(ctx, subject, d, name, r.ContentLength, body, operation == "replace")
-			size = body.n
 		}
+		if e != nil {
+			respondError(w, e)
+			return
+		}
+		args["size_bytes"] = r.ContentLength
+		if s.Core.options.DispatchGuard != nil {
+			digest, e = uploadDigest(r)
+			if e != nil {
+				respondError(w, e)
+				return
+			}
+			args["content_sha256"] = digest
+		}
+	}
+	arguments, _ := json.Marshal(args)
+	d.Effect = effect
+	if e = s.Core.authorizeEffect(ctx, subject, d, arguments); e != nil {
+		respondError(w, e)
+		return
+	}
+	expires, e := s.Core.authorizeDispatch(ctx, subject, d, arguments)
+	if e == nil {
+		e = s.Core.checkToolFlags(ctx, subject, d.Entry)
+	}
+	if e == nil {
+		e = checkDispatchDeadline(ctx, expires)
+	}
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	switch operation {
+	case "upload", "replace":
+		// The server read timeout is sized for JSON requests; an upload may
+		// take until the call deadline.
+		deadline, _ := ctx.Deadline()
+		_ = http.NewResponseController(w).SetReadDeadline(deadline)
+		body := &countingReader{Reader: http.MaxBytesReader(w, r.Body, r.ContentLength)}
+		if digest != "" {
+			body.Reader = &verifiedUpload{Reader: body.Reader, hash: sha256.New(), expected: digest, remaining: r.ContentLength}
+		}
+		e = files.UploadWorkspaceFile(ctx, subject, d, name, r.ContentLength, body, operation == "replace")
+		size = body.n
 		if e == nil {
 			send(w, 201, map[string]any{"path": name, "bytes": size})
 		}
@@ -162,7 +254,6 @@ func (s *Server) workspaceFiles(w http.ResponseWriter, r *http.Request, subject 
 			_, _ = w.Write(listing)
 		}
 	}
-	s.Core.observeTransfer(ctx, subject, toolID, operation, started, size, e)
 	if e != nil {
 		respondError(w, e)
 	}

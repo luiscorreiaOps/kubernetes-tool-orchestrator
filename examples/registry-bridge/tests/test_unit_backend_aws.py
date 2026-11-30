@@ -40,6 +40,24 @@ class FakeBotoDynamo:
 
 
 class DynamoStoreTest(unittest.TestCase):
+    def test_consume_ticket_is_conditional(self):
+        from unittest.mock import Mock
+
+        class AlreadyConsumed(Exception):
+            pass
+
+        client = Mock()
+        client.exceptions.ConditionalCheckFailedException = AlreadyConsumed
+        store = aws.DynamoStore(client)
+        self.assertTrue(store.consume_ticket("tickets", "invocation", 100))
+        client.put_item.assert_called_once_with(
+            TableName="tickets",
+            Item={"id": {"S": "invocation"}, "expires_at": {"N": "160"}},
+            ConditionExpression="attribute_not_exists(id)",
+        )
+        client.put_item.side_effect = AlreadyConsumed()
+        self.assertFalse(store.consume_ticket("tickets", "invocation", 100))
+
     def test_get(self):
         client = FakeBotoDynamo(item={"id": {"S": "a"}, "n": {"N": "2"}, "tags": {"SS": ["y", "x"]}})
         store = aws.DynamoStore(client)

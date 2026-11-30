@@ -94,3 +94,8 @@ component only lists what is specific to it.
 {{- if .Values.cli.enabled -}}{{- $_ := set $derived "timeout_seconds" 60 -}}{{- end -}}
 {{- include "kto.layered" (dict "root" . "derived" $derived "own" .Values.durable.config) -}}
 {{- end -}}
+
+{{/* Default port for direct HTTPS between API replicas. */}}
+{{- define "kto.peerPort" -}}
+{{- default 8443 (dig "large_results" "peer_port" 8443 (fromJson (include "kto.apiConfig" .))) | int -}}
+{{- end -}}

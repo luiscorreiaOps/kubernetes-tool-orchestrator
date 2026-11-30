@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
@@ -197,6 +198,9 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		core.Close()
 		return nil, e
 	}
+	if largeOptions != nil && largeOptions.Peers != nil {
+		return configurePeerHandler(c.LargeResults, server)
+	}
 	return server, nil
 }
 
@@ -319,8 +323,14 @@ func configuredCredentials(raw json.RawMessage) (orchestrator.Credentials, error
 		return adapters.EnvironmentCredentials{Variables: p.Variables}, nil
 	case "http":
 		return remote(p)
+	case "http_invocation":
+		provider, err := remote(p)
+		if err != nil {
+			return nil, err
+		}
+		return adapters.InvocationRemote{Remote: provider}, nil
 	default:
-		return nil, fmt.Errorf("credential kind must be env or http")
+		return nil, fmt.Errorf("credential kind must be env, http or http_invocation")
 	}
 }
 
@@ -418,7 +428,11 @@ func serve(ctx context.Context, address string, h http.Handler) error {
 	if e != nil {
 		return e
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 125 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	return serveListener(ctx, listener, h, nil)
+}
+
+func serveListener(ctx context.Context, listener net.Listener, h http.Handler, config *tls.Config) error {
+	server := &http.Server{Handler: h, TLSConfig: config, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 125 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	defer func() { _ = server.Close() }()
 	done := make(chan struct{})
@@ -433,7 +447,13 @@ func serve(ctx context.Context, address string, h http.Handler) error {
 		case <-done:
 		}
 	}()
-	e = server.Serve(orchestrator.BoundListener(listener))
+	listener = orchestrator.BoundListener(listener)
+	var e error
+	if config == nil {
+		e = server.Serve(listener)
+	} else {
+		e = server.ServeTLS(listener, "", "")
+	}
 	close(done)
 	<-stopped
 	if e == http.ErrServerClosed {
@@ -530,6 +550,10 @@ func main() {
 }
 
 func runService(ctx context.Context, address string, handler http.Handler) error {
+	peer, hasPeer := handler.(*peerHandler)
+	if hasPeer {
+		handler = peer.Server
+	}
 	if server, ok := handler.(*orchestrator.Server); ok && server.Core != nil {
 		defer server.Core.Close()
 	}
@@ -542,7 +566,12 @@ func runService(ctx context.Context, address string, handler http.Handler) error
 		background.Add(1)
 		go func() { defer background.Done(); server.Background(work) }()
 	}
-	e := serve(work, address, handler)
+	var e error
+	if hasPeer {
+		e = peer.serve(work, address)
+	} else {
+		e = serve(work, address, handler)
+	}
 	cancel()
 	background.Wait()
 	return e
@@ -565,9 +594,12 @@ func configuredLargeResults(c orchestrator.ServiceConfig, executor orchestrator.
 	if l.PeerService == "" {
 		return options, nil
 	}
-	peers, e := adapters.NewServicePeers(l.PeerService, cmp.Or(l.PeerPort, 8080))
-	if e != nil || podIP() == "" {
+	peers, e := adapters.NewServicePeers(l.PeerService, peerPort(l))
+	if e != nil || net.ParseIP(podIP()) == nil {
 		return nil, fmt.Errorf("large result peers require a valid peer service and TOOL_ORCHESTRATOR_POD_IP")
+	}
+	if l.PeerTLS == nil {
+		return nil, fmt.Errorf("large result peers require peer_tls")
 	}
 	options.Self, options.Peers = net.JoinHostPort(podIP(), strconv.Itoa(peers.Port)), peers
 	return options, nil

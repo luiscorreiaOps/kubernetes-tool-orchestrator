@@ -147,6 +147,21 @@ class HTTPTest(unittest.TestCase):
         cls.server.bridge.pool.shutdown()
         cls.tmp.cleanup()
 
+    def test_request_read_deadline(self):
+        with mock.patch.object(bridge.Handler, "timeout", 0.15):
+            with socket.create_connection(self.server.server_address, timeout=2) as connection:
+                headers = ("POST /bindings HTTP/1.0\r\nContent-Type: application/json\r\n"
+                           "Content-Length: 5\r\nAuthorization: Bearer " + SERVICE_TOKEN + "\r\n\r\n")
+                connection.sendall(headers.encode() + b"{}")
+                with connection.makefile("rb") as response:
+                    self.assertIn(b"400", response.readline())
+        health = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+        try:
+            health.request("GET", "/healthz")
+            self.assertEqual(health.getresponse().status, 200)
+        finally:
+            health.close()
+
     def setUp(self):
         seed(self.dynamo)
 
