@@ -710,7 +710,7 @@ func warnUnknownProviderFields(c orchestrator.ServiceConfig, w io.Writer) {
 		}
 		var p providerConfig
 		if e := strictUnmarshal(block.raw, &p); e != nil && strings.Contains(e.Error(), "unknown field") {
-			fmt.Fprintf(w, "toolorchestrator config warning: %s: %v (ignored; this will fail startup in a future release)\n", block.name, e)
+			_, _ = fmt.Fprintf(w, "toolorchestrator config warning: %s: %v (ignored; this will fail startup in a future release)\n", block.name, e)
 		}
 	}
 }
