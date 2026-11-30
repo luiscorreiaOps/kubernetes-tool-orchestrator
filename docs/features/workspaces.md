@@ -51,8 +51,11 @@ tool version, image and execution-profile configuration. Commands are serialized
 Lease. Per-user slot Leases enforce the configured bound across chats/replicas;
 a chat whose pod is still running reuses it without taking another slot.
 A separate lifetime bounds pods and stale leases. The reconciler reclaims idle
-pods and expired leases with UID preconditions. No command is replayed after a
-lost response. A stream failure discards the session; a remote side effect still
+pods under the same command Lease, rechecks their current deadlines, and uses
+UID and resourceVersion preconditions on deletion. A renewal or changed pod
+cancels that reclaim attempt. An explicit API rejection of pod creation (4xx)
+releases the user slot; an uncertain response keeps it until the lifetime
+expires. No command is replayed after a lost response. A stream failure discards the session; a remote side effect still
 requires target reconciliation.
 
 Each command has its own deadline, at most the skill's 120-second ceiling;
@@ -202,8 +205,13 @@ lifetime expiry). The reconciler takes the command Lease (so no command is
 running), archives `/workspace` (regular files and directories only, at most
 4096 entries; links, devices, `.handoff/` and anything 16 or more directories
 deep are skipped), encrypts the archive with AES-256-GCM and stores it in
-private object storage. The next session with the same tenant, user, agent and
-chat restores it into the new pod before the first command.
+private object storage. The next session of the same tenant, user, agent, chat
+and skill restores it into the new pod before the first command. Each skill of
+a chat has its own snapshot, so two skills used in one chat never replace each
+other's files; a new version or configuration of the same skill restores the
+files its earlier version saved. When a skill has no snapshot of its own yet,
+the chat-wide snapshot saved by releases before per-skill snapshots is
+restored, and the next reclaim saves it under the skill's name.
 
 Snapshots go to object storage in one of two ways. With `s3`, the controller
 signs each request to the bucket itself (SigV4) with its own workload identity
@@ -263,8 +271,13 @@ each object to its name, so objects cannot be swapped between workspaces.
 
 Storage failures never block a call: a failed save still reclaims the pod (the
 next session gets the previous snapshot, if any), and a failed restore leaves
-the workspace empty or without a handoff copy. Storage, integrity and extraction
-failures are counted in `tool_orchestrator_workspace_snapshots_total{event}`
+the workspace empty or without a handoff copy. The restore result is recorded
+on the pod before the first command runs; if it cannot be recorded, the call
+fails and the next call restores again. A pod whose restore failed keeps
+serving, but its reclaim does not save, so the last good snapshot is never
+replaced by an empty or partial workspace. Pods created before this record
+existed keep saving as before.
+Storage, integrity and extraction failures are counted in `tool_orchestrator_workspace_snapshots_total{event}`
 (`saved`, `save_failed`, `restored`, `handoff`, `restore_failed`); a workspace
 never saved is not a failure. Object storage serves two operations at a time
 per controller and fails a third at once instead of queueing, so bursts of

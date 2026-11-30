@@ -210,6 +210,17 @@ func durableNames(s orchestrator.Subject) (string, string, string) {
 	return "ws-" + digest(s.TenantID, s.ActorID, s.AgentID, s.SessionID)[:40], "wsx-" + digest(s.TenantID, s.ActorID, s.SessionID)[:40] + ".enc", digest(s.TenantID, s.ActorID, s.AgentID)[:12]
 }
 
+// workspaceDurableNames gives each skill of a chat its own snapshot, so two
+// skills used in one chat never replace each other's files. A new version or
+// configuration of the same skill keeps restoring the chat's files. The chat
+// index stays shared for multi-agent handoff.
+func workspaceDurableNames(s orchestrator.Subject, skillName string) (string, string, string) {
+	_, index, agent := durableNames(s)
+	return "ws-" + digest("workspace-v2", s.TenantID, s.ActorID, s.AgentID, s.SessionID, skillName)[:40], index, agent
+}
+
+const workspaceRestoreState = "tool-orchestrator.dev/restore-state"
+
 func (d *durableWorkspaces) seal(name string, plain []byte) []byte {
 	nonce := make([]byte, d.aead.NonceSize())
 	_, _ = rand.Read(nonce)
@@ -328,19 +339,35 @@ func (d *durableWorkspaces) entries(ctx context.Context, index string) []handoff
 
 // restoreWorkspace fills a newly created pod with the chat's snapshot and,
 // with handoff, read-only copies of other agents' snapshots of the chat.
-// Failures leave an empty workspace and are counted, never block the call.
-func (k *KubernetesCLI) restoreWorkspace(ctx context.Context, s orchestrator.Subject, pod string) {
+// Storage failures keep serving with degraded provenance. Publishing that
+// provenance is required before the first command may execute.
+func (k *KubernetesCLI) restoreWorkspace(ctx context.Context, s orchestrator.Subject, definition orchestrator.Definition, pod workspaceObject) error {
 	d := k.durable
-	base, index, agent := durableNames(s)
-	limit := strconv.FormatInt(d.limit, 10)
-	if archive, err := d.load(ctx, base); err == nil {
-		k.extract(ctx, pod, archive, []string{"--extract", limit}, &k.metrics.restored)
+	base, index, agent := workspaceDurableNames(s, definition.RemoteName)
+	archive, err := d.load(ctx, base)
+	if errors.Is(err, errNoSnapshot) {
+		// Snapshots saved before per-skill names were chat-wide: restore that
+		// copy once, and the next reclaim saves it under the skill's own name.
+		legacy, _, _ := durableNames(s)
+		archive, err = d.load(ctx, legacy)
+	}
+	state := "ready"
+	if err == nil {
+		if !k.extract(ctx, pod.Metadata.Name, archive, []string{"--extract", strconv.FormatInt(d.limit, 10)}, &k.metrics.restored) {
+			state = "degraded"
+		}
 	} else if !errors.Is(err, errNoSnapshot) {
 		k.metrics.restoreFailed.Add(1)
+		state = "degraded"
 	}
-	if !d.handoff {
-		return
+	if d.handoff {
+		k.restoreHandoffs(ctx, pod.Metadata.Name, index, agent)
 	}
+	return k.setWorkspaceRestoreState(ctx, pod, state)
+}
+
+func (k *KubernetesCLI) restoreHandoffs(ctx context.Context, pod, index, agent string) {
+	d := k.durable
 	restored := 0
 	for _, entry := range d.entries(ctx, index) {
 		if entry.Agent == agent || restored == handoffRestores {
@@ -348,35 +375,68 @@ func (k *KubernetesCLI) restoreWorkspace(ctx context.Context, s orchestrator.Sub
 		}
 		if archive, err := d.load(ctx, entry.Base); err == nil {
 			restored++
-			k.extract(ctx, pod, archive, []string{"--extract", limit, workspace.HandoffDirectory + "/" + entry.Agent, "ro"}, &k.metrics.handoffs)
+			k.extract(ctx, pod, archive, []string{"--extract", strconv.FormatInt(d.limit, 10), workspace.HandoffDirectory + "/" + entry.Agent, "ro"}, &k.metrics.handoffs)
 		} else if !errors.Is(err, errNoSnapshot) {
 			k.metrics.restoreFailed.Add(1)
 		}
 	}
 }
 
-func (k *KubernetesCLI) extract(ctx context.Context, pod string, archive []byte, args []string, counter interface{ Add(uint64) uint64 }) {
+func (k *KubernetesCLI) setWorkspaceRestoreState(ctx context.Context, pod workspaceObject, state string) error {
+	patch := []any{
+		map[string]any{"op": "test", "path": "/metadata/uid", "value": pod.Metadata.UID},
+		map[string]any{"op": "add", "path": "/metadata/annotations/tool-orchestrator.dev~1restore-state", "value": state},
+	}
+	status, _, err := k.api(ctx, "PATCH", "/"+pod.Metadata.Name, patch)
+	if err != nil || status != 200 {
+		return fmt.Errorf("workspace restore state publication failed")
+	}
+	return nil
+}
+
+func (k *KubernetesCLI) extract(ctx context.Context, pod string, archive []byte, args []string, counter interface{ Add(uint64) uint64 }) bool {
 	if code, err := k.streamWorkspace(ctx, pod, args, bytes.NewReader(archive), io.Discard, 0); err == nil && code == 0 {
 		counter.Add(1)
-		return
+		return true
 	}
 	k.metrics.restoreFailed.Add(1)
+	return false
 }
 
 // snapshotBeforeReclaim archives an idle pod's workspace under its command
 // lock. It returns false when a command holds the lock (reclaim later), and
 // the function that releases the lock after the pod is deleted.
-func (k *KubernetesCLI) snapshotBeforeReclaim(ctx context.Context, pod workspaceObject) (func(), bool) {
+func (k *KubernetesCLI) snapshotBeforeReclaim(ctx context.Context, pod workspaceObject) (workspaceObject, func(), bool) {
+	lock, err := k.workspaceLock(ctx, pod.Metadata.Labels[workspaceKey], Skill{TimeoutSeconds: reclaimLockSeconds})
+	if err != nil {
+		return pod, nil, false
+	}
+	release := func() { _ = k.releaseWorkspaceLock(ctx, lock) }
+	status, raw, err := k.api(ctx, "GET", "/"+pod.Metadata.Name, nil)
+	var fresh workspaceObject
+	if err != nil || status != 200 || json.Unmarshal(raw, &fresh) != nil || fresh.Metadata.UID != pod.Metadata.UID || fresh.Metadata.ResourceVersion == "" || fresh.Metadata.Labels[workspaceKey] != pod.Metadata.Labels[workspaceKey] {
+		release()
+		return pod, nil, false
+	}
+	expires, expiryError := strconv.ParseInt(fresh.Metadata.Annotations[workspaceExpires], 10, 64)
+	idle, idleError := strconv.ParseInt(fresh.Metadata.Annotations[workspaceIdle], 10, 64)
+	if expiryError != nil || idleError != nil || min(expires, idle) > time.Now().UnixMilli() {
+		release()
+		return pod, nil, false
+	}
+	pod = fresh
 	annotations := pod.Metadata.Annotations
 	base, index, agent := annotations[workspaceSnapshotKey], annotations[workspaceIndexKey], annotations[workspaceAgentKey]
 	if k.durable == nil || !snapshotBase.MatchString(base) || !handoffIndex.MatchString(index) || !agentTag.MatchString(agent) {
-		return func() {}, true
+		return pod, release, true
 	}
-	lock, err := k.workspaceLock(ctx, pod.Metadata.Labels[workspaceKey], Skill{TimeoutSeconds: reclaimLockSeconds})
-	if err != nil {
-		return nil, false
+	// Failed or interrupted restores may keep serving, but must never replace
+	// the last recoverable snapshot with empty or partially extracted state.
+	// Pods created before restore states existed save as they always did.
+	if state := annotations[workspaceRestoreState]; state == "pending" || state == "degraded" {
+		k.metrics.snapshotFailed.Add(1)
+		return pod, release, true
 	}
-	release := func() { _ = k.releaseWorkspaceLock(ctx, lock) }
 	var archive bytes.Buffer
 	code, err := k.streamWorkspace(ctx, pod.Metadata.Name, []string{"--archive", strconv.FormatInt(k.durable.limit, 10)}, bytes.NewReader(nil), &archive, k.durable.limit+(1<<20))
 	if err == nil && code == 0 {
@@ -389,7 +449,7 @@ func (k *KubernetesCLI) snapshotBeforeReclaim(ctx context.Context, pod workspace
 	} else {
 		k.metrics.snapshots.Add(1)
 	}
-	return release, true
+	return pod, release, true
 }
 
 // identityClient reaches the workload-identity endpoint (STS or the Pod

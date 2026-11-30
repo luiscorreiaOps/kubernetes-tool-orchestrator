@@ -136,6 +136,7 @@ func newWorkspaceFixture(t *testing.T, secure ...bool) *workspaceFixture {
 				return
 			}
 			metadata["uid"] = "uid-" + name
+			metadata["resourceVersion"] = "1"
 			if object["kind"] == "Pod" {
 				object["status"] = map[string]any{"phase": "Running", "containerStatuses": []any{map[string]bool{"ready": true}}}
 				f.directories[name] = t.TempDir()
@@ -164,9 +165,32 @@ func newWorkspaceFixture(t *testing.T, secure ...bool) *workspaceFixture {
 			var patch []map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&patch)
 			object := f.objects[path]
-			object["metadata"].(map[string]any)["annotations"].(map[string]any)[workspaceIdle] = patch[1]["value"]
+			metadata := object["metadata"].(map[string]any)
+			version, _ := strconv.Atoi(metadata["resourceVersion"].(string))
+			metadata["resourceVersion"] = strconv.Itoa(version + 1)
+			for _, operation := range patch {
+				if operation["op"] == "test" {
+					continue
+				}
+				key := strings.TrimPrefix(operation["path"].(string), "/metadata/annotations/")
+				key = strings.ReplaceAll(key, "~1", "/")
+				metadata["annotations"].(map[string]any)[key] = operation["value"]
+			}
 			_ = json.NewEncoder(w).Encode(object)
 		case "DELETE":
+			var options struct {
+				Preconditions map[string]string `json:"preconditions"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&options)
+			if object, exists := f.objects[path]; exists {
+				metadata := object["metadata"].(map[string]any)
+				for key, expected := range options.Preconditions {
+					if metadata[key] != expected {
+						w.WriteHeader(409)
+						return
+					}
+				}
+			}
 			delete(f.objects, path)
 			w.WriteHeader(200)
 			_, _ = w.Write([]byte(`{}`))
@@ -268,7 +292,7 @@ func TestWorkspaceValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := &KubernetesCLI{Config: c}
-	pod := k.workspacePod(testSubject, c.Skills["approved"], "key", sessionReservation{Name: "slot", UID: "uid"})
+	pod := k.workspacePod(testSubject, "approved", c.Skills["approved"], "key", sessionReservation{Name: "slot", UID: "uid"})
 	b, _ := json.Marshal(pod)
 	if strings.Contains(string(b), "Bearer") || !strings.Contains(string(b), "HTTPS_PROXY") {
 		t.Fatal(string(b))
@@ -466,6 +490,9 @@ func TestWorkspaceReconcileFailureAndPagination(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			k := fakeCLI(func(r *http.Request) (int, string, error) {
 				leases := strings.Contains(r.URL.Path, "/leases")
+				if r.Method == "POST" {
+					return 201, `{"metadata":{"uid":"lock-uid"}}`, nil
+				}
 				if r.Method == "DELETE" {
 					if mode == "delete" || (mode == "release" && leases) {
 						return 403, `{}`, nil
@@ -473,7 +500,7 @@ func TestWorkspaceReconcileFailureAndPagination(t *testing.T) {
 					return 200, `{}`, nil
 				}
 				list := map[string]any{"items": []any{}}
-				if strings.Contains(mode, "limit") || (mode == "pagination" && !r.URL.Query().Has("continue")) {
+				if strings.Contains(mode, "limit") || (mode == "pagination" && r.URL.Query().Has("labelSelector") && !r.URL.Query().Has("continue")) {
 					cursor := "next"
 					if mode == "cursor-limit" {
 						cursor = strings.Repeat("x", 2049)
@@ -491,9 +518,13 @@ func TestWorkspaceReconcileFailureAndPagination(t *testing.T) {
 					if leases {
 						name = "workspace-command-" + strings.Repeat("a", 40)
 					}
-					list["items"] = []any{map[string]any{"metadata": map[string]any{"name": name, "uid": "object-uid", "labels": map[string]string{"app": workspaceApp}, "annotations": annotations}}}
+					list["items"] = []any{map[string]any{"metadata": map[string]any{"name": name, "uid": "object-uid", "resourceVersion": "1", "labels": map[string]string{"app": workspaceApp, workspaceKey: strings.Repeat("a", 40)}, "annotations": annotations}}}
 				}
-				raw, _ := json.Marshal(list)
+				var output any = list
+				if r.Method == "GET" && !r.URL.Query().Has("labelSelector") {
+					output = list["items"].([]any)[0]
+				}
+				raw, _ := json.Marshal(output)
 				return 200, string(raw), nil
 			})
 			k.Config = workspaceConfig()
