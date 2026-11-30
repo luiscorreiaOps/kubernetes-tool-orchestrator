@@ -14,6 +14,7 @@ import (
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/operator"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
 	"io"
 	"net"
 	"net/http"
@@ -127,6 +128,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 			return nil, e
 		}
 	}
+	warnUnknownProviderFields(c, configWarnings)
 	c = inheritOutbound(c)
 	exporter, e := configuredOTLP(c)
 	if e != nil {
@@ -161,6 +163,10 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
+	resultReveal, e := configuredResultReveal(c.ResultReveal)
+	if e != nil {
+		return nil, e
+	}
 	pulseRegistry, e := configuredPulse(c)
 	if e != nil {
 		return nil, e
@@ -180,7 +186,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if c.AuditRequiredFor != "" && c.AuditRequiredFor != "all" && (c.AuditRequiredFor != "write" || !c.AuditRequired) {
 		return nil, fmt.Errorf(`audit_required_for must be "all" or "write", with audit_required`)
 	}
-	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		if closer, ok := toolFlagSource.(interface{ Close() }); ok {
 			closer.Close()
@@ -581,4 +587,55 @@ func catalogAuditEvents(event operator.Event, now time.Time) []orchestrator.Even
 		events = append(events, orchestrator.Event{Component: event.Component, Timestamp: now, Outcome: "catalog_quarantined", ResourceCount: event.Rejected})
 	}
 	return events
+}
+
+// configuredResultReveal parses result_reveal: the personal-data categories
+// each named tool returns unmasked. Unknown categories, including any attempt
+// to reveal credentials, fail startup.
+func configuredResultReveal(config map[string][]string) (map[string]protection.Reveal, error) {
+	if len(config) == 0 {
+		return nil, nil
+	}
+	reveal := make(map[string]protection.Reveal, len(config))
+	for tool, categories := range config {
+		if strings.TrimSpace(tool) == "" || len(categories) == 0 {
+			return nil, fmt.Errorf("result_reveal: each entry needs a tool ID and at least one category")
+		}
+		r, e := protection.ParseReveal(categories)
+		if e != nil {
+			return nil, fmt.Errorf("result_reveal[%q]: %w", tool, e)
+		}
+		reveal[tool] = r
+	}
+	return reveal, nil
+}
+
+// configWarnings receives startup warnings about the configuration.
+var configWarnings io.Writer = os.Stderr
+
+// warnUnknownProviderFields reports provider settings the service does not
+// know, such as a misspelled "required_groups", which would otherwise be
+// ignored silently. It runs on the configuration as written, before outbound
+// inheritance re-encodes (and drops) unknown fields. A later release will
+// reject them; for now startup continues.
+func warnUnknownProviderFields(c orchestrator.ServiceConfig, w io.Writer) {
+	blocks := []struct {
+		name string
+		raw  json.RawMessage
+	}{{"registry", c.Registry}, {"auth", c.Auth}, {"credentials", c.Credentials}, {"policy", c.Policy}, {"internet_policy", c.InternetPolicy}, {"task_policy", c.TaskPolicy}}
+	if p, e := parse(c.Registry); e == nil && len(p.Upstream) > 0 {
+		blocks = append(blocks, struct {
+			name string
+			raw  json.RawMessage
+		}{"registry.upstream", p.Upstream})
+	}
+	for _, block := range blocks {
+		if len(block.raw) == 0 {
+			continue
+		}
+		var p providerConfig
+		if e := strictUnmarshal(block.raw, &p); e != nil && strings.Contains(e.Error(), "unknown field") {
+			fmt.Fprintf(w, "toolorchestrator config warning: %s: %v (ignored; this will fail startup in a future release)\n", block.name, e)
+		}
+	}
 }

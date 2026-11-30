@@ -94,8 +94,12 @@ A definition may include `injected_arguments`, values your registry computes
 for the verified subject, for example `{"allowed_kb_ids": ["kb-1"]}` for a
 retrieval tool. KTO validates the model's arguments against the schema, then
 writes these values into them, replacing anything the model sent under the same
-name, and the policy and dispatch guard see the final arguments. Leave these
-properties out of the `input_schema` shown to the model.
+name, and the policy and dispatch guard see the final arguments. A model key
+that equals an injected name ignoring case (`ALLOWED_KB_IDS`, or Unicode
+look-alikes that fold to it) is dropped, because many downstream JSON decoders
+match field names case-insensitively. Leave these properties out of the
+`input_schema` shown to the model, and prefer `"additionalProperties": false`
+in that schema so the model cannot send fields the tool does not expect.
 
 Targets (`targets` in the config) map the definition's `target` alias to a URL,
 so your registry never stores routable addresses. See

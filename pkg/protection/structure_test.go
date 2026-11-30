@@ -63,7 +63,7 @@ func TestStructuralMaskerBoundsKeysAndDiscardsLongValues(t *testing.T) {
 }
 
 func FuzzStructuralMasker(f *testing.F) {
-	for _, seed := range []string{`{"token":[1,{"secret":"private"}],"ok":true}`, `{"\u0074oken":1234,"text":"escaped\"quote"}`, `[null,false,{"bank_account":42}]`, `{"password":"` + strings.Repeat("x", 80000) + `"}`, `{"x":`} {
+	for _, seed := range []string{`{"token":[1,{"secret":"private"}],"ok":true}`, `{"\u0074oken":1234,"text":"escaped\"quote"}`, `[null,false,{"bank_account":42}]`, `{"password":"` + strings.Repeat("x", 80000) + `"}`, `{"x":`, `{"content":[{"type":"text","text":"{\"token\":\"t\",\"a\":[\"{\\\"email\\\":1}\"]}"}]}`, `["  [{\"Phone\":\"1\"}]"]`} {
 		f.Add([]byte(seed), uint16(17))
 	}
 	f.Fuzz(func(t *testing.T, raw []byte, width uint16) {
@@ -94,7 +94,7 @@ func FuzzStructuralMasker(f *testing.F) {
 			switch node := value.(type) {
 			case map[string]any:
 				for key, item := range node {
-					if sensitiveKey(key) && item != Redacted {
+					if hiddenKey(key, 0) && item != Redacted {
 						t.Fatal("sensitive field survived")
 					}
 					check(item)
@@ -102,6 +102,16 @@ func FuzzStructuralMasker(f *testing.F) {
 			case []any:
 				for _, item := range node {
 					check(item)
+				}
+			case string:
+				// A JSON document carried as text is masked like a nested value.
+				if trimmed := strings.TrimLeft(node, " \t\r\n"); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+					nested := json.NewDecoder(strings.NewReader(node))
+					nested.UseNumber()
+					var inner any
+					if nested.Decode(&inner) == nil {
+						check(inner)
+					}
 				}
 			}
 		}
