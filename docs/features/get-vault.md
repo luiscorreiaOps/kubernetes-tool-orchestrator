@@ -462,7 +462,7 @@ Each step emits an event to the audit queue (JSON lines on standard output):
 | --- | --- | --- |
 | `secret-grant` | `granted` / `unavailable` | Every `get_vault` request that passes input validation and rate limits (when audit is required and no capacity can be reserved, the request is refused without an event). |
 | `secret-consume` | `consumed` / `rejected` | Every handle presented at dispatch. On the owner replica of a forwarded handle, `consumed_for_peer` / `rejected`. |
-| `secret-resolve` | `resolved` / `failed` | Every backend resolution after a successful consume. |
+| `secret-resolve` | `resolved` / `failed` | Every backend resolution after a successful consume; `duration_ms` is the backend latency. |
 
 Fields: `timestamp`, `invocation_id`, masked `tenant_id`, `actor_id`,
 `agent_id`, `session_id`, `tool_id`, `version`, `target`, `secret_alias`,
@@ -533,6 +533,20 @@ request a new handle. Rate limits apply per replica.
 The handle key file can be shared by all replicas or differ per replica; it is
 read at startup. Rotating it means restarting, which invalidates every
 outstanding handle.
+
+## Live validation
+
+`pkg/secrets/live_test.go` (build tag `live`, never run in CI) drives a real
+grant, redemption and tool call through the HTTP API against real AWS Secrets
+Manager, Parameter Store and Vault. A local tool target checks it received the
+value; the test fails if the model answer or any audit event contains it. It
+reads `KTO_LIVE_*` variables (region, ARN, parameter names, Vault address,
+role and path, a service-account token, short-lived STS credentials and the
+expected value) and is skipped without them:
+
+```bash
+go test -tags live -run TestLive -v ./pkg/secrets
+```
 
 ## Operations and troubleshooting
 

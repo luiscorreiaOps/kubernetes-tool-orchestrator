@@ -420,14 +420,19 @@ func (c *Core) redeemSecret(ctx context.Context, s Subject, d Definition, bindin
 		c.secretCounts.unresolved.Add(1)
 		return SecretHeader{}, SecretError("audit_unavailable")
 	}
+	started := time.Now()
 	header, e := c.options.Secrets.Resolve(ctx, claim.Alias)
+	// The resolve event carries the backend latency.
+	event := c.secretEvent(ctx, secretResolveComponent, s, binding, claim.HandleID, "resolved", "")
+	event.DurationMS = time.Since(started).Milliseconds()
 	if e != nil {
 		c.secretCounts.unresolved.Add(1)
-		resolved(c.secretEvent(ctx, secretResolveComponent, s, binding, claim.HandleID, "failed", secretReason(e)))
+		event.Outcome, event.ErrorReason = "failed", secretReason(e)
+		resolved(event)
 		return SecretHeader{}, e
 	}
 	c.secretCounts.redeemed.Add(1)
-	resolved(c.secretEvent(ctx, secretResolveComponent, s, binding, claim.HandleID, "resolved", ""))
+	resolved(event)
 	return header, nil
 }
 
