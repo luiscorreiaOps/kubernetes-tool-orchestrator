@@ -182,8 +182,8 @@ func validPeerAddress(address string) bool {
 
 // keep masks and stores a result, evicting expired and then oldest entries.
 // Delegation ancestors may read a sub-task's result; nobody else can.
-func (l *largeResults) keep(s Subject, ancestors []Subject, raw []byte, credential string, reveal protection.Reveal, scope largeResultScope) (string, string) {
-	body := maskLargeResult(raw, credential, reveal)
+func (l *largeResults) keep(s Subject, ancestors []Subject, raw []byte, literals []string, reveal protection.Reveal, scope largeResultScope) (string, string) {
+	body := maskLargeResult(raw, literals, reveal)
 	ref := l.newRef()
 	l.insert(ref, &largeEntry{scope: scope, subject: s, readers: append([]Subject{s}, ancestors...), body: body, size: len(body)})
 	l.stored.Add(1)
@@ -343,9 +343,9 @@ func runeStart[T string | []byte](text T, index int) int {
 
 // maskLargeResult uses the same stateful protection as streamed results:
 // structural JSON fields are removed before the text-pattern windows run.
-func maskLargeResult(raw []byte, credential string, reveal protection.Reveal) string {
+func maskLargeResult(raw []byte, literals []string, reveal protection.Reveal) string {
 	var out strings.Builder
-	masker := newStreamMasker(credential, reveal, func(text string) bool { out.WriteString(text); return true })
+	masker := newStreamMasker(literals, reveal, func(text string) bool { out.WriteString(text); return true })
 	masker.feed(raw, true)
 	return out.String()
 }

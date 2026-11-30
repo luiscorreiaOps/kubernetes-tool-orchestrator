@@ -101,7 +101,7 @@ func TestInjectedArgumentsDropCaseFoldedModelKeys(t *testing.T) {
 	injected := map[string]json.RawMessage{"allowed_kb_ids": json.RawMessage(`["kb-own"]`), "Scope": json.RawMessage(`"own"`), "scope": json.RawMessage(`"mine"`)}
 	c := injectingCore(t, injected, `{"type":"object"}`, &seen, &policy)
 	arguments := json.RawMessage(`{"message":"x","allowed_kb_idſ":["kb-other"],"ALLOWED_KB_IDS":["kb-other"],"SCOPE":"all"}`)
-	if _, e := c.Execute(t.Context(), subject, Call{"id-a", "1", arguments}); e != nil {
+	if _, e := c.Execute(t.Context(), subject, Call{ToolID: "id-a", Version: "1", Arguments: arguments}); e != nil {
 		t.Fatal(e)
 	}
 	var got map[string]json.RawMessage

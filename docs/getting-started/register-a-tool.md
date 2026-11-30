@@ -101,6 +101,14 @@ match field names case-insensitively. Leave these properties out of the
 `input_schema` shown to the model, and prefer `"additionalProperties": false`
 in that schema so the model cannot send fields the tool does not expect.
 
+A definition may also include `secret_aliases`, the
+[GetVault](../features/get-vault.md) aliases this subject may use with this tool,
+for example `["billing-api-key"]` for users of the billing support group. It
+holds names only (at most 16, `[a-z][a-z0-9_.-]{0,62}`); the source, header and
+approved targets are in the operator's `secrets` configuration, and both must
+allow a use. Compute it per subject as you do `injected_arguments`; a malformed
+list grants nothing. The Kubernetes catalog does not carry this field.
+
 Targets (`targets` in the config) map the definition's `target` alias to a URL,
 so your registry never stores routable addresses. See
 [contracts](../reference/contracts.md) for every port.

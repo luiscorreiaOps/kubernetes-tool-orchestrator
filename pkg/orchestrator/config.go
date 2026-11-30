@@ -61,6 +61,9 @@ type ServiceConfig struct {
 	// name, address, birth_date, national_id, payment) its results keep
 	// unmasked. Credentials are always masked.
 	ResultReveal map[string][]string `json:"result_reveal,omitempty"`
+	// Secrets configures tool_orchestrator_get_vault: backends, aliases and
+	// the handle key (tool-api mode only). See docs/features/get-vault.md.
+	Secrets json.RawMessage `json:"secrets,omitempty"`
 }
 
 // LargeResultsConfig enables paged large results in tool-api mode. Zero values

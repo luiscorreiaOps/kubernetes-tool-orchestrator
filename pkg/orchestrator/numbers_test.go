@@ -33,13 +33,13 @@ func TestLargeNumericExponentsAreRejectedBeforeSchemaEvaluation(t *testing.T) {
 	if e := ValidateSchema(json.RawMessage(`{"type":"object","properties":{"value":{"minimum":1e-1000000000}}}`)); e == nil {
 		t.Fatal("unbounded schema number accepted")
 	}
-	if _, e := protectResult(json.RawMessage(`{"value":1e-1000000000}`), "", 0); Code(e) != "execution_failed" {
+	if _, e := protectResult(json.RawMessage(`{"value":1e-1000000000}`), nil, 0); Code(e) != "execution_failed" {
 		t.Fatal(e)
 	}
 }
 
 func TestResultNumbersDoNotLosePrecision(t *testing.T) {
-	output, e := protectResult(json.RawMessage(`{"value":9223372036854775807}`), "", 0)
+	output, e := protectResult(json.RawMessage(`{"value":9223372036854775807}`), nil, 0)
 	if e != nil || string(output) != `{"value":9223372036854775807}` {
 		t.Fatal(string(output), e)
 	}
