@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const MaxAuditQueue = 1024
@@ -80,7 +81,8 @@ func auditEventBytes(e Event) int {
 	return len(e.Component) + len(e.InvocationID) + len(e.TenantID) + len(e.ActorID) + len(e.AgentID) + len(e.SessionID) + len(e.ToolID) + len(e.Version) + len(e.TaskID) + len(e.ParentTaskID) + len(e.Outcome) + len(e.SecretAlias) + len(e.SecretHandleID) + len(e.Purpose)
 }
 
-// Dropped counts rejected events and queued events discarded during shutdown.
+// Dropped counts rejected events and queued events a blocked sink could not
+// take within AuditFlushGrace at shutdown.
 // A sink accepting an event is not proof of durable delivery.
 func (q *AuditQueue) Dropped() uint64 { return q.dropped.Load() }
 
@@ -95,12 +97,36 @@ func (q *AuditQueue) Run(ctx context.Context) {
 	case <-done:
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	q.stopped = true
+	q.mu.Unlock()
+	// Deliver what is already queued while the sink keeps up, for at most
+	// AuditFlushGrace, so a blocked sink still cannot hold shutdown.
+	flushed := make(chan struct{})
+	go func() { defer close(flushed); <-done; q.flush() }()
+	select {
+	case <-flushed:
+	case <-time.After(AuditFlushGrace):
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	for {
 		select {
 		case <-q.events:
 			q.dropped.Add(1)
+		default:
+			return
+		}
+	}
+}
+
+// AuditFlushGrace bounds how long shutdown delivers already queued events.
+var AuditFlushGrace = 2 * time.Second
+
+func (q *AuditQueue) flush() {
+	for {
+		select {
+		case event := <-q.events:
+			q.sink.Observe(event)
 		default:
 			return
 		}

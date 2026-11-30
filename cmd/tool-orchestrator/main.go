@@ -614,7 +614,10 @@ func runService(ctx context.Context, address string, handler http.Handler) error
 	if server, ok := handler.(*orchestrator.Server); ok && server.Cleanup != nil {
 		defer server.Cleanup()
 	}
-	work, cancel := context.WithCancel(ctx)
+	// Background work (audit delivery above all) outlives the signal until
+	// the listeners have drained their in-flight requests, so their audit
+	// events are delivered instead of dropped.
+	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var background sync.WaitGroup
 	if server, ok := handler.(*orchestrator.Server); ok && server.Background != nil {
 		background.Add(1)
@@ -622,9 +625,9 @@ func runService(ctx context.Context, address string, handler http.Handler) error
 	}
 	var e error
 	if hasPeer {
-		e = peer.serve(work, address)
+		e = peer.serve(ctx, address)
 	} else {
-		e = serve(work, address, handler)
+		e = serve(ctx, address, handler)
 	}
 	cancel()
 	background.Wait()
