@@ -184,6 +184,9 @@ func (c *Core) scheduleGate(ctx context.Context, s Subject) *ScheduleResponse {
 }
 
 func (c *Core) getSchedule(ctx context.Context, s Subject, in ScheduleRequest) (ScheduleResponse, error) {
+	if e := c.NativeToolAvailable(ctx, s, GetScheduleToolName); e != nil {
+		return ScheduleResponse{}, e
+	}
 	if refusal := c.scheduleGate(ctx, s); refusal != nil {
 		return *refusal, nil
 	}

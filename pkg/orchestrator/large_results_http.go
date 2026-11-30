@@ -16,7 +16,7 @@ const forwardedReadHeader = "X-KTO-Forwarded-Read"
 
 // ReadResultTool is the third meta-tool, listed only when large results are on.
 func ReadResultTool() Discovered {
-	return Discovered{Entry: Entry{Name: "tool_orchestrator_read_result", Description: "Read more of a large tool result returned with a result_ref: pass next_offset to read the next page, or query to find text in the full result. A page with pending true is a result still arriving: read again from next_offset until a page reports complete."},
+	return Discovered{Entry: Entry{Name: ReadResultToolName, Description: "Read more of a large tool result returned with a result_ref: pass next_offset to read the next page, or query to find text in the full result. A page with pending true is a result still arriving: read again from next_offset until a page reports complete."},
 		Schema: json.RawMessage(`{"type":"object","properties":{"result_ref":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":32768},"query":{"type":"string","minLength":1,"maxLength":256},"max_matches":{"type":"integer","minimum":1,"maximum":20}},"required":["result_ref"],"additionalProperties":false}`)}
 }
 
@@ -49,6 +49,9 @@ func (s *Server) readLargeResult(w http.ResponseWriter, r *http.Request, subject
 // resultPage reads locally, or forwards once to the owning replica after
 // confirming the owner is a current peer. Unknown owners are never contacted.
 func (s *Server) resultPage(r *http.Request, subject Subject, in ResultRead) (ResultPage, error) {
+	if e := s.Core.NativeToolAvailable(r.Context(), subject, ReadResultToolName); e != nil {
+		return ResultPage{}, e
+	}
 	owner := LargeResultOwner(in.ResultRef)
 	if owner == "" || owner == s.Core.LargeResultSelf() || r.Header.Get(forwardedReadHeader) != "" {
 		return s.Core.ReadResultContext(r.Context(), subject, in)

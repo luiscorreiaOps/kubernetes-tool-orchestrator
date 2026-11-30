@@ -24,6 +24,8 @@ GetVault is optional. Without a `secrets` block nothing changes: no meta-tool,
 no route, no `secret_handles` field in the execute schema, no metrics. It is
 available in `tool-api` mode only.
 
+To pause GetVault for maintenance without a restart, use a [tool flag](tool-flags.md#pause-a-native-tool-for-maintenance) named like the tool.
+
 ## How it works
 
 ```mermaid

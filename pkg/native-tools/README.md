@@ -2,7 +2,9 @@
 
 Native tools are the tools KTO itself offers to the model. Their names start
 with `tool_orchestrator_`, a namespace no catalog tool can use. Each one is
-off unless its configuration block is set.
+off unless its configuration block is set, and every one except discovery and
+execution can be paused at runtime for maintenance with a tool flag named like
+the tool ([tool flags](../../docs/features/tool-flags.md#pause-a-native-tool-for-maintenance)).
 
 | Tool | Feature | Turned on by | Model-facing side | Engine |
 | --- | --- | --- | --- | --- |

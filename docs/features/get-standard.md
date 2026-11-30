@@ -36,6 +36,8 @@ GetStandard covers what can be decided by a rule.
 GetStandard is optional. Without a `standards` block nothing changes: no tool,
 no route, no check before any tool.
 
+To pause GetStandard for maintenance without a restart, use a [tool flag](tool-flags.md#pause-a-native-tool-for-maintenance) named like the tool.
+
 ## How it works
 
 ```mermaid

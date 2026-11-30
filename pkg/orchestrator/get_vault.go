@@ -232,6 +232,9 @@ func (c *Core) GetVault(ctx context.Context, s Subject, in VaultRequest) (VaultG
 	if c.options.Secrets == nil {
 		return unavailableGrant, nil
 	}
+	if e := c.NativeToolAvailable(ctx, s, GetVaultToolName); e != nil {
+		return VaultGrant{}, e
+	}
 	if wait := c.options.Secrets.AdmitGrant(s, in.Alias); wait > 0 {
 		c.secretCounts.limited.Add(1)
 		return VaultGrant{}, &Error{Code: codeOverloaded, Message: "secret grant rate reached", RetryAfter: wait}
