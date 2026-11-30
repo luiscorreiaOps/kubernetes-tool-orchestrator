@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -225,7 +226,7 @@ func TestLargeResultIsolationAndExpiry(t *testing.T) {
 	}
 	var metrics bytes.Buffer
 	c.Metrics(&metrics)
-	for _, line := range []string{`tool_orchestrator_large_results_total{event="stored"} 1`, `tool_orchestrator_large_results_total{event="evicted"} 1`, `tool_orchestrator_large_results_total{event="read"} 1`, `tool_orchestrator_large_results_total{event="not_found"} 6`, "tool_orchestrator_large_results_stored 0", "tool_orchestrator_large_results_stored_bytes 0"} {
+	for _, line := range []string{`tool_orchestrator_large_results_total{event="stored"} 1`, `tool_orchestrator_large_results_total{event="evicted"} 1`, `tool_orchestrator_large_results_total{event="read"} 1`, `tool_orchestrator_large_results_total{event="not_found"} 6`, "tool_orchestrator_large_results_stored 0", "tool_orchestrator_large_results_stored_bytes 0", fmt.Sprintf("tool_orchestrator_large_results_capacity_bytes %d", c.large.options.TotalBytes), fmt.Sprintf("tool_orchestrator_large_results_capacity %d", c.large.options.Entries)} {
 		if !strings.Contains(metrics.String(), line+"\n") {
 			t.Fatal("missing metric", line, metrics.String())
 		}

@@ -1,0 +1,31 @@
+{{- if .Values.metrics.podMonitor.enabled }}
+{{- $m := .Values.metrics.podMonitor }}
+# Prometheus Operator scraping of /metrics on the API and the other KTO
+# components (not the GetStandard validator, which has no metrics). Off by
+# default. The token Secret holds the value of metrics_token_file.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "kto.fullname" . }}
+  labels:
+    {{- include "kto.labels" . | nindent 4 }}
+    {{- with $m.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "kto.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [api, schedule, coordinator, internet, cli-controller]}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: {{ $m.interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ required "metrics.podMonitor.tokenSecret.name is required: a Secret with the metrics token" $m.tokenSecret.name }}
+          key: {{ $m.tokenSecret.key }}
+{{- end }}

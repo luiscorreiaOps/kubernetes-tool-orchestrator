@@ -236,6 +236,20 @@ cli:
     ingress: []
     egress: []
 
+# ----------------------------------------------------- metrics
+# Optional Prometheus Operator PodMonitor for /metrics (off by default). Set
+# metrics_token_file in the service config and put the same token in a Secret.
+# Dashboards: deploy/observability/grafana and deploy/observability/datadog.
+metrics:
+  podMonitor:
+    enabled: false
+    tokenSecret:
+      name: ""
+      key: token
+    interval: 30s
+    # Extra labels, for example `release: prometheus` for the Operator's selector.
+    labels: {}
+
 # ----------------------------------------------------- GetStandard
 # tool_orchestrator_get_standard: company standards for generated code,
 # checked by an isolated validator (docs/features/get-standard.md). Profiles in

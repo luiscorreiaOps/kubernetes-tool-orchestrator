@@ -137,6 +137,216 @@ spec:
           annotations:
             summary: The GetStandard validator is failing.
             description: Checks in {{ $labels.namespace }} end in errors. Guarded tools are refused while the validator cannot answer. Check the validator pods, their token and the profile rules (a missing rules file answers 500).
+    - name: tool-orchestrator.slo
+      # Error budget burn for the 99% SLOs (budget 1%), multiwindow: page at
+      # 14.4x (2% of a 30-day budget in 1 hour), ticket at 6x (5% in 6 hours).
+      rules:
+        - alert: ToolOrchestratorSLOExecutionBudgetBurnFast
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[1h])) / sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"ok|overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[1h]))) > 0.144
+            and
+            (sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[5m])) / sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"ok|overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[5m]))) > 0.144
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: Tool executions fail on the KTO side or at the tool targets fast enough to exhaust the 99% SLO error budget.
+            description: The error ratio in {{ $labels.namespace }} is above 14.4x the budget over 1h and 5m. See docs/operations/slo.md.
+        - alert: ToolOrchestratorSLOExecutionBudgetBurnSlow
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[6h])) / sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"ok|overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[6h]))) > 0.06
+            and
+            (sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[30m])) / sum by (namespace) (rate(tool_orchestrator_execution_attempts_total{outcome=~"ok|overloaded|timeout|unavailable|internal|invalid_schema|execution_failed"}[30m]))) > 0.06
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Tool executions fail on the KTO side or at the tool targets, consuming the 99% SLO error budget.
+            description: The error ratio in {{ $labels.namespace }} is above 6x the budget over 6h and 30m. See docs/operations/slo.md.
+        - alert: ToolOrchestratorSLOScheduleDeliveryBudgetBurnFast
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"missed|rejected"}[1h])) / sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"delivered|missed|rejected"}[1h]))) > 0.144
+            and
+            (sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"missed|rejected"}[5m])) / sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"delivered|missed|rejected"}[5m]))) > 0.144
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: GetSchedule runs are missed or refused fast enough to exhaust the 99% SLO error budget.
+            description: The error ratio in {{ $labels.namespace }} is above 14.4x the budget over 1h and 5m. See docs/operations/slo.md.
+        - alert: ToolOrchestratorSLOScheduleDeliveryBudgetBurnSlow
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"missed|rejected"}[6h])) / sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"delivered|missed|rejected"}[6h]))) > 0.06
+            and
+            (sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"missed|rejected"}[30m])) / sum by (namespace) (rate(tool_orchestrator_schedule_deliveries_total{outcome=~"delivered|missed|rejected"}[30m]))) > 0.06
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: GetSchedule runs are missed or refused, consuming the 99% SLO error budget.
+            description: The error ratio in {{ $labels.namespace }} is above 6x the budget over 6h and 30m. See docs/operations/slo.md.
+        - alert: ToolOrchestratorSLOStandardBudgetBurnFast
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_standard_checks_total{result="error"}[1h])) / sum by (namespace) (rate(tool_orchestrator_standard_checks_total[1h]))) > 0.144
+            and
+            (sum by (namespace) (rate(tool_orchestrator_standard_checks_total{result="error"}[5m])) / sum by (namespace) (rate(tool_orchestrator_standard_checks_total[5m]))) > 0.144
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: GetStandard checks end in validator errors fast enough to exhaust the 99% SLO error budget.
+            description: The error ratio in {{ $labels.namespace }} is above 14.4x the budget over 1h and 5m. See docs/operations/slo.md.
+        - alert: ToolOrchestratorSLOStandardBudgetBurnSlow
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_standard_checks_total{result="error"}[6h])) / sum by (namespace) (rate(tool_orchestrator_standard_checks_total[6h]))) > 0.06
+            and
+            (sum by (namespace) (rate(tool_orchestrator_standard_checks_total{result="error"}[30m])) / sum by (namespace) (rate(tool_orchestrator_standard_checks_total[30m]))) > 0.06
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: GetStandard checks end in validator errors, consuming the 99% SLO error budget.
+            description: The error ratio in {{ $labels.namespace }} is above 6x the budget over 6h and 30m. See docs/operations/slo.md.
+        - alert: ToolOrchestratorSLOAPIBudgetBurnFast
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics",code="5xx"}[1h])) / sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics"}[1h]))) > 0.144
+            and
+            (sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics",code="5xx"}[5m])) / sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics"}[5m]))) > 0.144
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: KTO endpoints answer with 5xx fast enough to exhaust the 99% SLO error budget.
+            description: The 5xx ratio of KTO endpoints in {{ $labels.namespace }} is above 14.4x the budget over 1h and 5m. See the endpoints section of the dashboard and docs/operations/slo.md.
+        - alert: ToolOrchestratorSLOAPIBudgetBurnSlow
+          expr: |
+            (sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics",code="5xx"}[6h])) / sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics"}[6h]))) > 0.06
+            and
+            (sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics",code="5xx"}[30m])) / sum by (namespace) (rate(tool_orchestrator_http_requests_total{route!~"/healthz|/readyz|/metrics"}[30m]))) > 0.06
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: KTO endpoints answer with 5xx, consuming the 99% SLO error budget.
+            description: The 5xx ratio of KTO endpoints in {{ $labels.namespace }} is above 6x the budget over 6h and 30m. See the endpoints section of the dashboard and docs/operations/slo.md.
+    - name: tool-orchestrator.resources
+      # Storage, models, network and pod resources. Uses kube-state-metrics,
+      # cAdvisor and kubelet volume metrics next to KTO's own.
+      rules:
+        - alert: ToolOrchestratorStorageNearlyFull
+          expr: |
+            max by (namespace) (tool_orchestrator_schedule_storage_bytes / tool_orchestrator_schedule_storage_capacity_bytes) > 0.8
+            or max by (namespace) (tool_orchestrator_schedule_records / tool_orchestrator_schedule_record_capacity) > 0.8
+            or max by (namespace) (tool_orchestrator_inbox_reserved_bytes / tool_orchestrator_inbox_byte_capacity) > 0.8
+            or max by (namespace) (tool_orchestrator_large_results_stored_bytes / tool_orchestrator_large_results_capacity_bytes) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A KTO store is more than 80% full."
+            description: "GetSchedule store or records, the durable inbox (80%) or large results memory (90%) in {{ $labels.namespace }} is nearly full. New schedules or invocations are refused when full; large results evict older ones."
+        - alert: ToolOrchestratorVolumeNearlyFull
+          expr: |
+            max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) > 0.8
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A volume in the KTO namespace is more than 80% full."
+            description: "Volume {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is above 80%. Grow the PVC before writes fail."
+        - alert: ToolOrchestratorVolumeFull
+          expr: |
+            max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) > 0.9
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "A volume in the KTO namespace is more than 90% full."
+            description: "Volume {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is above 90%. Writes to the schedule journal or the inbox will start failing."
+        - alert: ToolOrchestratorScheduleStorageFailures
+          expr: |
+            sum by (namespace) (increase(tool_orchestrator_schedule_storage_failures_total[10m])) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "GetSchedule journal writes are failing."
+            description: "The coordinator in {{ $labels.namespace }} cannot write its journal (full or broken volume). Runs are held and resent; check the volume."
+        - alert: ToolOrchestratorModelOffline
+          expr: |
+            max by (namespace, resource) (tool_orchestrator_pulse_state{state="offline"}) == 1
+            and on (namespace, resource) max by (namespace, resource) (tool_orchestrator_pulse_resource_info{kind=~"llm|provider"}) == 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "A model is offline."
+            description: "Pulse reports model {{ $labels.resource }} in {{ $labels.namespace }} offline. Runtimes asking /v1/pulse/recommend are steered to the next member of its group."
+        - alert: ToolOrchestratorModelDegraded
+          expr: |
+            max by (namespace, resource) (tool_orchestrator_pulse_state{state="degraded"}) == 1
+            and on (namespace, resource) max by (namespace, resource) (tool_orchestrator_pulse_resource_info{kind=~"llm|provider"}) == 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A model is slow or erroring."
+            description: "Pulse reports model {{ $labels.resource }} in {{ $labels.namespace }} degraded (latency, errors or rate limits) for 10 minutes."
+        - alert: ToolOrchestratorNetworkErrors
+          expr: |
+            sum by (namespace, pod) (rate(container_network_receive_packets_dropped_total[5m]) + rate(container_network_transmit_packets_dropped_total[5m]) + rate(container_network_receive_errors_total[5m]) + rate(container_network_transmit_errors_total[5m])) > 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A pod drops packets or has network errors."
+            description: "Pod {{ $labels.pod }} in {{ $labels.namespace }} drops packets or has network errors (more than 1 per second). Check node bandwidth and the CNI; KTO shows it as timeouts."
+        - alert: ToolOrchestratorMemoryNearLimit
+          expr: |
+            max by (namespace, pod) (sum by (namespace, pod) (container_memory_working_set_bytes{container!=""}) / sum by (namespace, pod) (kube_pod_container_resource_limits{resource="memory"})) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A pod uses more than 90% of its memory limit."
+            description: "Pod {{ $labels.pod }} in {{ $labels.namespace }} is close to being killed for memory (OOMKilled). Raise the limit or the replicas."
+        - alert: ToolOrchestratorOOMKilled
+          expr: |
+            sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[10m])) > 0
+            and on (namespace, pod) max by (namespace, pod) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) == 1
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: "A container was killed for lack of memory."
+            description: "Pod {{ $labels.pod }} in {{ $labels.namespace }} restarted after an OOMKill. Raise its memory limit."
+        - alert: ToolOrchestratorCPUThrottled
+          expr: |
+            sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total[5m])) / sum by (namespace, pod) (rate(container_cpu_cfs_periods_total[5m])) > 0.25
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A pod is CPU throttled."
+            description: "Pod {{ $labels.pod }} in {{ $labels.namespace }} is throttled in more than 25% of CPU periods; latency suffers. Raise the CPU limit or the replicas."
+        - alert: ToolOrchestratorAutoscalerAtMaximum
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas >= on (namespace, horizontalpodautoscaler) kube_horizontalpodautoscaler_spec_max_replicas
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "An autoscaler is at its maximum replicas."
+            description: "Autoscaler {{ $labels.horizontalpodautoscaler }} in {{ $labels.namespace }} cannot add replicas; load beyond this is queued or refused. Raise maxReplicas or the per-pod capacity."
+        - alert: ToolOrchestratorPodsPending
+          expr: |
+            sum by (namespace) (kube_pod_status_phase{phase="Pending"}) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pods cannot be scheduled."
+            description: "Pods in {{ $labels.namespace }} stay Pending: no node has the CPU, memory or labels they need."
     - name: tool-orchestrator.pulse
       rules:
         - alert: ToolOrchestratorPulseResourceOffline

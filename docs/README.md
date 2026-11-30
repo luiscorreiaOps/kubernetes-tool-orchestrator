@@ -65,6 +65,8 @@ Pages marked 🛠️ describe a tool the model calls.
 - [Runbook](operations/runbook.md)
 - [Capacity and limits](operations/capacity.md)
 - [Observability](operations/observability.md)
+- [Dashboards: Datadog and Grafana](operations/dashboards.md)
+- [Service level objectives](operations/slo.md)
 - [Trace correlation privacy profile](operations/trace-context.md)
 - [Execution reports](operations/reporting.md): audit event schema and Loki/Datadog report queries
 - [Alerts and image verification](operations/alerts.md)

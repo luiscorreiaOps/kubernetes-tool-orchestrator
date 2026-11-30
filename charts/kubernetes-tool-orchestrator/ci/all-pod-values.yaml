@@ -15,6 +15,10 @@ cli:
   enabled: true
   session:
     image: example.test/kto-session-runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+metrics:
+  podMonitor:
+    enabled: true
+    tokenSecret: {name: kto-metrics}
 standards:
   enabled: true
   image: registry.example.com/kto-standards-validator@sha256:0000000000000000000000000000000000000000000000000000000000000000

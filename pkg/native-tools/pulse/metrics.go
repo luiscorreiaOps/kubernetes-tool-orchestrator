@@ -10,6 +10,12 @@ import (
 // requests or user data.
 func (r *Registry) WriteMetrics(w io.Writer) {
 	view, _ := r.Local("")
+	// The kind of each resource (llm, provider, mcp, http, tool…), to join or
+	// share as a label: dashboards use it to show models apart from tools.
+	_, _ = fmt.Fprintln(w, "# TYPE tool_orchestrator_pulse_resource_info gauge")
+	for _, status := range view.Resources {
+		_, _ = fmt.Fprintf(w, "tool_orchestrator_pulse_resource_info{resource=%q,kind=%q} 1\n", status.ID, status.Kind)
+	}
 	_, _ = fmt.Fprintln(w, "# TYPE tool_orchestrator_pulse_state gauge")
 	for _, status := range view.Resources {
 		for _, state := range States {

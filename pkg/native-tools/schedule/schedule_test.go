@@ -799,3 +799,35 @@ func TestEvictionPrefersOwnHistoryAndIsAudited(t *testing.T) {
 		t.Fatal("eviction not audited")
 	}
 }
+
+// The store reports how full it is, so a dashboard can warn before it fills.
+func TestStorageMetrics(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	f.create(ana, orchestrator.ScheduleRequest{})
+	f.journal.putErr = errors.New("no space left on device")
+	f.clock.set(at(7, 15, 0))
+	f.service.Tick(context.Background())
+	var out bytes.Buffer
+	f.service.WriteMetrics(&out)
+	text := out.String()
+	for _, line := range []string{
+		"tool_orchestrator_schedule_records 1",
+		fmt.Sprintf("tool_orchestrator_schedule_record_capacity %d", maxSchedules),
+		fmt.Sprintf("tool_orchestrator_schedule_storage_capacity_bytes %d", maxStoredBytes),
+		"tool_orchestrator_schedules_held 1",
+		"tool_orchestrator_schedule_storage_failures_total 1",
+	} {
+		if !strings.Contains(text, line) {
+			t.Fatal(line, text)
+		}
+	}
+	if strings.Contains(text, "tool_orchestrator_schedule_storage_bytes 0\n") {
+		t.Fatal("stored bytes not counted")
+	}
+	f.clock.set(at(7, 15, 0).Add(storageHold + time.Second))
+	out.Reset()
+	f.service.WriteMetrics(&out)
+	if !strings.Contains(out.String(), "tool_orchestrator_schedules_held 0") {
+		t.Fatal("an expired hold is still counted")
+	}
+}

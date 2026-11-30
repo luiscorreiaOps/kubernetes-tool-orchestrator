@@ -68,6 +68,9 @@ spec:
       annotations:
         sidecar.istio.io/inject: "false"
         checksum/config: {{ .config | sha256sum }}
+        {{- with (dig "podAnnotations" (dict) $v) }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: {{ .automountToken }}
