@@ -33,13 +33,16 @@ const (
 	warmPoolLabel            = "tool-orchestrator-pool"
 	slotLabelValue           = "tool-orchestrator-slot"
 	warmAssignmentMargin     = 5 * time.Second
-	maximumWarmIdleSeconds   = 300
-	maximumWarmPods          = 8
-	maximumWarmAge           = maximumWarmIdleSeconds*time.Second + maximumReservationAge
-	warmMaintenanceInterval  = 2 * time.Second
-	metadataLabelsPath       = "/metadata/labels/"
-	errorCodeOverloaded      = "overloaded"
-	preconditionsField       = "preconditions"
+	// maximumWarmAssignmentBytes is the assignment the session runtime reads
+	// (maximumAssignmentBytes in cmd/session-runtime); keep them equal.
+	maximumWarmAssignmentBytes = 20 << 10
+	maximumWarmIdleSeconds     = 300
+	maximumWarmPods            = 8
+	maximumWarmAge             = maximumWarmIdleSeconds*time.Second + maximumReservationAge
+	warmMaintenanceInterval    = 2 * time.Second
+	metadataLabelsPath         = "/metadata/labels/"
+	errorCodeOverloaded        = "overloaded"
+	preconditionsField         = "preconditions"
 )
 
 var warmNamePattern = regexp.MustCompile(`^tool-orchestrator-warm-([a-f0-9]{8})-[0-7]$`)
@@ -222,14 +225,17 @@ func (k *KubernetesCLI) releaseLease(ctx context.Context, lease leaseReservation
 // JSON patch tests the resourceVersion and idle state, so concurrent replicas
 // cannot assign the same pod. Any failure leaves the cold path available.
 func (k *KubernetesCLI) assignWarm(ctx context.Context, skillName, owner string, argv []string) (sessionReservation, bool) {
+	deadline, _ := ctx.Deadline()
+	assignment, fits := warmAssignment(deadline, argv)
+	if !fits {
+		return sessionReservation{}, false
+	}
 	pool := warmPoolID(skillName)
 	idle := k.Config.Skills[skillName].Warm.IdleSeconds
 	items, ok := k.warmInventory(ctx, pool, true)
 	if !ok {
 		return sessionReservation{}, false
 	}
-	deadline, _ := ctx.Deadline()
-	assignment, _ := json.Marshal(map[string]any{"deadline_unix_ms": deadline.UnixMilli(), "argv": argv})
 	for _, item := range items {
 		created, e := time.Parse(time.RFC3339, item.Created)
 		match := warmNamePattern.FindStringSubmatch(item.Name)
@@ -242,13 +248,27 @@ func (k *KubernetesCLI) assignWarm(ctx context.Context, skillName, owner string,
 			{"op": "test", "path": metadataLabelsPath + warmStateLabel, patchValue: "idle"},
 			{"op": "replace", "path": metadataLabelsPath + warmStateLabel, patchValue: "assigned"},
 			{"op": "add", "path": metadataLabelsPath + sessionOwnerLabel, patchValue: owner},
-			{"op": "add", "path": "/metadata/annotations/" + jsonPointerEscape(warmAssignmentAnnotation), patchValue: string(assignment)},
+			{"op": "add", "path": "/metadata/annotations/" + jsonPointerEscape(warmAssignmentAnnotation), patchValue: assignment},
 		})
 		if e == nil && status == 200 {
 			return sessionReservation{Name: item.Name, UID: item.UID}, true
 		}
 	}
 	return sessionReservation{}, false
+}
+
+// warmAssignment encodes the one assignment of a warm pod. HTML characters
+// stay unescaped, so they take one byte as on the cold path; arguments that
+// still encode larger than the session runtime reads (control characters,
+// quotes and backslashes are escaped) are not assigned, and the call takes
+// the skill's fallback instead of a pod that would reject it at the deadline.
+func warmAssignment(deadline time.Time, argv []string) (string, bool) {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(map[string]any{"deadline_unix_ms": deadline.UnixMilli(), "argv": argv})
+	assignment := bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
+	return string(assignment), len(assignment) <= maximumWarmAssignmentBytes
 }
 
 func jsonPointerEscape(value string) string {

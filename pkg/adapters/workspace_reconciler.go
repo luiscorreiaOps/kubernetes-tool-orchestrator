@@ -81,7 +81,7 @@ func (k *KubernetesCLI) reconcileWorkspaces(ctx context.Context) (int, error) {
 					if !workspaceLeaseName.MatchString(slot.Name) || slot.UID == "" {
 						return count, fmt.Errorf("workspace slot identity invalid")
 					}
-					if err := k.deleteWorkspaceLease(ctx, slot); err != nil {
+					if err := k.deleteWorkspaceSlot(ctx, slot); err != nil {
 						return count, err
 					}
 				}

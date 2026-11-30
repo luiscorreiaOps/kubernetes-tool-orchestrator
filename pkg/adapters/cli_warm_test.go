@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -683,4 +684,47 @@ func TestColdFallbackReportsBusySlotAndLoopStopsAfterRound(t *testing.T) {
 	loop, stop := context.WithCancel(t.Context())
 	k.Maintenance = func(MaintenanceEvent) { stop() }
 	k.warmLoop(loop, make(chan time.Time))
+}
+
+// Arguments the cold path accepts must not be lost on a warm pod. HTML
+// characters used to be escaped (6 bytes each), so 4000 '<' exceeded the
+// runtime's assignment bound and the call ended at its deadline. They are now
+// assigned as written; an argv that still encodes over the bound (escaped
+// control characters) takes the cold path instead.
+func TestWarmAssignmentFitsTheRuntimeOrFallsBackCold(t *testing.T) {
+	cluster := newFakeCluster()
+	k := cluster.cli(warmConfig(""))
+	if created, e := k.MaintainWarmPools(t.Context()); e != nil || created != 1 {
+		t.Fatal(created, e)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	html := []string{"echo", strings.Repeat("<", 4000), strings.Repeat("&>", 6000)}
+	if _, e := parseCLIArguments(json.RawMessage(`{"argv":["echo","`+html[1]+`","`+html[2]+`"]}`), k.Config.Skills["approved"]); e != nil {
+		t.Fatal("cold path rejects the argv", e)
+	}
+	reservation, e := k.reserveLeased(ctx, testSubject, "approved", k.Config.Skills["approved"], html)
+	if e != nil || !strings.HasPrefix(reservation.Name, "tool-orchestrator-warm-") {
+		t.Fatal("argv the cold path accepts was not assigned warm", reservation, e)
+	}
+	assignment := cluster.pods[reservation.Name].Annotations[warmAssignmentAnnotation]
+	var decoded struct {
+		Argv []string `json:"argv"`
+	}
+	if len(assignment) > maximumWarmAssignmentBytes || json.Unmarshal([]byte(assignment), &decoded) != nil || !slices.Equal(decoded.Argv, html) {
+		t.Fatal("assignment exceeds the runtime bound or changed the argv", len(assignment))
+	}
+	escaped := []string{"echo", strings.Repeat("\x01", 16000)}
+	other := orchestrator.Subject{TenantID: "t", ActorID: "other", AgentID: "a", SessionID: "s"}
+	if _, e := k.MaintainWarmPools(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	patches := cluster.patches
+	reservation, e = k.reserveLeased(ctx, other, "approved", k.Config.Skills["approved"], escaped)
+	if e != nil || !strings.HasPrefix(reservation.Name, "tool-orchestrator-session-") || cluster.patches != patches {
+		t.Fatal("oversized assignment was not routed to the cold path", reservation, e)
+	}
+	if _, fits := warmAssignment(time.Now(), escaped); fits {
+		t.Fatal("oversized assignment accepted")
+	}
 }
