@@ -1,0 +1,13 @@
+# The Kubernetes catalog (registry kind kubernetes) over the HTTP registry.
+credentials:
+  existingSecret: kto-files
+common:
+  config:
+    auth: {kind: oidc, issuer: "https://idp.example.test/", audience: kto, jwks_url: "https://idp.example.test/keys", tenant: default}
+    registry: {kind: http, endpoint: "http://registry-bridge.platform.svc:8080", token_file: /var/run/tool-orchestrator/registry-token}
+catalog:
+  enabled: true
+  tenantId: default
+  apiServer:
+    cidr: 10.0.0.1/32
+    port: 6443

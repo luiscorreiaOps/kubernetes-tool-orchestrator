@@ -1,0 +1,12 @@
+# The API with the Kubernetes catalog (registry kind kubernetes). Install
+# deploy/operator first; it creates the tool-orchestrator-catalog-reader
+# ServiceAccount and its list-only Role in tool-orchestrator-catalog.
+# Replace the API server address in network.yaml before applying:
+#   kubectl apply -k deploy/api-catalog
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../api
+  - network.yaml
+patches:
+  - path: workload.yaml

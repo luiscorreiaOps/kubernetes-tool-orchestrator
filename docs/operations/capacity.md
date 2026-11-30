@@ -187,7 +187,7 @@ the stated range. "Per replica" bounds multiply with the replica count.
 | Warm pools | per skill | 8 pods in total; idle 30–300 s | per controller | Startup error; extra demand uses the pool fallback |
 | CLI pods in the namespace | — | namespace `ResourceQuota` | per namespace | Pod creation rejected |
 | Kubernetes API calls | 3 s timeout, 256 KiB answers | 16 pages of 16 objects per reconcile round | per call / per round | Call fails; next round retries |
-| Catalog operator | refresh 2–30 s | 32 items and 1 MiB per page, 4 MiB total | per replica | Refresh fails; catalog unavailable (tools fail closed) until the next successful round |
+| Catalog operator | refresh 2–30 s | 32 items and 8 MiB per page; 2,048 definitions and 128 policies; ~40 MiB of decoded specs (metadata dropped) | per replica | An invalid or oversized definition is quarantined; a failed or malformed list, or a snapshot over the budget, makes the catalog unavailable (tools fail closed) until the next successful round |
 | Durable inbox (`durable_inbox`) | capacity required | 4,096 records; retention 10–3,600 s; journal 16 MiB | per replica | 429 |
 | Durable inbox per actor | 128 records, 8 pending | same | per actor, per replica | 429 |
 | Internet worker concurrency | required | 32 | per replica | 429 `overloaded` |

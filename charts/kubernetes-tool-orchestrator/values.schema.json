@@ -333,6 +333,50 @@
           }
         }
       }
+    },
+    "catalog": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "namespace": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$"
+        },
+        "tenantId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "fetchTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 60
+        },
+        "refreshSeconds": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 30
+        },
+        "tokenExpirationSeconds": {
+          "type": "integer",
+          "minimum": 600,
+          "maximum": 86400
+        },
+        "apiServer": {
+          "type": "object",
+          "properties": {
+            "cidr": {
+              "type": "string"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        }
+      }
     }
   }
 }

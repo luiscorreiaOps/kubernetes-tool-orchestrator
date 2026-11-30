@@ -148,6 +148,32 @@ calls its Service (`<release>-kubernetes-tool-orchestrator-coordinator:8080`),
 which serves `POST /v1/invocations` and search, but not `/mcp` or Pulse.
 Pointed at it, the reference client sends executions as receipts on its own.
 
+**Kubernetes catalog.** `catalog.enabled` serves ToolDefinition and
+ToolExecutionPolicy resources of `catalog.namespace` as the API's catalog
+(install `deploy/operator` first: CRDs, namespace, quota). The chart turns the
+API's registry into `{kind: kubernetes, catalog: {namespace, tenant_id,
+refresh_seconds}, upstream: <your registry>}`, so put the registry (for
+agent bindings) in `common.config` or `config` as usual; the other components
+keep it unchanged. A registry you already set to `kind: kubernetes` is kept and
+its `catalog.namespace` must equal `catalog.namespace`. Only the API container
+gets a projected token of its ServiceAccount (`catalog.tokenExpirationSeconds`,
+default one hour) and the cluster CA at
+`/var/run/secrets/kubernetes.io/serviceaccount`; the pod keeps
+`automountServiceAccountToken: false`. A Role in the catalog namespace allows
+only `list` on the two resources. With network policies, set
+`catalog.apiServer.cidr` and `port` to the API server endpoints (`kubectl get
+endpointslices -n default -l kubernetes.io/service-name=kubernetes`; often port
+6443). A catalog near its 2,048-definition quota needs more API memory than the
+default 256 MiB limit; see [register a tool](../../docs/getting-started/register-a-tool.md#option-c-kubernetes-crds).
+
+```yaml
+catalog:
+  enabled: true
+  namespace: tool-orchestrator-catalog
+  tenantId: acme
+  apiServer: {cidr: 10.0.0.1/32, port: 6443}
+```
+
 ## Network policies
 
 `networkPolicy.enabled` (default true) gives every component a policy that
@@ -173,13 +199,15 @@ take effect only when the cluster's network plugin enforces them.
 | `networkPolicy.*` | enabled, DNS allowed | See above. |
 | `internet.*` | disabled | `enabled`, `blockedDomains`, `config`, `credentials`, `replicaCount`, `autoscaling` (1-3), `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `cli.*` | disabled | `enabled`, `backend`, `config`, `session`, `workspace`, `admission.install`, `credentials`, `replicaCount`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
+| `catalog.*` | disabled | `enabled`, `namespace`, `tenantId`, `refreshSeconds`, `tokenExpirationSeconds`, `apiServer` (`cidr`, `port`); see the Kubernetes catalog above. |
 | `durable.*` | disabled | `enabled`, `inboxKeySecret`, `storage` (`size`, `storageClassName`, `accessMode`), `config`, `credentials`, `resources`, `env`, `serviceAccount`, `networkPolicy`. |
 | `resources`, `nodeSelector`, `tolerations`, `affinity`, `podAnnotations`, `imagePullSecrets` | | Standard pod settings. |
 
 Every pod runs as non-root with a read-only root filesystem, no capabilities
 and the runtime's default seccomp profile, like the kustomize bases in the
 repository's `deploy/` directory. Only the CLI controller mounts a
-service-account token, for its namespace-scoped role.
+service-account token, for its namespace-scoped role, and the API container
+with `catalog.enabled` (a projected, short-lived token).
 
 ## Troubleshooting
 
