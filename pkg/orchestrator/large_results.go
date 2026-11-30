@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
 )
 
 // Large results: a tool response above the inline budget is masked, kept for a
@@ -319,28 +317,12 @@ func runeStart[T string | []byte](text T, index int) int {
 	return index
 }
 
-// maskLargeResult masks a long text in windows. Each window is scanned with a
-// trailing overlap, so a secret that crosses a window boundary is detected
-// whole and redacted once. Any text format works, including one huge JSON string.
+// maskLargeResult uses the same stateful protection as streamed results:
+// structural JSON fields are removed before the text-pattern windows run.
 func maskLargeResult(raw []byte, credential string) string {
-	text := string(raw)
 	var out strings.Builder
-	cursor := 0
-	for start := 0; start < len(text); {
-		end := min(start+largeResultMaskChunkBytes, len(text))
-		next := end
-		for _, span := range protection.Spans(text[start:min(end+largeResultMaskOverlap, len(text))], []string{credential}) {
-			if start+span.Start >= end {
-				break
-			}
-			out.WriteString(text[cursor : start+span.Start])
-			out.WriteString(span.Replacement)
-			cursor = start + span.End
-			next = max(next, cursor)
-		}
-		start = next
-	}
-	out.WriteString(text[cursor:])
+	masker := &streamMasker{credential: credential, emit: func(text string) bool { out.WriteString(text); return true }}
+	masker.feed(raw, true)
 	return out.String()
 }
 

@@ -102,7 +102,7 @@ func TestWorkspaceDiskStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := &KubernetesCLI{Config: c}
-	pod := k.workspacePod(testSubject, c.Skills["approved"], "key", sessionReservation{Name: "slot", UID: "uid"})
+	pod := k.workspacePod(testSubject, "approved", c.Skills["approved"], "key", sessionReservation{Name: "slot", UID: "uid"})
 	spec := pod["spec"].(map[string]any)
 	volume := spec["volumes"].([]any)[0].(map[string]any)["emptyDir"].(map[string]any)
 	resources := spec["containers"].([]any)[0].(map[string]any)["resources"].(map[string]any)
