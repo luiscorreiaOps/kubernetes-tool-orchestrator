@@ -14,6 +14,13 @@ variables, manifest placeholders), see [what to fill in](environment.md).
 
 ## Service
 
+Unknown top-level fields and unknown `dispatch_guard` fields stop startup. An
+unknown field inside `registry` (and its `upstream`), `auth`, `credentials`,
+`policy`, `internet_policy` or `task_policy` is logged at startup as
+`toolorchestrator config warning: <block>: json: unknown field "<name>"`; it is
+ignored, so a misspelled `required_groups` would not apply. Fix every warning:
+a future release will reject these fields too.
+
 | Field | Default | Description |
 | --- | --- | --- |
 | `mode` | required | `tool-api` (HTTP/MCP tools), `cli-controller` (isolated CLI sessions), `internet-tools` (search and page reading), or `durable-coordinator` (optional durable invocations). |
@@ -41,6 +48,7 @@ variables, manifest placeholders), see [what to fill in](environment.md).
 | `large_results` | disabled | Page results above a size budget instead of rejecting them; see [large results](../features/large-results.md). |
 | `pulse` | disabled | Operational health of models, providers, MCP servers, and tools, with fallback recommendations; see [Pulse](../features/pulse.md). |
 | `rate_limits` | defaults below | Request-rate and authentication-flood limits; see [rate limits](#rate-limits-rate_limits). |
+| `result_reveal` | all masked | Personal-data categories that specific tools return unmasked; see [result reveal](#result-reveal-result_reveal). |
 
 **Sizing.** The defaults are conservative. Tools mostly wait on the network, so
 production replicas usually run well with `"concurrency": 32`, `"queue_size": 128`
@@ -90,6 +98,39 @@ receiving component as well. Behind an ingress or L7 proxy, set
 `trusted_proxies`; otherwise every client shares the proxy's address for the
 failed-authentication limit. All limits are listed in
 [capacity](../operations/capacity.md#limits-and-abuse-protection).
+
+## Result reveal: `result_reveal`
+
+KTO masks sensitive values in every tool result before the model sees it, by
+field name (`email`, `phone`, `full_name`, `token`, ...) and by text pattern
+(e-mail addresses, phone numbers, CPF/CNPJ, card numbers, AWS keys, JWTs,
+bearer tokens, private keys). When an agent needs a personal-data value from a
+specific tool, list the categories that tool may return unmasked, keyed by
+tool ID:
+
+```json
+"result_reveal": {
+  "crm.customer_lookup": ["email", "phone"],
+  "delivery.address_check": ["address", "name"]
+}
+```
+
+| Category | Field names | Text patterns |
+|---|---|---|
+| `email` | `email` | e-mail addresses |
+| `phone` | `phone` | international phone numbers |
+| `name` | `full_name`, `fullname` | none |
+| `address` | `address` | none |
+| `birth_date` | `birth_date` | none |
+| `national_id` | `cpf`, `cnpj`, `ssn`, `passport` | CPF, CNPJ, SSN |
+| `payment` | `credit_card`, `card_number`, `bank_account`, `iban` | card numbers |
+
+- Credentials (`password`, `secret`, `token`, `api_key`, `authorization`,
+  private keys, JWTs, bearer values, AWS keys) and the tool's own credential
+  are always masked. Asking to reveal them, or any unknown category, fails
+  startup.
+- The same rule applies to inline, cached, paged and streamed results.
+- Tools not listed keep every category masked.
 
 ## Identity: `auth`
 
