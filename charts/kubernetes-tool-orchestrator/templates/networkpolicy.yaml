@@ -1,4 +1,8 @@
 {{- if .Values.networkPolicy.enabled }}
+{{- /* Replicas call each other when large_results.peer_service is set
+(cross-replica read_result, Pulse peer views). The chart cannot read an
+existingConfigMap, so then it assumes peers are in use. */ -}}
+{{- $peers := or .Values.existingConfigMap (dig "large_results" "peer_service" "" (fromJson (include "kto.apiConfig" .))) -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,8 +13,17 @@ spec:
     matchLabels: {{- include "kto.selectorLabels" . | nindent 6 }}
   policyTypes: [Ingress, Egress]
   ingress:
+    {{- if or $peers .Values.networkPolicy.ingress }}
+    {{- if $peers }}
+    # The API's other replicas (large_results.peer_service).
+    - from:
+        - podSelector:
+            matchLabels: {{- include "kto.selectorLabels" . | nindent 14 }}
+      ports: [{protocol: TCP, port: 8080}]
+    {{- end }}
     {{- with .Values.networkPolicy.ingress }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
     {{- else }} []
     {{- end }}
   egress:
@@ -19,6 +32,13 @@ spec:
     {{- end }}
     {{- if .Values.proxy.cidr }}
     {{- include "kto.proxyEgress" . | nindent 4 }}
+    {{- end }}
+    {{- if $peers }}
+    # The API's other replicas (large_results.peer_service).
+    - to:
+        - podSelector:
+            matchLabels: {{- include "kto.selectorLabels" . | nindent 14 }}
+      ports: [{protocol: TCP, port: 8080}]
     {{- end }}
     {{- range $component, $on := dict "internet" .Values.internet.enabled "cli-controller" .Values.cli.enabled }}
     {{- if $on }}

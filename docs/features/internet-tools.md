@@ -66,7 +66,7 @@ denies the operation):
 | `blocked_categories`, `allowed_topics` | Up to 16 each, each at most 128 bytes; enforced by the guardrail provider |
 | `result_limit` | Results per search, 1-5 |
 | `output_bytes` | Result size, 4096-16384 bytes |
-| `requests_per_minute` | Per-user allowance, 1-60 |
+| `requests_per_minute` | Per-user allowance, 1-60 operations per minute (cached reads count) |
 
 Users may narrow the platform ceiling. Delegation intersects every ancestor's
 policy. Category names and permitted topics are a contract with the configured
@@ -202,7 +202,12 @@ Detected sensitive patterns prevent insertion; denied or reclassified entries ar
 removed. Idle expiry runs every second and shutdown clears references. Go garbage
 collection is not a promise of forensic memory erasure. Caches are not backed up.
 The rate table is bounded to 1,024 actors and 1–60 operations per actor per minute,
-across that actor's agents within a replica. Global quotas require the platform's
+across that actor's agents within a replica. Each `web_search` and each `web_read`
+counts as one operation, including reads served from the page cache; a search
+that falls back to Brave counts one more. The operation is counted after local
+argument, reference, and policy checks and before the first guardrail call, so a
+rate-limited request makes no guardrail call, and a request rejected by those
+local checks does not consume the allowance. Global quotas require the platform's
 shared admission policy and provider billing ceiling; replicas do not share a
 local in-memory rate counter.
 
