@@ -35,7 +35,12 @@ sequenceDiagram
   "inline_bytes": 16384,
   "max_bytes": 4194304,
   "ttl_seconds": 600,
-  "peer_service": "tool-orchestrator-api-peers.tool-orchestrator-system.svc.cluster.local"
+  "peer_service": "tool-orchestrator-api-peers.tool-orchestrator-system.svc.cluster.local",
+  "peer_tls": {
+    "ca_file": "/var/run/tool-orchestrator/peer-ca.pem",
+    "cert_file": "/var/run/tool-orchestrator/peer-cert.pem",
+    "key_file": "/var/run/tool-orchestrator/peer-key.pem"
+  }
 }
 ```
 
@@ -48,7 +53,9 @@ sequenceDiagram
 | `actor_bytes` | 32 MiB | at least `max_bytes` | Kept bytes per user; their oldest results are dropped first. |
 | `total_bytes` | 256 MiB | at least `actor_bytes`, up to 1 GiB | Kept bytes per replica. Count it in the container memory limit. |
 | `entries` | 1024 | up to 4096 | Kept results per replica. |
-| `peer_service` | none | | Headless Service of the API replicas; enables reads on any replica. |
+| `peer_service` | none | | Headless Service of the API replicas and the DNS identity verified by mTLS. |
+| `peer_port` | 8443 | | Dedicated HTTPS port on each replica, distinct from the API port. |
+| `peer_tls` | none | required with a peer service | Mounted CA, certificate and key. Certificates need the peer service DNS SAN and both server and client authentication usages. Use a CA dedicated to the peers. |
 | `peer_port` | 8080 | | Port used between replicas. |
 
 It applies to HTTP, MCP, and forwarded CLI targets in `tool-api` mode. Without
@@ -116,8 +123,9 @@ again from `next_offset` until a page reports `complete: true`.
 ## Security
 
 - A reference is readable only by the same tenant, user, agent, and session, and
-  by delegation ancestors of a sub-task. Anyone else gets `404 not_found`, the
-  same answer as for an expired reference.
+  by delegation ancestors of a sub-task. Every page rechecks the current tool
+  binding, route, version and flags for the original execution chain. Denied
+  callers receive the same response as for an expired reference.
 - Secrets, personal data patterns, and the call's credential are masked before
   the result is kept. Masking scans overlapping windows, so a value that crosses
   a window boundary is still redacted.
@@ -131,6 +139,11 @@ again from `next_offset` until a page reports `complete: true`.
   forwarded once to the owner, with the caller's own credential. The owner
   address is taken from the reference and accepted only if the headless peer
   Service currently resolves to it, so a forged reference cannot make KTO call
-  any other address. Allow API-to-API traffic on port 8080 in your NetworkPolicy.
+  any other address. The receiving listener requires a peer certificate and
+  validates the runtime bearer again. Mount the TLS files, allow replica-to-replica
+  traffic on the peer port, and restart replicas after certificate rotation.
+  The Helm chart adds these network rules when the peer service is declared in
+  its values. For an external ConfigMap, supply equivalent NetworkPolicy rules
+  and keep the headless Service port aligned with `peer_port`.
 - Memory is bounded by `total_bytes`, `actor_bytes`, and `entries`; a restarted
   replica loses its results and the model is told to run the tool again.

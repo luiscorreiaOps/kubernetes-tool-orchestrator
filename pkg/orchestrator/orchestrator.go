@@ -93,6 +93,12 @@ type DelegatedCredentials interface {
 	ResolveDelegated(context.Context, []Subject, Definition) (string, error)
 }
 
+// InvocationCredentials binds a private credential to the final arguments
+// and the server-generated invocation ID, after dispatch authorization.
+type InvocationCredentials interface {
+	ResolveInvocation(context.Context, []Subject, Definition, json.RawMessage) (string, error)
+}
+
 // Executor resolves Target against a trusted allowlist. No caller-supplied URL.
 // Implementations must isolate downstream sessions by Subject/credential.
 type Executor interface {
@@ -696,6 +702,16 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if guardError != nil {
 		return nil, guardError
 	}
+	if resolver, ok := c.options.Credentials.(InvocationCredentials); ok && d.SecretRef != "" {
+		chain := DelegationSubjects(ctx)
+		if len(chain) < 2 {
+			chain = []Subject{s}
+		}
+		credential, guardError = resolver.ResolveInvocation(ctx, chain, d, args)
+		if guardError != nil || credential == "" || len(credential) > MaxCredentialBytes {
+			return nil, staged(ctx, StageCredential, fail(codeUnavailable, "invocation credential resolution failed"))
+		}
+	}
 	if checkpoint, ok := ctx.Value(dispatchCheckpointKey{}).(func(context.Context) error); ok {
 		if e := checkpoint(ctx); e != nil {
 			return nil, staged(ctx, StageDispatch, fail(codeUnavailable, "dispatch checkpoint could not be committed"))
@@ -726,7 +742,7 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e != nil {
 		return nil, staged(ctx, StageDownstream, downstreamFailure(e))
 	}
-	output, e = c.protectOrKeep(ctx, s, output, credential, c.reveal(d))
+	output, e = c.protectOrKeep(ctx, s, d, output, credential)
 	if e != nil {
 		return nil, staged(ctx, StageProtection, e)
 	}
@@ -767,7 +783,8 @@ func configuredLargeResults(o Options) (*largeResults, error) {
 // protectOrKeep returns small results directly. With large results enabled, a
 // result above the inline budget, or beyond the structural bounds for inline
 // results, is masked and kept, and the model receives a preview and reference.
-func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMessage, credential string, reveal protection.Reveal) (json.RawMessage, error) {
+func (c *Core) protectOrKeep(ctx context.Context, s Subject, d Definition, output json.RawMessage, credential string) (json.RawMessage, error) {
+	reveal := c.reveal(d)
 	if c.large == nil {
 		return protectResult(output, credential, reveal)
 	}
@@ -787,7 +804,7 @@ func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMess
 	case <-ctx.Done():
 		return nil, fail(codeTimeout, "large result redaction deadline reached")
 	}
-	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, credential, reveal)
+	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, credential, reveal, resultScope(d))
 	<-c.large.masking
 	trace := traceOf(ctx)
 	trace.large, trace.resultBytes = true, len(body)
@@ -799,13 +816,29 @@ func (c *Core) LargeResultsEnabled() bool { return c.large != nil }
 
 // ReadResult returns a page or search matches of a stored large result.
 func (c *Core) ReadResult(s Subject, in ResultRead) (ResultPage, error) {
+	return c.ReadResultContext(context.Background(), s, in)
+}
+
+// ReadResultContext rechecks the current tool grant for every participant
+// before returning another page.
+func (c *Core) ReadResultContext(ctx context.Context, s Subject, in ResultRead) (ResultPage, error) {
 	if c.large == nil {
 		return ResultPage{}, largeResultMissing()
 	}
 	if !ValidText(in.ResultRef, 256) || in.Offset < 0 || in.Limit < 0 || in.MaxMatches < 0 || (in.Query != "" && !ValidText(in.Query, MaxLargeResultQueryBytes)) {
 		return ResultPage{}, fail(codeInvalidArguments, "invalid result read request")
 	}
-	return c.large.read(s, in)
+	work, cancel := context.WithTimeout(ctx, c.options.Timeout)
+	defer cancel()
+	return c.large.read(s, in, func(entry *largeEntry) bool {
+		for _, reader := range entry.readers {
+			d, _, _, err := c.authorizedDefinition(work, reader, Call{ToolID: entry.scope.toolID, Version: entry.scope.version})
+			if err != nil || resultScope(d) != entry.scope {
+				return false
+			}
+		}
+		return work.Err() == nil
+	})
 }
 
 // LargeResultSelf returns this replica's routable address, if configured.
@@ -960,6 +993,9 @@ func (c *Core) resolveCredential(ctx context.Context, s Subject, d Definition) (
 	}
 	if c.options.Credentials == nil {
 		return "", fail(codeUnavailable, "credential resolver unavailable")
+	}
+	if _, ok := c.options.Credentials.(InvocationCredentials); ok {
+		return "", nil
 	}
 	credential, e := c.taskCredential(ctx, s, d)
 	if e != nil || credential == "" || len(credential) > MaxCredentialBytes {

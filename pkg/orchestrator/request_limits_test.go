@@ -124,12 +124,21 @@ func TestMetricsRateAndCounters(t *testing.T) {
 	s, _, _ := limitedServer(t, &RateLimitConfig{MetricsRequestsPerSecond: 1})
 	token := strings.Repeat("t", 24)
 	s.MetricsToken = func() string { return token }
-	if w := limitedRequest(s, "192.0.2.1:1", "Bearer wrong-token", "", "/metrics"); w.Code != 403 {
-		t.Fatal(w.Code)
+	for i := range DefaultFailedAuthPerMinute + 1 {
+		want := http.StatusForbidden
+		if i == DefaultFailedAuthPerMinute {
+			want = http.StatusTooManyRequests
+		}
+		if w := limitedRequest(s, "192.0.2.1:1", "Bearer wrong-token", "", "/metrics"); w.Code != want {
+			t.Fatal(w.Code, want)
+		}
 	}
 	w := limitedRequest(s, "192.0.2.1:1", "Bearer "+token, "", "/metrics")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `tool_orchestrator_rate_limited_requests_total{limit="actor"} 0`) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := limitedRequest(s, "192.0.2.1:1", "Bearer "+token, "", "/metrics"); w.Code != 200 {
+		t.Fatal("unauthenticated requests consumed metrics quota", w.Code)
 	}
 	if w := limitedRequest(s, "192.0.2.1:1", "Bearer "+token, "", "/metrics"); w.Code != 429 {
 		t.Fatal("metrics limit", w.Code)

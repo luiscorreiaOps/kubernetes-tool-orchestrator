@@ -3,6 +3,7 @@
 (cross-replica read_result, Pulse peer views). The chart cannot read an
 existingConfigMap, so then it assumes peers are in use. */ -}}
 {{- $peers := or .Values.existingConfigMap (dig "large_results" "peer_service" "" (fromJson (include "kto.apiConfig" .))) -}}
+{{- $peerPort := include "kto.peerPort" . -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -19,7 +20,7 @@ spec:
     - from:
         - podSelector:
             matchLabels: {{- include "kto.selectorLabels" . | nindent 14 }}
-      ports: [{protocol: TCP, port: 8080}]
+      ports: [{protocol: TCP, port: {{ $peerPort }}}]
     {{- end }}
     {{- with .Values.networkPolicy.ingress }}
     {{- toYaml . | nindent 4 }}
@@ -38,7 +39,7 @@ spec:
     - to:
         - podSelector:
             matchLabels: {{- include "kto.selectorLabels" . | nindent 14 }}
-      ports: [{protocol: TCP, port: 8080}]
+      ports: [{protocol: TCP, port: {{ $peerPort }}}]
     {{- end }}
     {{- if .Values.catalog.enabled }}
     # The API lists the Kubernetes catalog from the API server.

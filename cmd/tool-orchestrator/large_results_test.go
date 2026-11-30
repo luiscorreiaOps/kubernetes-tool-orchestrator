@@ -57,7 +57,11 @@ func TestConfiguredLargeResultsPeers(t *testing.T) {
 	c := configFixture(t)
 	c.LargeResults = &orchestrator.LargeResultsConfig{PeerService: "orchestrator-peers.tools.svc.cluster.local"}
 	t.Setenv("TOOL_ORCHESTRATOR_POD_IP", "10.9.8.7")
-	if options, e := configuredLargeResults(c, proxyFixture(t)); e != nil || options.Self != "10.9.8.7:8080" {
+	if _, e := configuredLargeResults(c, proxyFixture(t)); e == nil || !strings.Contains(e.Error(), "peer_tls") {
+		t.Fatal("accepted peer service without TLS", e)
+	}
+	c.LargeResults.PeerTLS = &orchestrator.PeerTLSFiles{}
+	if options, e := configuredLargeResults(c, proxyFixture(t)); e != nil || options.Self != "10.9.8.7:8443" {
 		t.Fatal("pod IP from the environment", options, e)
 	}
 	withPodIP(t, "")
@@ -75,7 +79,7 @@ func TestConfiguredLargeResultsPeers(t *testing.T) {
 		t.Fatal(options, e)
 	}
 	c.LargeResults.PeerPort = 0
-	if options, e = configuredLargeResults(c, proxyFixture(t)); e != nil || options.Self != "10.1.2.3:8080" {
+	if options, e = configuredLargeResults(c, proxyFixture(t)); e != nil || options.Self != "10.1.2.3:8443" {
 		t.Fatal("default peer port", options, e)
 	}
 }

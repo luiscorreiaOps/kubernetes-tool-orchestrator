@@ -153,14 +153,26 @@ func (r *Remote) Definition(ctx context.Context, s orchestrator.Subject, id stri
 }
 
 func (r *Remote) ResolveTool(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition) (string, error) {
-	return r.resolveTool(ctx, []orchestrator.Subject{s}, d)
+	return r.resolveTool(ctx, []orchestrator.Subject{s}, d, nil)
 }
 
 func (r *Remote) ResolveDelegated(ctx context.Context, chain []orchestrator.Subject, d orchestrator.Definition) (string, error) {
-	return r.resolveTool(ctx, chain, d)
+	return r.resolveTool(ctx, chain, d, nil)
 }
 
-func (r *Remote) resolveTool(ctx context.Context, chain []orchestrator.Subject, d orchestrator.Definition) (string, error) {
+// InvocationRemote extends the HTTP credential protocol for providers that
+// issue single-use tickets tied to the finalized invocation.
+type InvocationRemote struct{ *Remote }
+
+func (r InvocationRemote) ResolveInvocation(ctx context.Context, chain []orchestrator.Subject, d orchestrator.Definition, args json.RawMessage) (string, error) {
+	id := orchestrator.InvocationID(ctx)
+	if id == "" || len(args) == 0 {
+		return "", fmt.Errorf("invocation ID and arguments required")
+	}
+	return r.resolveTool(ctx, chain, d, map[string]any{"invocation_id": id, "arguments": args})
+}
+
+func (r *Remote) resolveTool(ctx context.Context, chain []orchestrator.Subject, d orchestrator.Definition, extra map[string]any) (string, error) {
 	if orchestrator.RuntimeAuthorization(ctx) == "" {
 		return "", fmt.Errorf("verified runtime credential proof unavailable")
 	}
@@ -173,6 +185,9 @@ func (r *Remote) resolveTool(ctx context.Context, chain []orchestrator.Subject, 
 		PermissionIntersection bool   `json:"permission_intersection"`
 	}
 	input := map[string]any{subjectKey: chain[len(chain)-1], "tool_id": d.ID, "tool_version": d.Version, "target_ref": d.Target, "remote_name": d.RemoteName, "secret_ref": d.SecretRef, "delegation": chain}
+	for key, value := range extra {
+		input[key] = value
+	}
 	e := r.call(ctx, "/credential", input, &out, "")
 	if e != nil || out.Credential == "" || len(out.Credential) > orchestrator.MaxCredentialBytes || !out.ToolBound || (len(chain) > 1 && !out.PermissionIntersection) {
 		return "", fmt.Errorf("tool-bound credential unavailable")
