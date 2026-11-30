@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"encoding/json"
 	"regexp"
+	"strings"
 )
 
 const (
@@ -14,7 +15,8 @@ var injectedName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
 // injectArguments writes the registry's per-subject values into the validated
 // arguments object. The model cannot choose them: a value it sent under the
-// same name is replaced. Malformed injections fail closed.
+// same name, or a name equal to it ignoring case, is replaced. Malformed
+// injections fail closed.
 func injectArguments(d Definition, arguments json.RawMessage) (json.RawMessage, error) {
 	if len(d.InjectedArguments) == 0 {
 		return arguments, nil
@@ -31,6 +33,19 @@ func injectArguments(d Definition, arguments json.RawMessage) (json.RawMessage, 
 			return nil, fail("invalid_schema", "tool definition injected argument is invalid")
 		}
 		object[name] = value
+	}
+	// Downstream decoders often match names ignoring case (Go structs,
+	// System.Text.Json, Newtonsoft); a model key equal to an injected name
+	// under case folding could override the injected value there.
+	for key := range object {
+		if _, injected := d.InjectedArguments[key]; injected {
+			continue
+		}
+		for name := range d.InjectedArguments {
+			if key != name && strings.EqualFold(key, name) {
+				delete(object, key)
+			}
+		}
 	}
 	merged, _ := json.Marshal(object)
 	if len(merged) > MaxArgumentBytes {

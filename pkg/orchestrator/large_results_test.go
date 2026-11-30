@@ -111,7 +111,7 @@ func TestLargeResultPagingKeepsRunes(t *testing.T) {
 		t.Fatal(e)
 	}
 	body := `["` + strings.Repeat("ação €𝄞 ", 400) + `"]`
-	ref, stored := l.keep(subject, nil, []byte(body), "")
+	ref, stored := l.keep(subject, nil, []byte(body), "", 0)
 	if stored != body {
 		t.Fatal("unexpected masking")
 	}
@@ -141,7 +141,7 @@ func TestLargeResultSearch(t *testing.T) {
 		body.WriteString("Needle ")
 	}
 	body.WriteString(`"]`)
-	ref, text := l.keep(subject, nil, []byte(body.String()), "")
+	ref, text := l.keep(subject, nil, []byte(body.String()), "", 0)
 	page, e := l.read(subject, ResultRead{ResultRef: ref, Query: "NEEDLE"})
 	if e != nil || len(page.Matches) != MaxLargeResultMatches || page.Complete {
 		t.Fatal("default match cap", len(page.Matches), page.Complete, e)
@@ -176,7 +176,7 @@ func TestLargeResultSearchOffsetsWithCaseChangingRunes(t *testing.T) {
 	// "Ⱥ" grows and the Kelvin sign shrinks when lower-cased.
 	for _, filler := range []string{"Ⱥ", "\u212a"} {
 		for _, body := range []string{`["` + strings.Repeat(filler, 300) + ` Needle ` + strings.Repeat(filler, 300) + `"]`, `["` + strings.Repeat(filler, 600) + ` Needle"]`} {
-			ref, text := l.keep(subject, nil, []byte(body), "")
+			ref, text := l.keep(subject, nil, []byte(body), "", 0)
 			page, e := l.read(subject, ResultRead{ResultRef: ref, Query: "needle"})
 			if e != nil || len(page.Matches) != 1 || !page.Complete {
 				t.Fatal(filler, page, e)
@@ -294,17 +294,17 @@ func present(l *largeResults, refs ...string) string {
 func TestLargeResultEviction(t *testing.T) {
 	blob := []byte(`"` + strings.Repeat("x", 1998) + `"`)
 	perActor := evictionStore(t, func(*LargeResultOptions) {})
-	b1, _ := perActor.keep(actor("b"), nil, blob, "")
-	a1, _ := perActor.keep(actor("a"), nil, blob, "")
-	a2, _ := perActor.keep(actor("a"), nil, blob, "")
-	a3, _ := perActor.keep(actor("a"), nil, blob, "")
+	b1, _ := perActor.keep(actor("b"), nil, blob, "", 0)
+	a1, _ := perActor.keep(actor("a"), nil, blob, "", 0)
+	a2, _ := perActor.keep(actor("a"), nil, blob, "", 0)
+	a3, _ := perActor.keep(actor("a"), nil, blob, "", 0)
 	if present(perActor, b1, a1, a2, a3) != "1011" || perActor.actors[actorKey{"tenant-a", "a"}] != 4000 || perActor.evicted.Load() != 1 {
 		t.Fatal("per-actor eviction", present(perActor, b1, a1, a2, a3))
 	}
 	total := evictionStore(t, func(o *LargeResultOptions) { o.TotalBytes = 5000 })
-	r1, _ := total.keep(actor("a"), nil, blob, "")
-	r2, _ := total.keep(actor("b"), nil, blob, "")
-	r3, _ := total.keep(actor("c"), nil, blob, "")
+	r1, _ := total.keep(actor("a"), nil, blob, "", 0)
+	r2, _ := total.keep(actor("b"), nil, blob, "", 0)
+	r3, _ := total.keep(actor("c"), nil, blob, "", 0)
 	if present(total, r1, r2, r3) != "011" || total.bytes != 4000 {
 		t.Fatal("total byte eviction", present(total, r1, r2, r3))
 	}
@@ -312,9 +312,9 @@ func TestLargeResultEviction(t *testing.T) {
 		t.Fatal("empty actor accounting kept")
 	}
 	count := evictionStore(t, func(o *LargeResultOptions) { o.Entries = 2 })
-	r1, _ = count.keep(actor("a"), nil, blob, "")
-	r2, _ = count.keep(actor("b"), nil, blob, "")
-	r3, _ = count.keep(actor("c"), nil, blob, "")
+	r1, _ = count.keep(actor("a"), nil, blob, "", 0)
+	r2, _ = count.keep(actor("b"), nil, blob, "", 0)
+	r3, _ = count.keep(actor("c"), nil, blob, "", 0)
 	if present(count, r1, r2, r3) != "011" || len(count.order) != 2 {
 		t.Fatal("entry eviction", present(count, r1, r2, r3))
 	}
@@ -373,7 +373,7 @@ func TestLargeResultOwner(t *testing.T) {
 	// Regression: base64url output contains "_", so every reference must still
 	// decode to its owner whatever random bytes it carries.
 	for range 200 {
-		if ref, _ := l.keep(subject, nil, []byte(`{}`), ""); LargeResultOwner(ref) != "10.0.0.1:8080" {
+		if ref, _ := l.keep(subject, nil, []byte(`{}`), "", 0); LargeResultOwner(ref) != "10.0.0.1:8080" {
 			t.Fatal("owner not encoded", ref)
 		}
 	}
@@ -393,7 +393,7 @@ func TestLargeEnvelopePreviewKeepsRunes(t *testing.T) {
 
 func TestMaskLargeResultRedactsSecrets(t *testing.T) {
 	raw := `{"rows":[{"email":"person@example.test","note":"call +1 (415) 555-2671","password":"hunter2"},"token=abc123 and literal-credential-value"]}` + strings.Repeat(" ", 1024)
-	masked := maskLargeResult([]byte(raw), "literal-credential-value")
+	masked := maskLargeResult([]byte(raw), "literal-credential-value", 0)
 	for _, leaked := range []string{"person@example.test", "555-2671", "hunter2", "abc123", "literal-credential-value"} {
 		if strings.Contains(masked, leaked) {
 			t.Fatal("leaked", leaked, masked)
@@ -402,7 +402,7 @@ func TestMaskLargeResultRedactsSecrets(t *testing.T) {
 	if !strings.Contains(masked, `"note":"call `) || !strings.Contains(masked, `"password":"[REDACTED]"`) || !json.Valid([]byte(masked)) {
 		t.Fatal("over-redacted", masked)
 	}
-	if maskLargeResult(nil, "") != "" {
+	if maskLargeResult(nil, "", 0) != "" {
 		t.Fatal("empty result")
 	}
 }
@@ -413,7 +413,7 @@ func TestMaskLargeResultSecretAcrossWindowBoundary(t *testing.T) {
 		for shift := 1; shift < len(secret); shift++ {
 			prefix := strings.Repeat(" ", largeResultMaskChunkBytes-shift)
 			raw := prefix + secret + strings.Repeat(" ", 2*largeResultMaskChunkBytes)
-			masked := maskLargeResult([]byte(raw), "literal-credential-value")
+			masked := maskLargeResult([]byte(raw), "literal-credential-value", 0)
 			want := prefix + protection.Redacted + strings.Repeat(" ", 2*largeResultMaskChunkBytes)
 			if masked != want {
 				t.Fatal("secret across the window boundary", secret, shift, strings.Count(masked, protection.Redacted))
@@ -422,7 +422,7 @@ func TestMaskLargeResultSecretAcrossWindowBoundary(t *testing.T) {
 	}
 	// A secret inside the overlap is left for the next window and redacted once.
 	raw := strings.Repeat(" ", largeResultMaskChunkBytes+100) + "person@example.test" + strings.Repeat(" ", 100)
-	if masked := maskLargeResult([]byte(raw), ""); strings.Count(masked, protection.Redacted) != 1 || strings.Contains(masked, "person") {
+	if masked := maskLargeResult([]byte(raw), "", 0); strings.Count(masked, protection.Redacted) != 1 || strings.Contains(masked, "person") {
 		t.Fatal("secret in overlap")
 	}
 }
@@ -430,7 +430,7 @@ func TestMaskLargeResultSecretAcrossWindowBoundary(t *testing.T) {
 func TestMaskLargeResultGiantJSONString(t *testing.T) {
 	text := strings.Repeat("status ok, ", 12<<10)
 	raw := `{"content":[{"type":"text","text":"` + text[:len(text)/2] + `contact person@example.test ` + text[len(text)/2:] + `"}]}`
-	masked := maskLargeResult([]byte(raw), "")
+	masked := maskLargeResult([]byte(raw), "", 0)
 	if strings.Contains(masked, "person@example.test") || strings.Count(masked, protection.Redacted) != 1 {
 		t.Fatal("e-mail in a giant string not redacted")
 	}
@@ -486,11 +486,11 @@ func TestLargeResultRedactionConcurrencyHonoursDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if _, e := c.protectOrKeep(ctx, subject, json.RawMessage(textResult(20<<10)), ""); Code(e) != codeTimeout {
+	if _, e := c.protectOrKeep(ctx, subject, json.RawMessage(textResult(20<<10)), "", 0); Code(e) != codeTimeout {
 		t.Fatal("redaction ran beyond the per-replica bound", e)
 	}
 	<-c.large.masking
-	if raw, e := c.protectOrKeep(t.Context(), subject, json.RawMessage(textResult(20<<10)), ""); e != nil || !isLargeEnvelope(raw) {
+	if raw, e := c.protectOrKeep(t.Context(), subject, json.RawMessage(textResult(20<<10)), "", 0); e != nil || !isLargeEnvelope(raw) {
 		t.Fatal("redaction slot not usable after release", e)
 	}
 	if len(c.large.masking) != largeResultMaskConcurrency-1 {

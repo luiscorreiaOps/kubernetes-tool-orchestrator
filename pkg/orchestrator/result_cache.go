@@ -248,7 +248,7 @@ func (c *Core) cachedResult(ctx context.Context, s Subject, d Definition, bindin
 		return nil, e
 	}
 	traceOf(ctx).cacheHit = true
-	cleaned, e := protectResult(output, "")
+	cleaned, e := protectResult(output, "", c.reveal(d))
 	if e != nil {
 		return nil, staged(ctx, StageProtection, e)
 	}

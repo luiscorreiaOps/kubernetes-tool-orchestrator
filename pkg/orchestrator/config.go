@@ -57,6 +57,10 @@ type ServiceConfig struct {
 	LargeResults        *LargeResultsConfig `json:"large_results,omitempty"`
 	Pulse               *pulse.Config       `json:"pulse,omitempty"`
 	RateLimits          *RateLimitConfig    `json:"rate_limits,omitempty"`
+	// ResultReveal lists, per tool ID, personal-data categories (email, phone,
+	// name, address, birth_date, national_id, payment) its results keep
+	// unmasked. Credentials are always masked.
+	ResultReveal map[string][]string `json:"result_reveal,omitempty"`
 }
 
 // LargeResultsConfig enables paged large results in tool-api mode. Zero values

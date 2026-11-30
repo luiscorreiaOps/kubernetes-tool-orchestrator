@@ -189,6 +189,9 @@ type Options struct {
 	// LargeResults, when set, pages results above the inline budget instead of
 	// rejecting them; see LargeResultOptions.
 	LargeResults *LargeResultOptions
+	// ResultReveal leaves personal-data categories unmasked in the results of
+	// the tools it names, keyed by tool ID. Credentials are always masked.
+	ResultReveal map[string]protection.Reveal
 	// Pulse, when set, receives one sample per dispatched execution for the
 	// resource bound to the target, plus core saturation and audit hooks.
 	Pulse *pulse.Registry
@@ -723,7 +726,7 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e != nil {
 		return nil, staged(ctx, StageDownstream, downstreamFailure(e))
 	}
-	output, e = c.protectOrKeep(ctx, s, output, credential)
+	output, e = c.protectOrKeep(ctx, s, output, credential, c.reveal(d))
 	if e != nil {
 		return nil, staged(ctx, StageProtection, e)
 	}
@@ -764,12 +767,12 @@ func configuredLargeResults(o Options) (*largeResults, error) {
 // protectOrKeep returns small results directly. With large results enabled, a
 // result above the inline budget, or beyond the structural bounds for inline
 // results, is masked and kept, and the model receives a preview and reference.
-func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMessage, credential string) (json.RawMessage, error) {
+func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMessage, credential string, reveal protection.Reveal) (json.RawMessage, error) {
 	if c.large == nil {
-		return protectResult(output, credential)
+		return protectResult(output, credential, reveal)
 	}
 	if len(output) <= c.large.options.InlineBytes {
-		if cleaned, e := protectResult(output, credential); e == nil && len(cleaned) <= c.large.options.InlineBytes {
+		if cleaned, e := protectResult(output, credential, reveal); e == nil && len(cleaned) <= c.large.options.InlineBytes {
 			return cleaned, nil
 		}
 	}
@@ -784,7 +787,7 @@ func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMess
 	case <-ctx.Done():
 		return nil, fail(codeTimeout, "large result redaction deadline reached")
 	}
-	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, credential)
+	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, credential, reveal)
 	<-c.large.masking
 	trace := traceOf(ctx)
 	trace.large, trace.resultBytes = true, len(body)
@@ -965,7 +968,7 @@ func (c *Core) resolveCredential(ctx context.Context, s Subject, d Definition) (
 	return credential, nil
 }
 
-func protectResult(output json.RawMessage, credential string) (json.RawMessage, error) {
+func protectResult(output json.RawMessage, credential string, reveal protection.Reveal) (json.RawMessage, error) {
 	if len(output) > MaxResultBytes {
 		return nil, DownstreamError(ReasonResponseTooLarge, invalidResultMessage)
 	}
@@ -974,9 +977,12 @@ func protectResult(output json.RawMessage, credential string) (json.RawMessage, 
 	if decodeError != nil || !boundedJSON(result, 0, &count, false) {
 		return nil, DownstreamError(ReasonInvalidResult, invalidResultMessage)
 	}
-	cleaned, _ := protection.JSON(output, []string{credential})
+	cleaned, _ := protection.JSONReveal(output, []string{credential}, reveal)
 	if len(cleaned) > MaxResultBytes {
 		return nil, DownstreamError(ReasonResponseTooLarge, "redacted output exceeds envelope")
 	}
 	return cleaned, nil
 }
+
+// reveal is the set of personal-data categories d's results keep unmasked.
+func (c *Core) reveal(d Definition) protection.Reveal { return c.options.ResultReveal[d.ID] }
