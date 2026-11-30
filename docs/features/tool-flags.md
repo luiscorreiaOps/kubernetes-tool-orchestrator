@@ -158,6 +158,52 @@ from a policy retains a disabled tombstone. This prevents deletion, including a
 rollback to before the tool existed, from silently turning it into a legacy
 unmanaged tool. Tombstones count toward the bounded policy capacity.
 
+## Pause a native tool for maintenance
+
+The same flags pause native tools at runtime, without a restart or a deploy:
+a flag whose `tool_id` is the tool's name. `tool_orchestrator_get_vault`,
+`tool_orchestrator_read_result`, `tool_orchestrator_pulse`,
+`tool_orchestrator_get_schedule` and `tool_orchestrator_get_standard` can be
+paused; discovery and execution (`tool_orchestrator_search_tools`,
+`tool_orchestrator_execute_tool`) cannot, since catalog tools have their own
+flags.
+
+```json
+{
+  "expected_revision": "release-7",
+  "reason": "validator upgrade",
+  "policy": {
+    "emergency_disabled": false,
+    "flags": [{"tenant_id": "tenant-a", "tool_id": "tool_orchestrator_get_standard", "enabled": false, "rules": []}]
+  }
+}
+```
+
+While paused, the tool is not listed to the agents the flag selects, and a
+call answers `unavailable` with "paused by the operator for maintenance; try
+again later", so the model tells the user instead of failing silently. Rules
+select agents, users and environments as for any flag (for example pause only
+for one agent), and the change is recorded in the flag history. Publish the
+tool enabled again (or remove the flag) to resume. Without a `tool_flags`
+source a native tool is turned off only by removing its configuration block,
+which needs a restart.
+
+What a pause does not stop:
+
+- **GetSchedule:** the coordinator keeps delivering runs that are due; only
+  new requests (create, update, list, cancel, explain) are paused. To stop
+  deliveries, stop the coordinator: runs due while it is down are delivered
+  when it returns within `grace_minutes`, and otherwise reported to the user as
+  missed (`scheduler_unavailable`), never executed late.
+- **GetStandard:** tools guarded by an enforced profile keep requiring a
+  passing check, so they are refused while the validator is down. To let them
+  run unchecked during a maintenance, change the profile to `mode: advise`
+  (configuration) before stopping the validator.
+- **GetVault:** handles already granted can still be redeemed until they
+  expire (at most their TTL); new grants are paused.
+
+The global `emergency_disabled` switch also pauses every native tool above.
+
 ## History and rollback
 
 Use a separate private configuration containing only `directory` for history:

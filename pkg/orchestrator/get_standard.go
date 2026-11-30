@@ -108,6 +108,10 @@ func (c *Core) GetStandard(ctx context.Context, s Subject, in StandardRequest) (
 	}
 	ctx, _ = withInvocation(ctx)
 	started := time.Now()
+	if e := c.NativeToolAvailable(ctx, s, GetStandardToolName); e != nil {
+		c.standardEvent(ctx, s, "check", in.Profile, started, StandardResponse{}, e)
+		return StandardResponse{}, e
+	}
 	work, cancel := context.WithTimeout(ctx, c.options.Timeout)
 	defer cancel()
 	out, e := c.options.Standards.Check(work, s, in)

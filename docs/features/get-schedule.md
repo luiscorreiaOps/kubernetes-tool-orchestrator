@@ -17,6 +17,8 @@ when it runs, with the permissions the user and agent have at that moment.
 GetSchedule is optional. Without a `schedules` block nothing changes: no tool,
 no route, no metrics.
 
+To pause GetSchedule for maintenance without a restart, use a [tool flag](tool-flags.md#pause-a-native-tool-for-maintenance) named like the tool.
+
 ## How it works
 
 ```mermaid

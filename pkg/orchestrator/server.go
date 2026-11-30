@@ -456,7 +456,7 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request, subject Subject) {
 		out = map[string]any{}
 	case "tools/list":
 		tools := []any{}
-		for _, t := range s.modelTools() {
+		for _, t := range s.modelTools(r.Context(), subject) {
 			tools = append(tools, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Schema})
 		}
 		out = map[string]any{fieldTools: tools}
@@ -504,7 +504,7 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 			break
 		}
 		out, e = s.Core.Execute(ctx, subject, a)
-	case "tool_orchestrator_read_result":
+	case ReadResultToolName:
 		out, e = s.rpcReadResult(r, subject, p.Arguments)
 	case GetStandardToolName:
 		var a StandardRequest
@@ -528,7 +528,9 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 		}
 		out, e = s.Core.GetVault(ctx, subject, a)
 	case pulseToolName:
-		out, e = s.rpcPulse(r, p.Arguments)
+		if e = s.Core.NativeToolAvailable(ctx, subject, pulseToolName); e == nil {
+			out, e = s.rpcPulse(r, p.Arguments)
+		}
 	default:
 		e = fail(codeInvalidArguments, "unknown meta tool")
 	}
@@ -539,8 +541,20 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 	return out, e
 }
 
-// modelTools lists the meta-tools, adding result reading when it is enabled.
-func (s *Server) modelTools() []Discovered {
+// modelTools lists the meta-tools: the native tools that are enabled and not
+// paused for this caller.
+func (s *Server) modelTools(ctx context.Context, subject Subject) []Discovered {
+	listed := s.allModelTools()
+	tools := listed[:0]
+	for _, tool := range listed {
+		if s.nativeToolListed(ctx, subject, tool.Name) {
+			tools = append(tools, tool)
+		}
+	}
+	return tools
+}
+
+func (s *Server) allModelTools() []Discovered {
 	tools := ModelTools()
 	if s.Core.SecretsEnabled() {
 		tools[1] = executeToolWithHandles()
