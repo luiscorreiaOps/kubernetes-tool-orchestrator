@@ -283,7 +283,57 @@ func newTargetRequest(ctx context.Context, s orchestrator.Subject, t Target, cre
 	if credential != "" {
 		setCredential(req.Header, t.CredentialHeaders, credential)
 	}
+	if e = injectSecretHeaders(ctx, req.Header, t); e != nil {
+		return nil, nil, e
+	}
 	return req, raw, nil
+}
+
+// hopByHopHeaders are connection-level or framing headers a secret can never
+// be injected into, in addition to reservedHeaders.
+var hopByHopHeaders = map[string]bool{"Keep-Alive": true, "Proxy-Authorization": true, "Proxy-Authenticate": true, "Proxy-Connection": true, "Te": true, "Trailer": true, "Upgrade": true, "Cookie": true, "Set-Cookie": true, "Forwarded": true, "X-Forwarded-For": true, "X-Forwarded-Host": true, "X-Forwarded-Proto": true, "Content-Encoding": true, "Expect": true}
+
+// secretHeaderAllowed reports whether a get_vault value may be injected into
+// header name of target t: only http and mcp targets without a shared MCP
+// session pool, never a reserved, hop-by-hop or signing header.
+func secretHeaderAllowed(t Target, name string) error {
+	canonical := http.CanonicalHeaderKey(name)
+	switch {
+	case t.Kind != targetKindHTTP && t.Kind != targetKindMCP:
+		return fmt.Errorf("secrets are injected only into http or mcp targets")
+	case t.SessionPool != nil:
+		return fmt.Errorf("secrets are not injected into targets with a shared MCP session pool")
+	case !credentialHeaderName.MatchString(name) || reservedHeaders[canonical] || hopByHopHeaders[canonical] || strings.HasPrefix(canonical, "X-Kto-"):
+		return fmt.Errorf("secret header name is reserved or invalid")
+	case t.AWSSigV4 != nil && (canonical == authorizationHeader || strings.HasPrefix(canonical, "X-Amz-")):
+		return fmt.Errorf("secret header collides with aws_sigv4 signing")
+	case t.AzureEntra != nil && canonical == http.CanonicalHeaderKey(cmp.Or(t.AzureEntra.Header, authorizationHeader)):
+		return fmt.Errorf("secret header collides with the azure_entra token header")
+	}
+	return nil
+}
+
+// AcceptsSecretHeader reports whether the allowlisted target may receive a
+// get_vault value in header name; the service checks every alias at startup.
+func (x *ProxyExecutor) AcceptsSecretHeader(target, name string) error {
+	t, ok := x.targets[target]
+	if !ok {
+		return fmt.Errorf("secret alias names an unknown target")
+	}
+	return secretHeaderAllowed(t, name)
+}
+
+// injectSecretHeaders adds the values the core resolved for this dispatch.
+// A header that is not allowed for the target, or that is already set (for
+// example by the resolved tool credential), refuses the request.
+func injectSecretHeaders(ctx context.Context, header http.Header, t Target) error {
+	for _, secret := range orchestrator.SecretHeaders(ctx) {
+		if secretHeaderAllowed(t, secret.Name) != nil || header.Get(secret.Name) != "" {
+			return &orchestrator.Error{Code: "unavailable", Message: "secret header injection refused"}
+		}
+		header.Set(secret.Name, string(secret.Value))
+	}
+	return nil
 }
 
 // sign adds the SigV4 signature for targets configured with aws_sigv4 and

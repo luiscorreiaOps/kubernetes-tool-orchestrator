@@ -478,3 +478,15 @@ func TestAuthenticatedHTTPProofIsNeverJournaled(t *testing.T) {
 		}
 	}
 }
+
+// A durable invocation never journals a get_vault handle: the call is refused.
+func TestCanonicalCallRefusesSecretHandles(t *testing.T) {
+	call := orchestrator.Call{ToolID: "echo", Version: "1", Arguments: []byte(`{}`), SecretHandles: []string{"kvh_handle"}}
+	if _, ok := canonicalCall(call); ok {
+		t.Fatal("journaled a secret handle")
+	}
+	call.SecretHandles = nil
+	if _, ok := canonicalCall(call); !ok {
+		t.Fatal("refused a plain call")
+	}
+}

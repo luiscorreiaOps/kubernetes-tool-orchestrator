@@ -13,7 +13,7 @@ import (
 
 var subject = Subject{"tenant-a", "user-a", "product-a", "chat-a"}
 var definition = Definition{Entry: Entry{"id-a", "echo", "Echo a message", "1"}, Schema: json.RawMessage(`{"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}`), Target: "worker", RemoteName: "echo", Effect: "read"}
-var call = Call{"id-a", "1", json.RawMessage(`{"message":"hello"}`)}
+var call = Call{ToolID: "id-a", Version: "1", Arguments: json.RawMessage(`{"message":"hello"}`)}
 
 type fakeRegistry struct {
 	bindings   func() (AgentBindings, error)
