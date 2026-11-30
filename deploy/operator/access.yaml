@@ -5,6 +5,8 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
 ---
+# The API's identity with the Kubernetes catalog: deploy/api-catalog runs the
+# API as this account with a projected token (no automounted token).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,6 +14,7 @@ metadata:
   namespace: tool-orchestrator-system
 automountServiceAccountToken: false
 ---
+# The catalog only lists these resources (pkg/operator): no get, watch or status.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -20,7 +23,7 @@ metadata:
 rules:
   - apiGroups: [tool-orchestrator.dev]
     resources: [tooldefinitions, toolexecutionpolicies]
-    verbs: [get, list]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -46,6 +49,9 @@ rules:
     resources: [tooldefinitions]
     verbs: [get, list, create, update, patch, delete]
 ---
+# At most 2048 ToolDefinitions (the catalog's per-tenant ceiling). The catalog
+# loads this many at every CRD maximum; budget the API's memory for it
+# (docs/getting-started/register-a-tool.md).
 apiVersion: v1
 kind: ResourceQuota
 metadata:

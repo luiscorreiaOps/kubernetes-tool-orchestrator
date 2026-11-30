@@ -106,6 +106,35 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# ------------------------------------------------------ Kubernetes catalog
+# Serve ToolDefinition/ToolExecutionPolicy resources of one namespace as the
+# API's catalog (registry kind kubernetes, docs/getting-started/register-a-tool.md).
+# Install the CRDs, namespace and quota first: kubectl apply -k deploy/operator.
+# The chart wraps the configured registry (common.config/config registry) as
+# the catalog's `upstream`, which still provides agent bindings; the other
+# components keep that registry. Only the API container gets a short-lived
+# ServiceAccount token, and a Role that can only list the two resources.
+catalog:
+  enabled: false
+  # Namespace of the resources (registry.catalog.namespace).
+  namespace: tool-orchestrator-catalog
+  # Tenant the namespace serves (registry.catalog.tenant_id). Required.
+  tenantId: ""
+  refreshSeconds: 10
+  # Time limit for one full read of the catalog (5 to 60). A read that does
+  # not finish in time makes the catalog unavailable until the next one.
+  fetchTimeoutSeconds: 20
+  # Lifetime of the projected token; the kubelet renews it before expiry.
+  tokenExpirationSeconds: 3600
+  # Kubernetes API server address for the network policy (required when
+  # networkPolicy.enabled): the endpoints of the `kubernetes` Service, e.g.
+  #   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes
+  # Use the endpoint port (often 6443) where the CNI applies policies after
+  # the Service translation, else the Service port 443.
+  apiServer:
+    cidr: ""          # for example 10.0.0.1/32
+    port: 443
+
 # ---------------------------------------------------------- internet tools
 # Web search and page reading (mode internet-tools). The API gets the
 # `internet` target automatically. Put the `internet` and `internet_policy`

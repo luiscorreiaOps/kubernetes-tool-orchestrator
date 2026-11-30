@@ -4,12 +4,14 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"sync/atomic"
@@ -25,7 +27,17 @@ type Config struct {
 	Namespace      string `json:"namespace"`
 	TenantID       string `json:"tenant_id"`
 	RefreshSeconds int    `json:"refresh_seconds"`
+	// FetchTimeoutSeconds bounds one full read of the catalog from the
+	// Kubernetes API (default 20, 5 to 60). A read that does not finish in
+	// time makes the catalog unavailable until the next successful read.
+	FetchTimeoutSeconds int `json:"fetch_timeout_seconds,omitempty"`
 }
+
+const (
+	defaultFetchTimeoutSeconds = 20
+	minFetchTimeoutSeconds     = 5
+	maxFetchTimeoutSeconds     = 60
+)
 
 type Metadata struct {
 	Name              string     `json:"name"`
@@ -73,6 +85,9 @@ type PolicyResource struct {
 type Snapshot struct {
 	Tools    []ToolResource
 	Policies []PolicyResource
+	// Rejected counts resources the source already quarantined (an invalid or
+	// oversized spec); they are reported with the catalog's own rejections.
+	Rejected int
 }
 
 type Source interface {
@@ -108,10 +123,17 @@ type Catalog struct {
 var namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 func New(config Config, source Source, upstream orchestrator.Registry) (*Catalog, error) {
-	if !namespaceName.MatchString(config.Namespace) || !orchestrator.ValidText(config.TenantID, orchestrator.MaxIdentifierBytes) || config.RefreshSeconds < 2 || config.RefreshSeconds > 30 || source == nil || upstream == nil {
+	if !namespaceName.MatchString(config.Namespace) || !orchestrator.ValidText(config.TenantID, orchestrator.MaxIdentifierBytes) || config.RefreshSeconds < 2 || config.RefreshSeconds > 30 || (config.FetchTimeoutSeconds != 0 && (config.FetchTimeoutSeconds < minFetchTimeoutSeconds || config.FetchTimeoutSeconds > maxFetchTimeoutSeconds)) || source == nil || upstream == nil {
 		return nil, fmt.Errorf("invalid namespace-scoped catalog configuration")
 	}
+	if config.FetchTimeoutSeconds == 0 {
+		config.FetchTimeoutSeconds = defaultFetchTimeoutSeconds
+	}
 	return &Catalog{config: config, source: source, upstream: upstream, now: time.Now}, nil
+}
+
+func (c *Catalog) fetchTimeout() time.Duration {
+	return time.Duration(c.config.FetchTimeoutSeconds) * time.Second
 }
 
 func (c *Catalog) Ready() bool {
@@ -145,7 +167,7 @@ func (c *Catalog) run(ctx context.Context, ticks <-chan time.Time) {
 }
 
 func (c *Catalog) ReconcileOnce(ctx context.Context) error {
-	work, cancel := context.WithTimeout(ctx, 5*time.Second)
+	work, cancel := context.WithTimeout(ctx, c.fetchTimeout())
 	defer cancel()
 	snapshot, e := c.source.Fetch(work)
 	if e == nil {
@@ -174,12 +196,11 @@ func (c *Catalog) publish(snapshot Snapshot) error {
 	if e != nil {
 		return e
 	}
-	encoded, e := json.Marshal(tools)
-	if e != nil || len(encoded) > orchestrator.MaxConfigBytes {
-		return fmt.Errorf("catalog byte envelope exceeded")
+	revision, e := catalogRevision(tools)
+	if e != nil {
+		return e
 	}
-	sum := sha256.Sum256(encoded)
-	state := &catalogState{tools: tools, revision: hex.EncodeToString(sum[:]), refreshed: c.now(), rejected: rejected}
+	state := &catalogState{tools: tools, revision: revision, refreshed: c.now(), rejected: rejected}
 	previous := c.state.Swap(state)
 	if previous != nil && previous.revision != state.revision {
 		c.revisionChanges.Add(1)
@@ -188,6 +209,27 @@ func (c *Catalog) publish(snapshot Snapshot) error {
 		c.observe("catalog_applied", len(tools))
 	}
 	return nil
+}
+
+// catalogRevision digests the definitions one at a time in ID order, so a
+// catalog at its maximum size is never encoded into one buffer. Without HTML
+// escaping the encoding stays within the decoded budget the source enforces.
+func catalogRevision(tools map[string]orchestrator.Definition) (string, error) {
+	digest, size := sha256.New(), 0
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	for _, id := range slices.Sorted(maps.Keys(tools)) {
+		encoded.Reset()
+		if e := encoder.Encode(tools[id]); e != nil {
+			return "", fmt.Errorf("catalog byte envelope exceeded")
+		}
+		if size += encoded.Len(); size > maxCatalogBytes {
+			return "", fmt.Errorf("catalog byte envelope exceeded")
+		}
+		_, _ = digest.Write(encoded.Bytes())
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 func validMetadata(m Metadata, namespace string) bool {
@@ -207,6 +249,7 @@ func (c *Catalog) compile(snapshot Snapshot) (map[string]orchestrator.Definition
 		return nil, 0, fmt.Errorf("catalog item envelope exceeded")
 	}
 	policies, rejected := c.policies(snapshot.Policies)
+	rejected += snapshot.Rejected
 	tools := make(map[string]orchestrator.Definition, len(snapshot.Tools))
 	counts := map[string]int{}
 	for _, resource := range snapshot.Tools {

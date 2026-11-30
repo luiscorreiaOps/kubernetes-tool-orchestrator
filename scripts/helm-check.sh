@@ -18,7 +18,7 @@ if helm template ci "$chart" > /dev/null 2>&1; then
   echo "chart rendered without credentials.existingSecret and config" >&2
   exit 1
 fi
-for missing in "internet.enabled=true,credentials.existingSecret=" "cli.enabled=true,cli.session.image=" "cli.enabled=true,cli.backend=workspace,cli.workspace.image=" "durable.enabled=true"; do
+for missing in "internet.enabled=true,credentials.existingSecret=" "cli.enabled=true,cli.session.image=" "cli.enabled=true,cli.backend=workspace,cli.workspace.image=" "durable.enabled=true" "catalog.enabled=true" "catalog.enabled=true,catalog.tenantId=default"; do
   if helm template ci "$chart" -f "$chart/ci/ci-values.yaml" --set "$missing" > /dev/null 2>&1; then
     echo "chart rendered with a required value missing: $missing" >&2
     exit 1

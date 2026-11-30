@@ -108,7 +108,7 @@ Private HTTP providers accept `endpoint` plus exactly one of `token_file`
 | --- | --- |
 | `memory` | A `snapshot` with `tools` and `agents` in the file. Good for small, static catalogs. |
 | `http` | Production. Calls your existing tool registry (`/bindings`, `/metadata`, `/definition`). |
-| `kubernetes` | Optional ToolDefinition/ToolExecutionPolicy CRDs on top of an `upstream` registry; see [catalog administration](../features/catalog-administration.md). |
+| `kubernetes` | Optional ToolDefinition/ToolExecutionPolicy CRDs on top of an `upstream` registry; see [catalog administration](../features/catalog-administration.md). The API needs a Kubernetes identity for it: Helm `catalog.enabled` or `deploy/api-catalog` ([register a tool](register-a-tool.md#option-c-kubernetes-crds)). |
 
 A tool definition:
 

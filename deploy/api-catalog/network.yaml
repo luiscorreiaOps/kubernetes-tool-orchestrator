@@ -1,0 +1,18 @@
+# Egress from the API to the Kubernetes API server, which a podSelector cannot
+# select. Intentionally unusable: replace the documentation address with the
+# endpoints of the `kubernetes` Service (address and port, often 6443):
+#   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-orchestrator-api-catalog-egress
+  namespace: tool-orchestrator-system
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: tool-orchestrator-api}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: {cidr: 192.0.2.1/32}
+      ports:
+        - {protocol: TCP, port: 443}
