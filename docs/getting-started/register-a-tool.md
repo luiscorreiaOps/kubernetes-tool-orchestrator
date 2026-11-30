@@ -27,6 +27,25 @@ Keep calls under the configured deadline (`timeout_seconds`, at most 120). For
 large responses, enable [large results](../features/large-results.md) so the
 model reads them in pages.
 
+### Reserved names
+
+Tool IDs and names starting with `tool_orchestrator` are reserved for KTO's
+native tools (`tool_orchestrator_search_tools`, `tool_orchestrator_execute_tool`,
+`tool_orchestrator_get_vault`, `tool_orchestrator_read_result`,
+`tool_orchestrator_pulse`). The check ignores case and treats `-`, `.` and
+spaces as `_`. A catalog tool in that namespace is never bound, listed,
+discovered, granted a secret or executed, whatever registry serves it:
+
+| Registry | What happens |
+| --- | --- |
+| Config file (`memory`) | Startup fails with "reserved for native tools". |
+| Kubernetes CRDs | The ToolDefinition is quarantined (`catalog_tools{state="quarantined"}`). |
+| Your registry (`http`) | The tool is left out of bindings and search; executing it is forbidden. |
+
+Native tools are called by name; catalog tools only through
+`tool_orchestrator_execute_tool` with their `tool_id`. The two can never
+collide. No Kubernetes namespace or permission is involved: it is a naming rule.
+
 ## 2. Choose where the catalog lives
 
 | | Config file | Your registry | Kubernetes CRDs |
@@ -94,8 +113,20 @@ A definition may include `injected_arguments`, values your registry computes
 for the verified subject, for example `{"allowed_kb_ids": ["kb-1"]}` for a
 retrieval tool. KTO validates the model's arguments against the schema, then
 writes these values into them, replacing anything the model sent under the same
-name, and the policy and dispatch guard see the final arguments. Leave these
-properties out of the `input_schema` shown to the model.
+name, and the policy and dispatch guard see the final arguments. A model key
+that equals an injected name ignoring case (`ALLOWED_KB_IDS`, or Unicode
+look-alikes that fold to it) is dropped, because many downstream JSON decoders
+match field names case-insensitively. Leave these properties out of the
+`input_schema` shown to the model, and prefer `"additionalProperties": false`
+in that schema so the model cannot send fields the tool does not expect.
+
+A definition may also include `secret_aliases`, the
+[GetVault](../features/get-vault.md) aliases this subject may use with this tool,
+for example `["billing-api-key"]` for users of the billing support group. It
+holds names only (at most 16, `[a-z][a-z0-9_.-]{0,62}`); the source, header and
+approved targets are in the operator's `secrets` configuration, and both must
+allow a use. Compute it per subject as you do `injected_arguments`; a malformed
+list grants nothing. The Kubernetes catalog does not carry this field.
 
 Targets (`targets` in the config) map the definition's `target` alias to a URL,
 so your registry never stores routable addresses. See
@@ -145,12 +176,56 @@ spec:
 }
 ```
 
+The catalog is read again every `refresh_seconds` (2 to 30), so a new or
+changed ToolDefinition is visible within that interval. `fetch_timeout_seconds`
+(default 20, 5 to 60) is only the time limit for one read; a normal read
+finishes well before it. A read that fails or runs out of time makes the
+catalog unavailable until the next successful read, and a catalog not read
+successfully for two `refresh_seconds` is not ready, so keep
+`refresh_seconds` above how long your catalog takes to read.
+
 Agent bindings still come from the `upstream` registry. One catalog namespace
 serves one tenant. After `kubectl apply -k deploy/operator`, wait a second for the
 namespace ResourceQuota to report status before creating resources (`kubectl -n
 tool-orchestrator-catalog get resourcequota` shows usage); until then the API
 server rejects new objects with "status unknown for quota". A definition the
 catalog rejects is not served and appears as a `catalog_quarantined` audit event.
+
+**Wiring the API.** The catalog reads a ServiceAccount token and the cluster CA
+from `/var/run/secrets/kubernetes.io/serviceaccount` and lists both resources
+from the Kubernetes API server, so the API needs that identity, a Role and
+network egress:
+
+- Helm: set `catalog.enabled`, `catalog.namespace`, `catalog.tenantId` and,
+  with network policies, `catalog.apiServer.cidr`/`port` (see the
+  [chart README](../../charts/kubernetes-tool-orchestrator/README.md#components)).
+  The chart builds the registry above from your registry, mounts a projected
+  token (one hour) and the CA in the API container only, and creates a
+  list-only Role and RoleBinding in the catalog namespace.
+- Kustomize: `kubectl apply -k deploy/api-catalog` instead of `deploy/api`. It
+  runs the API as `tool-orchestrator-catalog-reader` (the account
+  `deploy/operator` binds to its list-only Role) with the same projected token,
+  and adds a NetworkPolicy to the API server whose documentation address
+  `192.0.2.1/32` and port 443 you replace with the endpoints of the
+  `kubernetes` Service and their port (often 6443).
+  Put the `registry` above in `tool-orchestrator-api-config`.
+
+Keep the registry of other components (Internet worker, CLI controller,
+durable coordinator) on the upstream: they get no Kubernetes identity.
+
+**Size.** The quota allows 2,048 ToolDefinitions and the catalog loads them all
+at the CRD maximums (16 KiB schemas), including the
+`kubectl.kubernetes.io/last-applied-configuration` annotation and
+`managedFields`: each list page (32 objects) may take up to 8 MiB, metadata the
+catalog does not use is dropped while decoding, and the kept definitions are
+budgeted at about 40 MiB. Reconciling a full catalog keeps a few copies of it
+while it compiles the next revision, so give the API about 256 MiB more memory
+(and a matching `memory_target_mib`) than the 256 MiB reference for a catalog
+near the quota. `kubectl apply --server-side` avoids the last-applied
+annotation and halves what each refresh lists. A single definition whose spec
+is invalid or larger than the catalog accepts is quarantined; transport,
+authorization or malformed list responses still make the whole catalog
+unavailable until the next successful refresh.
 
 ## 3. Examples by kind
 
@@ -196,6 +271,7 @@ To call CLI tools through the API, add a `toolorchestrator` target with
 
 ## Checklist
 
+- [ ] The tool ID and name do not start with `tool_orchestrator` (reserved).
 - [ ] The description says when to use the tool; search ranks by it.
 - [ ] The input schema is inline (no `$ref`, `$defs` or `$id`) and as strict as possible.
 - [ ] The tool checks access to its own records.

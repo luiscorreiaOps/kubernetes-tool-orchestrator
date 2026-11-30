@@ -33,6 +33,15 @@ Changes to Kubernetes manifests, admission policies, or the session runtime
 must also be exercised on a real cluster; describe the cluster version and node
 runtime you used in the pull request.
 
+## Publishing
+
+Publication jobs use the protected GitHub environment named `release`. The
+Docker Hub token must be scoped to that environment as
+`DOCKERHUB_TOKEN`. Restrict it to protected `main` and version tags,
+and require a reviewer. CI updates `latest` only from `main`. The release
+workflow checks that the tagged commit belongs to `main` and runs the same
+validation suite before publishing.
+
 ## Invariants
 
 - Identity comes from a verified authenticator, never from model arguments.

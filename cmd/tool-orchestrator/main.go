@@ -8,12 +8,15 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/adapters"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/operator"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/orchestrator"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/protection"
+	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/secrets"
 	"io"
 	"net"
 	"net/http"
@@ -42,6 +45,9 @@ type providerConfig struct {
 	Catalog              operator.Config     `json:"catalog"`
 	Upstream             json.RawMessage     `json:"upstream"`
 	Outbound             egress.Config       `json:"outbound,omitempty"`
+	// Environment is copied from the service config; it is never read from
+	// a provider block.
+	Environment string `json:"-"`
 	// OIDCConfig is embedded so its fields survive the outbound re-encoding.
 	adapters.OIDCConfig
 }
@@ -52,14 +58,25 @@ func parse(raw json.RawMessage) (providerConfig, error) {
 	return p, e
 }
 func remote(p providerConfig) (*adapters.Remote, error) {
-	if p.TokenFile != "" {
-		if p.TokenEnv != "" {
-			return nil, fmt.Errorf("choose one integration credential source")
-		}
-		return adapters.NewRemoteWithCredentialFile(p.Endpoint, p.TokenFile, p.Outbound)
+	var r *adapters.Remote
+	var e error
+	switch {
+	case p.TokenFile != "" && p.TokenEnv != "":
+		return nil, fmt.Errorf("choose one integration credential source")
+	case p.TokenFile != "":
+		r, e = adapters.NewRemoteWithCredentialFile(p.Endpoint, p.TokenFile, p.Outbound)
+	default:
+		r, e = adapters.NewRemoteWithEgress(p.Endpoint, p.TokenEnv, p.Outbound)
 	}
-	return adapters.NewRemoteWithEgress(p.Endpoint, p.TokenEnv, p.Outbound)
+	if e == nil {
+		r.Environment = serviceEnvironment
+	}
+	return r, e
 }
+
+// serviceEnvironment is the validated service environment, set once by build
+// before any provider is configured.
+var serviceEnvironment string
 
 var newCLI = adapters.NewKubernetesCLI
 
@@ -127,12 +144,17 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 			return nil, e
 		}
 	}
+	if !orchestrator.ValidEnvironment(c.Environment) {
+		return nil, fmt.Errorf("environment must be a lowercase name of up to 32 characters, for example dev, hml or prd")
+	}
+	serviceEnvironment = c.Environment
+	warnUnknownProviderFields(c, configWarnings)
 	c = inheritOutbound(c)
 	exporter, e := configuredOTLP(c)
 	if e != nil {
 		return nil, e
 	}
-	audit, _ := orchestrator.NewAuditQueue(256, auditSink(os.Stdout, exporter))
+	audit, _ := orchestrator.NewAuditQueue(256, auditSink(auditOutput(), exporter, c.Environment))
 	registry, catalogBackground, catalogReady, e := configuredRegistry(c.Registry, audit)
 	if e != nil {
 		return nil, e
@@ -161,6 +183,20 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
+	resultReveal, e := configuredResultReveal(c.ResultReveal)
+	if e != nil {
+		return nil, e
+	}
+	broker, e := configuredSecrets(c, executor, largeOptions)
+	if e != nil {
+		return nil, e
+	}
+	var secretBroker orchestrator.SecretBroker
+	metricComponents := []any{executor, registry}
+	if broker != nil {
+		secretBroker = broker
+		metricComponents = append(metricComponents, broker)
+	}
 	pulseRegistry, e := configuredPulse(c)
 	if e != nil {
 		return nil, e
@@ -180,7 +216,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if c.AuditRequiredFor != "" && c.AuditRequiredFor != "all" && (c.AuditRequiredFor != "write" || !c.AuditRequired) {
 		return nil, fmt.Errorf(`audit_required_for must be "all" or "write", with audit_required`)
 	}
-	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
+	core, e := orchestrator.New(orchestrator.Options{ToolFlags: toolFlagSource, RequiredFlagTools: requiredFlagTools, SchemaCache: schemaCache, TraceContext: c.TraceContext != nil && c.TraceContext.Enabled, Pulse: pulseRegistry, Registry: registry, Credentials: credentials, Executor: executor, Policy: policy, DispatchGuard: dispatchGuard, CacheAuthorizer: cacheAuthorizer, ResultCache: cacheOptions, Concurrency: c.Concurrency, QueueSize: c.QueueSize, PerActorConcurrency: c.PerActorConcurrency, LargeResults: largeOptions, ResultReveal: resultReveal, Secrets: secretBroker, BatchParallelism: c.BatchParallelism, AuditRequired: c.AuditRequired, AuditWritesOnly: c.AuditRequiredFor == "write", RankByOutcomes: c.SearchRankByOutcomes, SessionBudget: c.SessionBudget, RevocationCheck: time.Duration(c.RevocationCheckSeconds) * time.Second, Timeout: time.Duration(c.TimeoutSeconds) * time.Second, Observer: audit})
 	if e != nil {
 		if closer, ok := toolFlagSource.(interface{ Close() }); ok {
 			closer.Close()
@@ -188,22 +224,63 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 		return nil, e
 	}
 	server := &orchestrator.Server{BatchEventsEnabled: c.BatchEventsEnabled, TraceContext: c.TraceContext, Core: core, Auth: auth, Background: combineBackground(audit.Run, combineBackground(core.RunRevocation, combineBackground(catalogBackground, combineBackground(background, pulseBackground(pulseRegistry))))), Ready: catalogReady, Limits: limits}
-	server.ExtraMetrics = metricWriters(executor, registry)
+	server.ExtraMetrics = metricWriters(metricComponents...)
 	if exporter != nil {
-		server.ExtraMetrics = metricWriters(executor, registry, exporter)
+		server.ExtraMetrics = metricWriters(append(metricComponents, exporter)...)
 		server.Background = combineBackground(server.Background, exporter.Run)
 	}
 	if e = attachServerOptions(c, server); e != nil {
 		core.Close()
 		return nil, e
 	}
+	if largeOptions != nil && largeOptions.Peers != nil {
+		return configurePeerHandler(c.LargeResults, server)
+	}
 	return server, nil
+}
+
+// auditOutput returns where the JSON audit lines go (standard output, read
+// when the service is built); tests replace it.
+var auditOutput = func() io.Writer { return os.Stdout }
+
+// newSecretBroker builds the get_vault broker; tests replace it.
+var newSecretBroker = secrets.New
+
+// configuredSecrets validates the secrets block and builds its broker. Every
+// alias target must be an http or mcp target that accepts its header; any
+// other kind (CLI, workspace, internet, toolorchestrator) fails startup.
+func configuredSecrets(c orchestrator.ServiceConfig, executor orchestrator.Executor, large *orchestrator.LargeResultOptions) (*secrets.Broker, error) {
+	if len(c.Secrets) == 0 {
+		return nil, nil
+	}
+	proxy, ok := executor.(*adapters.ProxyExecutor)
+	if c.Mode != "tool-api" || !ok {
+		return nil, fmt.Errorf("secrets (get_vault) is available only in tool-api mode")
+	}
+	config, e := secrets.ParseConfig(c.Secrets)
+	if e != nil {
+		return nil, e
+	}
+	for name, alias := range config.Aliases {
+		for _, target := range alias.Targets {
+			if e = proxy.AcceptsSecretHeader(target, alias.Inject.Header); e != nil {
+				return nil, fmt.Errorf("secrets.aliases[%q] target %q: %w", name, target, e)
+			}
+		}
+	}
+	options := secrets.Options{Outbound: c.Outbound}
+	if large != nil {
+		// With peers, a handle names its replica so another one forwards it.
+		options.Self = large.Self
+	}
+	return newSecretBroker(config, options)
 }
 
 // auditSink writes each audit event as one JSON line and, when configured,
 // hands it to the span exporter (which never blocks).
-func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter) orchestrator.ObserverFunc {
+func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter, environment string) orchestrator.ObserverFunc {
 	return func(event orchestrator.Event) {
+		event.Environment = environment
 		_ = json.NewEncoder(output).Encode(event)
 		if exporter != nil {
 			exporter.Observe(event)
@@ -220,7 +297,9 @@ func configuredOTLP(c orchestrator.ServiceConfig) (*orchestrator.OTLPExporter, e
 	if e != nil {
 		return nil, e
 	}
-	return orchestrator.NewOTLPExporter(*c.OTLP, client)
+	config := *c.OTLP
+	config.Environment = c.Environment
+	return orchestrator.NewOTLPExporter(config, client)
 }
 
 // metricWriters combines the extra metric series of components that expose
@@ -319,8 +398,14 @@ func configuredCredentials(raw json.RawMessage) (orchestrator.Credentials, error
 		return adapters.EnvironmentCredentials{Variables: p.Variables}, nil
 	case "http":
 		return remote(p)
+	case "http_invocation":
+		provider, err := remote(p)
+		if err != nil {
+			return nil, err
+		}
+		return adapters.InvocationRemote{Remote: provider}, nil
 	default:
-		return nil, fmt.Errorf("credential kind must be env or http")
+		return nil, fmt.Errorf("credential kind must be env, http or http_invocation")
 	}
 }
 
@@ -418,7 +503,11 @@ func serve(ctx context.Context, address string, h http.Handler) error {
 	if e != nil {
 		return e
 	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 125 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	return serveListener(ctx, listener, h, nil)
+}
+
+func serveListener(ctx context.Context, listener net.Listener, h http.Handler, config *tls.Config) error {
+	server := &http.Server{Handler: h, TLSConfig: config, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 125 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	defer func() { _ = server.Close() }()
 	done := make(chan struct{})
@@ -433,7 +522,13 @@ func serve(ctx context.Context, address string, h http.Handler) error {
 		case <-done:
 		}
 	}()
-	e = server.Serve(orchestrator.BoundListener(listener))
+	listener = orchestrator.BoundListener(listener)
+	var e error
+	if config == nil {
+		e = server.Serve(listener)
+	} else {
+		e = server.ServeTLS(listener, "", "")
+	}
 	close(done)
 	<-stopped
 	if e == http.ErrServerClosed {
@@ -530,19 +625,31 @@ func main() {
 }
 
 func runService(ctx context.Context, address string, handler http.Handler) error {
+	peer, hasPeer := handler.(*peerHandler)
+	if hasPeer {
+		handler = peer.Server
+	}
 	if server, ok := handler.(*orchestrator.Server); ok && server.Core != nil {
 		defer server.Core.Close()
 	}
 	if server, ok := handler.(*orchestrator.Server); ok && server.Cleanup != nil {
 		defer server.Cleanup()
 	}
-	work, cancel := context.WithCancel(ctx)
+	// Background work (audit delivery above all) outlives the signal until
+	// the listeners have drained their in-flight requests, so their audit
+	// events are delivered instead of dropped.
+	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var background sync.WaitGroup
 	if server, ok := handler.(*orchestrator.Server); ok && server.Background != nil {
 		background.Add(1)
 		go func() { defer background.Done(); server.Background(work) }()
 	}
-	e := serve(work, address, handler)
+	var e error
+	if hasPeer {
+		e = peer.serve(ctx, address)
+	} else {
+		e = serve(ctx, address, handler)
+	}
 	cancel()
 	background.Wait()
 	return e
@@ -565,9 +672,12 @@ func configuredLargeResults(c orchestrator.ServiceConfig, executor orchestrator.
 	if l.PeerService == "" {
 		return options, nil
 	}
-	peers, e := adapters.NewServicePeers(l.PeerService, cmp.Or(l.PeerPort, 8080))
-	if e != nil || podIP() == "" {
+	peers, e := adapters.NewServicePeers(l.PeerService, peerPort(l))
+	if e != nil || net.ParseIP(podIP()) == nil {
 		return nil, fmt.Errorf("large result peers require a valid peer service and TOOL_ORCHESTRATOR_POD_IP")
+	}
+	if l.PeerTLS == nil {
+		return nil, fmt.Errorf("large result peers require peer_tls")
 	}
 	options.Self, options.Peers = net.JoinHostPort(podIP(), strconv.Itoa(peers.Port)), peers
 	return options, nil
@@ -581,4 +691,55 @@ func catalogAuditEvents(event operator.Event, now time.Time) []orchestrator.Even
 		events = append(events, orchestrator.Event{Component: event.Component, Timestamp: now, Outcome: "catalog_quarantined", ResourceCount: event.Rejected})
 	}
 	return events
+}
+
+// configuredResultReveal parses result_reveal: the personal-data categories
+// each named tool returns unmasked. Unknown categories, including any attempt
+// to reveal credentials, fail startup.
+func configuredResultReveal(config map[string][]string) (map[string]protection.Reveal, error) {
+	if len(config) == 0 {
+		return nil, nil
+	}
+	reveal := make(map[string]protection.Reveal, len(config))
+	for tool, categories := range config {
+		if strings.TrimSpace(tool) == "" || len(categories) == 0 {
+			return nil, fmt.Errorf("result_reveal: each entry needs a tool ID and at least one category")
+		}
+		r, e := protection.ParseReveal(categories)
+		if e != nil {
+			return nil, fmt.Errorf("result_reveal[%q]: %w", tool, e)
+		}
+		reveal[tool] = r
+	}
+	return reveal, nil
+}
+
+// configWarnings receives startup warnings about the configuration.
+var configWarnings io.Writer = os.Stderr
+
+// warnUnknownProviderFields reports provider settings the service does not
+// know, such as a misspelled "required_groups", which would otherwise be
+// ignored silently. It runs on the configuration as written, before outbound
+// inheritance re-encodes (and drops) unknown fields. A later release will
+// reject them; for now startup continues.
+func warnUnknownProviderFields(c orchestrator.ServiceConfig, w io.Writer) {
+	blocks := []struct {
+		name string
+		raw  json.RawMessage
+	}{{"registry", c.Registry}, {"auth", c.Auth}, {"credentials", c.Credentials}, {"policy", c.Policy}, {"internet_policy", c.InternetPolicy}, {"task_policy", c.TaskPolicy}}
+	if p, e := parse(c.Registry); e == nil && len(p.Upstream) > 0 {
+		blocks = append(blocks, struct {
+			name string
+			raw  json.RawMessage
+		}{"registry.upstream", p.Upstream})
+	}
+	for _, block := range blocks {
+		if len(block.raw) == 0 {
+			continue
+		}
+		var p providerConfig
+		if e := strictUnmarshal(block.raw, &p); e != nil && strings.Contains(e.Error(), "unknown field") {
+			_, _ = fmt.Fprintf(w, "toolorchestrator config warning: %s: %v (ignored; this will fail startup in a future release)\n", block.name, e)
+		}
+	}
 }

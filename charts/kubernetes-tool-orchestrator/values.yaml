@@ -47,6 +47,11 @@ credentials:
   # can use its own Secret with <component>.credentials.existingSecret.
   existingSecret: ""
 
+# Deployment environment (for example dev, hml or prd): written on every
+# audit event and trace of every component and sent to the registry and other
+# integrations as X-KTO-Environment. Empty leaves both unchanged.
+environment: ""
+
 # ---------------------------------------------------------------- tool API
 # The API's own settings (merged over common.config), for example targets.
 # Targets of enabled components (internet, cli) are added automatically.
@@ -94,7 +99,9 @@ podDisruptionBudget:
 
 networkPolicy:
   # Each component gets a policy that denies everything except DNS (when
-  # `dns` is true) and the calls between this release's components. Add the
+  # `dns` is true) and the calls between this release's components, plus
+  # API-to-API traffic on 8080 when config.large_results.peer_service is set
+  # (always with existingConfigMap, which the chart cannot read). Add the
   # rest your environment needs: the runtime's ingress to the API, and egress
   # to identity/registry providers, targets, proxy and collector.
   enabled: true
@@ -105,6 +112,35 @@ networkPolicy:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# ------------------------------------------------------ Kubernetes catalog
+# Serve ToolDefinition/ToolExecutionPolicy resources of one namespace as the
+# API's catalog (registry kind kubernetes, docs/getting-started/register-a-tool.md).
+# Install the CRDs, namespace and quota first: kubectl apply -k deploy/operator.
+# The chart wraps the configured registry (common.config/config registry) as
+# the catalog's `upstream`, which still provides agent bindings; the other
+# components keep that registry. Only the API container gets a short-lived
+# ServiceAccount token, and a Role that can only list the two resources.
+catalog:
+  enabled: false
+  # Namespace of the resources (registry.catalog.namespace).
+  namespace: tool-orchestrator-catalog
+  # Tenant the namespace serves (registry.catalog.tenant_id). Required.
+  tenantId: ""
+  refreshSeconds: 10
+  # Time limit for one full read of the catalog (5 to 60). A read that does
+  # not finish in time makes the catalog unavailable until the next one.
+  fetchTimeoutSeconds: 20
+  # Lifetime of the projected token; the kubelet renews it before expiry.
+  tokenExpirationSeconds: 3600
+  # Kubernetes API server address for the network policy (required when
+  # networkPolicy.enabled): the endpoints of the `kubernetes` Service, e.g.
+  #   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes
+  # Use the endpoint port (often 6443) where the CNI applies policies after
+  # the Service translation, else the Service port 443.
+  apiServer:
+    cidr: ""          # for example 10.0.0.1/32
+    port: 443
 
 # ---------------------------------------------------------- internet tools
 # Web search and page reading (mode internet-tools). The API gets the

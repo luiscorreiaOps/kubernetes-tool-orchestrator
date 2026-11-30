@@ -31,6 +31,43 @@ func TestBackgroundServiceStopsAndJoinsWithHTTPServer(t *testing.T) {
 	}
 }
 
+func TestBackgroundOutlivesInFlightRequestsAtShutdown(t *testing.T) {
+	old := listenTCP
+	t.Cleanup(func() { listenTCP = old })
+	bound := make(chan net.Listener, 1)
+	listenTCP = func(network, address string) (net.Listener, error) {
+		l, e := net.Listen(network, "127.0.0.1:0")
+		bound <- l
+		return l, e
+	}
+	entered, finished := make(chan struct{}), make(chan time.Time, 1)
+	var stopped time.Time
+	// The readiness probe stands in for any request still running at SIGTERM.
+	server := &orchestrator.Server{Background: func(ctx context.Context) { <-ctx.Done(); stopped = time.Now() }, Ready: func() bool {
+		close(entered)
+		time.Sleep(100 * time.Millisecond)
+		finished <- time.Now()
+		return true
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runService(ctx, ":0", server) }()
+	address := (<-bound).Addr().String()
+	go func() {
+		if response, e := http.Get("http://" + address + "/readyz"); e == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	<-entered
+	cancel()
+	if e := <-done; e != nil {
+		t.Fatal(e)
+	}
+	if request := <-finished; stopped.Before(request) {
+		t.Fatal("background stopped before the in-flight request finished")
+	}
+}
+
 func TestMaintenanceBootstrapEmitsOnlyStructuredMetadata(t *testing.T) {
 	oldCLI, oldStdout := newCLI, os.Stdout
 	t.Cleanup(func() { newCLI = oldCLI; os.Stdout = oldStdout })

@@ -65,6 +65,10 @@ type Definition struct {
 	// arguments after schema validation, replacing any value the model sent;
 	// the registry should leave them out of the schema shown to the model.
 	InjectedArguments map[string]json.RawMessage `json:"injected_arguments,omitempty"`
+	// SecretAliases are the get_vault aliases the registry lets this subject
+	// use with this tool (names only, at most 16). The operator catalog must
+	// also allow the tool and its target; both are required.
+	SecretAliases []string `json:"secret_aliases,omitempty"`
 }
 
 // Discovered is safe to return to a model. Selected schemas are visible so it
@@ -72,6 +76,9 @@ type Definition struct {
 type Discovered struct {
 	Entry
 	Schema json.RawMessage `json:"input_schema"`
+	// SecretAliases lists, when get_vault is configured, the alias names the
+	// registry grants for this tool; never a source, path or header.
+	SecretAliases []string `json:"secret_aliases,omitempty"`
 }
 
 // Registry implementations must enforce tenant + actor access to AgentID.
@@ -93,6 +100,12 @@ type DelegatedCredentials interface {
 	ResolveDelegated(context.Context, []Subject, Definition) (string, error)
 }
 
+// InvocationCredentials binds a private credential to the final arguments
+// and the server-generated invocation ID, after dispatch authorization.
+type InvocationCredentials interface {
+	ResolveInvocation(context.Context, []Subject, Definition, json.RawMessage) (string, error)
+}
+
 // Executor resolves Target against a trusted allowlist. No caller-supplied URL.
 // Implementations must isolate downstream sessions by Subject/credential.
 type Executor interface {
@@ -105,6 +118,9 @@ type Policy interface {
 	Authorize(context.Context, Subject, Definition, json.RawMessage) error
 }
 type Event struct {
+	// Environment is the operator-configured deployment environment (for
+	// example dev, hml or prd), stamped on every event by the audit sink.
+	Environment         string    `json:"environment,omitempty"`
 	FeatureFlagRevision string    `json:"feature_flag_revision,omitempty"`
 	BatchID             string    `json:"batch_id,omitempty"`
 	TraceID             string    `json:"trace_id,omitempty"`
@@ -149,6 +165,12 @@ type Event struct {
 	ErrorReason string `json:"error_reason,omitempty"`
 	// Operation is upload, download or list for a workspace-file event.
 	Operation string `json:"operation,omitempty"`
+	// SecretAlias, SecretHandleID and Purpose describe a get_vault grant or a
+	// handle redemption. The handle ID is a fingerprint, never the handle;
+	// neither a value nor a hash of a value is ever part of an event.
+	SecretAlias    string `json:"secret_alias,omitempty"`
+	SecretHandleID string `json:"secret_handle_id,omitempty"`
+	Purpose        string `json:"purpose,omitempty"`
 }
 
 // Observers receive neither credentials, arguments nor tool output.
@@ -189,11 +211,18 @@ type Options struct {
 	// LargeResults, when set, pages results above the inline budget instead of
 	// rejecting them; see LargeResultOptions.
 	LargeResults *LargeResultOptions
+	// ResultReveal leaves personal-data categories unmasked in the results of
+	// the tools it names, keyed by tool ID. Credentials are always masked.
+	ResultReveal map[string]protection.Reveal
 	// Pulse, when set, receives one sample per dispatched execution for the
 	// resource bound to the target, plus core saturation and audit hooks.
 	Pulse *pulse.Registry
+	// Secrets enables tool_orchestrator_get_vault and secret handles.
+	Secrets SecretBroker
 }
 type Core struct {
+	// registry is options.Registry behind the native-name reservation.
+	registry                                 Registry
 	flagNow                                  func() time.Time
 	requiredFlags                            map[string]bool
 	flagAllowed, flagDenied, flagUnavailable atomic.Uint64
@@ -213,6 +242,7 @@ type Core struct {
 	outcomes                                 [12]atomic.Uint64
 	durations                                [13]atomic.Uint64
 	durationNS                               atomic.Uint64
+	secretCounts                             secretMetrics
 }
 type Error struct {
 	Code    string
@@ -265,6 +295,9 @@ func New(o Options) (*Core, error) {
 	if _, reserves := o.Observer.(AuditReserver); o.AuditRequired && !reserves {
 		return nil, fmt.Errorf("audit_required needs an audit queue that reserves capacity")
 	}
+	if _, reserves := o.Observer.(AuditReserver); o.Secrets != nil && o.Secrets.RequireAudit() && !reserves {
+		return nil, fmt.Errorf("secrets.require_audit needs an audit queue that reserves capacity")
+	}
 	requiredFlags := map[string]bool{}
 	if len(o.RequiredFlagTools) > MaxTools {
 		return nil, fmt.Errorf("too many flag-controlled tools")
@@ -293,7 +326,7 @@ func New(o Options) (*Core, error) {
 	}
 	// An actor may hold the same fraction of admitted work as of execution slots.
 	admitted := max(o.PerActorConcurrency, o.QueueSize*o.PerActorConcurrency/o.Concurrency)
-	c := &Core{running: runningSet{all: map[uint64]runningExecution{}}, budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
+	c := &Core{registry: nativeNamespaceGuard{o.Registry}, running: runningSet{all: map[uint64]runningExecution{}}, budget: budget, toolMetrics: newToolMetrics(), flagNow: time.Now, requiredFlags: requiredFlags, schemas: schemas, options: o, cache: cache, large: large, slots: make(chan struct{}, o.Concurrency), pending: make(chan struct{}, o.QueueSize), taskWorkers: make(chan struct{}, o.Concurrency), actors: newActorAdmission(o.PerActorConcurrency, admitted)}
 	c.attachPulse()
 	return c, nil
 }
@@ -352,7 +385,7 @@ func (c *Core) bindings(ctx context.Context, s Subject) (AgentBindings, error) {
 	if !s.Valid() {
 		return AgentBindings{}, fail(codeUnauthorized, "verified tenant, actor, product agent and session required")
 	}
-	b, e := c.options.Registry.Bindings(ctx, s)
+	b, e := c.registry.Bindings(ctx, s)
 	if e != nil {
 		return AgentBindings{}, fail(codeForbidden, "product-agent access unavailable or forbidden")
 	}
@@ -386,7 +419,7 @@ func (c *Core) Index(ctx context.Context, s Subject) ([]Entry, error) {
 	if e != nil {
 		return nil, e
 	}
-	entries, e := c.options.Registry.Metadata(ctx, s, ids(b))
+	entries, e := c.registry.Metadata(ctx, s, ids(b))
 	if e != nil {
 		return nil, fail(codeUnavailable, "catalog metadata unavailable")
 	}
@@ -435,7 +468,7 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 	out := []Discovered{}
 	budget := len(`{"tools":[]}`)
 	for i := 0; i < len(matches) && i < limit; i++ {
-		d, e := c.options.Registry.Definition(ctx, s, matches[i].entry.ID)
+		d, e := c.registry.Definition(ctx, s, matches[i].entry.ID)
 		if e != nil {
 			return nil, fail(codeUnavailable, "selected tool definition unavailable")
 		}
@@ -448,13 +481,17 @@ func (c *Core) Search(ctx context.Context, s Subject, query string, limit int) (
 		if _, e = c.compiledSchema(ctx, s, d); e != nil {
 			return nil, schemaValidationFailure(e, "selected schema invalid or oversized")
 		}
-		encoded, _ := json.Marshal(Discovered{Entry: d.Entry, Schema: d.Schema})
+		discovered := Discovered{Entry: d.Entry, Schema: d.Schema}
+		if c.options.Secrets != nil && len(d.SecretAliases) > 0 && ValidSecretAliases(d.SecretAliases) {
+			discovered.SecretAliases = append([]string(nil), d.SecretAliases...)
+		}
+		encoded, _ := json.Marshal(discovered)
 		itemBytes := len(encoded) + 1
 		if budget+itemBytes > MaxSearchBytes {
 			break
 		}
 		budget += itemBytes
-		out = append(out, Discovered{Entry: d.Entry, Schema: d.Schema})
+		out = append(out, discovered)
 	}
 	return out, nil
 }
@@ -493,6 +530,10 @@ type Call struct {
 	ToolID    string          `json:"tool_id"`
 	Version   string          `json:"version"`
 	Arguments json.RawMessage `json:"arguments"`
+	// SecretHandles are get_vault handles for this call. They are kept apart
+	// from the arguments: never validated against the schema, passed to a
+	// policy, cached, audited or sent downstream.
+	SecretHandles []string `json:"secret_handles,omitempty"`
 }
 
 func (c *Core) Execute(ctx context.Context, s Subject, call Call) (output json.RawMessage, err error) {
@@ -515,6 +556,9 @@ func (c *Core) Execute(ctx context.Context, s Subject, call Call) (output json.R
 	}
 	if !ValidText(call.ToolID, MaxIdentifierBytes) || !ValidText(call.Version, MaxVersionBytes) || len(call.Arguments) == 0 || len(call.Arguments) > MaxArgumentBytes {
 		return nil, staged(ctx, StageValidation, fail(codeInvalidArguments, "tool_id, discovered version and arguments required"))
+	}
+	if ctx, e = c.withSecretHandles(ctx, call); e != nil {
+		return nil, staged(ctx, StageValidation, e)
 	}
 	work, cancel := context.WithTimeout(ctx, c.options.Timeout)
 	defer cancel()
@@ -576,7 +620,7 @@ func (c *Core) authorizedDefinition(ctx context.Context, s Subject, call Call) (
 	if !ok {
 		return Definition{}, Binding{}, "", fail(codeForbidden, "tool unavailable or forbidden")
 	}
-	d, e := c.options.Registry.Definition(ctx, s, call.ToolID)
+	d, e := c.registry.Definition(ctx, s, call.ToolID)
 	if e != nil {
 		return Definition{}, Binding{}, "", fail(codeForbidden, "tool unavailable or forbidden")
 	}
@@ -693,6 +737,16 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if guardError != nil {
 		return nil, guardError
 	}
+	if resolver, ok := c.options.Credentials.(InvocationCredentials); ok && d.SecretRef != "" {
+		chain := DelegationSubjects(ctx)
+		if len(chain) < 2 {
+			chain = []Subject{s}
+		}
+		credential, guardError = resolver.ResolveInvocation(ctx, chain, d, args)
+		if guardError != nil || credential == "" || len(credential) > MaxCredentialBytes {
+			return nil, staged(ctx, StageCredential, fail(codeUnavailable, "invocation credential resolution failed"))
+		}
+	}
 	if checkpoint, ok := ctx.Value(dispatchCheckpointKey{}).(func(context.Context) error); ok {
 		if e := checkpoint(ctx); e != nil {
 			return nil, staged(ctx, StageDispatch, fail(codeUnavailable, "dispatch checkpoint could not be committed"))
@@ -704,8 +758,17 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e := c.checkToolFlags(ctx, s, d.Entry); e != nil {
 		return nil, e
 	}
+	secrets, e := c.redeemSecrets(ctx, s, d)
+	if e != nil {
+		return nil, e
+	}
+	defer zeroSecrets(secrets)
+	literals := secretLiterals(credential, secrets)
+	if len(secrets) > 0 {
+		ctx = context.WithValue(ctx, secretHeadersKey{}, secrets)
+	}
 	if streamer, ok := c.resultStreamer(d.Target); ok {
-		return c.executeStreaming(ctx, s, d, args, credential, streamer)
+		return c.executeStreaming(ctx, s, d, args, credential, literals, streamer)
 	}
 	started := time.Now()
 	dispatch, unwatch := c.watchRevocation(ctx, s, d)
@@ -723,7 +786,7 @@ func (c *Core) executeAndProtect(ctx context.Context, s Subject, d Definition, a
 	if e != nil {
 		return nil, staged(ctx, StageDownstream, downstreamFailure(e))
 	}
-	output, e = c.protectOrKeep(ctx, s, output, credential)
+	output, e = c.protectOrKeep(ctx, s, d, output, literals)
 	if e != nil {
 		return nil, staged(ctx, StageProtection, e)
 	}
@@ -764,12 +827,13 @@ func configuredLargeResults(o Options) (*largeResults, error) {
 // protectOrKeep returns small results directly. With large results enabled, a
 // result above the inline budget, or beyond the structural bounds for inline
 // results, is masked and kept, and the model receives a preview and reference.
-func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMessage, credential string) (json.RawMessage, error) {
+func (c *Core) protectOrKeep(ctx context.Context, s Subject, d Definition, output json.RawMessage, literals []string) (json.RawMessage, error) {
+	reveal := c.reveal(d)
 	if c.large == nil {
-		return protectResult(output, credential)
+		return protectResult(output, literals, reveal)
 	}
 	if len(output) <= c.large.options.InlineBytes {
-		if cleaned, e := protectResult(output, credential); e == nil && len(cleaned) <= c.large.options.InlineBytes {
+		if cleaned, e := protectResult(output, literals, reveal); e == nil && len(cleaned) <= c.large.options.InlineBytes {
 			return cleaned, nil
 		}
 	}
@@ -784,7 +848,7 @@ func (c *Core) protectOrKeep(ctx context.Context, s Subject, output json.RawMess
 	case <-ctx.Done():
 		return nil, fail(codeTimeout, "large result redaction deadline reached")
 	}
-	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, credential)
+	ref, body := c.large.keep(s, DelegationSubjects(ctx), output, literals, reveal, resultScope(d))
 	<-c.large.masking
 	trace := traceOf(ctx)
 	trace.large, trace.resultBytes = true, len(body)
@@ -796,13 +860,29 @@ func (c *Core) LargeResultsEnabled() bool { return c.large != nil }
 
 // ReadResult returns a page or search matches of a stored large result.
 func (c *Core) ReadResult(s Subject, in ResultRead) (ResultPage, error) {
+	return c.ReadResultContext(context.Background(), s, in)
+}
+
+// ReadResultContext rechecks the current tool grant for every participant
+// before returning another page.
+func (c *Core) ReadResultContext(ctx context.Context, s Subject, in ResultRead) (ResultPage, error) {
 	if c.large == nil {
 		return ResultPage{}, largeResultMissing()
 	}
 	if !ValidText(in.ResultRef, 256) || in.Offset < 0 || in.Limit < 0 || in.MaxMatches < 0 || (in.Query != "" && !ValidText(in.Query, MaxLargeResultQueryBytes)) {
 		return ResultPage{}, fail(codeInvalidArguments, "invalid result read request")
 	}
-	return c.large.read(s, in)
+	work, cancel := context.WithTimeout(ctx, c.options.Timeout)
+	defer cancel()
+	return c.large.read(s, in, func(entry *largeEntry) bool {
+		for _, reader := range entry.readers {
+			d, _, _, err := c.authorizedDefinition(work, reader, Call{ToolID: entry.scope.toolID, Version: entry.scope.version})
+			if err != nil || resultScope(d) != entry.scope {
+				return false
+			}
+		}
+		return work.Err() == nil
+	})
 }
 
 // LargeResultSelf returns this replica's routable address, if configured.
@@ -924,7 +1004,7 @@ func (c *Core) recheckBinding(ctx context.Context, s Subject, d Definition, bind
 	if !ok || latest != binding || fresh.Revision != revision {
 		return fail(codeVersionConflict, "bindings changed; repeat discovery")
 	}
-	current, e := c.options.Registry.Definition(ctx, s, d.ID)
+	current, e := c.registry.Definition(ctx, s, d.ID)
 	if e != nil || current.Version != d.Version {
 		return fail(codeVersionConflict, "tool changed; repeat discovery")
 	}
@@ -958,6 +1038,9 @@ func (c *Core) resolveCredential(ctx context.Context, s Subject, d Definition) (
 	if c.options.Credentials == nil {
 		return "", fail(codeUnavailable, "credential resolver unavailable")
 	}
+	if _, ok := c.options.Credentials.(InvocationCredentials); ok {
+		return "", nil
+	}
 	credential, e := c.taskCredential(ctx, s, d)
 	if e != nil || credential == "" || len(credential) > MaxCredentialBytes {
 		return "", fail(codeUnavailable, "credential resolution failed")
@@ -965,7 +1048,7 @@ func (c *Core) resolveCredential(ctx context.Context, s Subject, d Definition) (
 	return credential, nil
 }
 
-func protectResult(output json.RawMessage, credential string) (json.RawMessage, error) {
+func protectResult(output json.RawMessage, literals []string, reveal protection.Reveal) (json.RawMessage, error) {
 	if len(output) > MaxResultBytes {
 		return nil, DownstreamError(ReasonResponseTooLarge, invalidResultMessage)
 	}
@@ -974,9 +1057,12 @@ func protectResult(output json.RawMessage, credential string) (json.RawMessage, 
 	if decodeError != nil || !boundedJSON(result, 0, &count, false) {
 		return nil, DownstreamError(ReasonInvalidResult, invalidResultMessage)
 	}
-	cleaned, _ := protection.JSON(output, []string{credential})
+	cleaned, _ := protection.JSONReveal(output, literals, reveal)
 	if len(cleaned) > MaxResultBytes {
 		return nil, DownstreamError(ReasonResponseTooLarge, "redacted output exceeds envelope")
 	}
 	return cleaned, nil
 }
+
+// reveal is the set of personal-data categories d's results keep unmasked.
+func (c *Core) reveal(d Definition) protection.Reveal { return c.options.ResultReveal[d.ID] }

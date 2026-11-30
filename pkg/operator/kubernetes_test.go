@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -43,9 +44,15 @@ func TestKubernetesCatalogTransportAndStrictResourceDecoding(t *testing.T) {
 		t.Fatal(out, e)
 	}
 	var metadata Metadata
-	for _, raw := range []string{`{`, `{"apiVersion":"other/v1","kind":"ToolDefinition"}`, `{"apiVersion":"tool-orchestrator.dev/v1alpha1","kind":"ToolDefinition","spec":{"unexpected_owner":"victim"}}`} {
-		if e = decodeResource(json.RawMessage(raw), "ToolDefinition", &metadata, &ToolSpec{}); e == nil {
-			t.Fatal("untrusted catalog envelope accepted", raw)
+	for _, item := range []listedResource{{APIVersion: "other/v1", Kind: "ToolDefinition"}, {APIVersion: ResourceGroup + "/" + ResourceVersion, Kind: "ToolExecutionPolicy"}} {
+		if _, e = decodeResource(item, "ToolDefinition", &metadata, &ToolSpec{}); e == nil {
+			t.Fatal("untrusted catalog envelope accepted", item)
+		}
+	}
+	for _, spec := range []string{``, `{`, `{"unexpected_owner":"victim"}`, `{"toolId":"a"} {}`} {
+		valid, e := decodeResource(listedResource{APIVersion: ResourceGroup + "/" + ResourceVersion, Kind: "ToolDefinition", Spec: json.RawMessage(spec)}, "ToolDefinition", &metadata, &ToolSpec{})
+		if e != nil || valid {
+			t.Fatal("invalid catalog spec was not quarantined", spec, e)
 		}
 	}
 }
@@ -62,8 +69,7 @@ func TestCatalogPaginationIsBoundedAndRejectsLoops(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, page)
 			})
-			bytes := 0
-			_, e := source.list(t.Context(), "tooldefinitions", 1024, &bytes)
+			e := source.list(t.Context(), "tooldefinitions", 1024, func(listedResource) error { return nil })
 			if (e == nil) != (mode == "two-pages") || requests > maxPages {
 				t.Fatal("pagination ceiling failed", requests, e)
 			}
@@ -88,7 +94,7 @@ func paginationResponse(mode string, n int) string {
 	}
 	b, _ := json.Marshal(map[string]any{"metadata": map[string]string{"continue": next}, "items": items})
 	if mode == "bytes" {
-		return string(b) + strings.Repeat(" ", maxPageBytes-len(b))
+		return string(b) + strings.Repeat(" ", maxPageBytes+1-len(b))
 	}
 	return string(b)
 }
@@ -132,22 +138,22 @@ func (failedReader) Close() error             { return nil }
 func TestCatalogRequestFailureBoundaries(t *testing.T) {
 	source := sourceServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"items":[]}`) })
 	source.Token = func() (string, error) { return "", errors.New("private token path") }
-	if _, _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil || strings.Contains(e.Error(), "private") {
+	if _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil || strings.Contains(e.Error(), "private") {
 		t.Fatal(e)
 	}
 	source.Token = func() (string, error) { return "test-token", nil }
 	source.API = "%"
-	if _, _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil {
+	if _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil {
 		t.Fatal("invalid endpoint accepted")
 	}
 	source.API = "http://kubernetes.test"
 	source.Client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("private network error") })}
-	if _, _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil {
+	if _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil {
 		t.Fatal("network failure ignored")
 	}
 	for _, body := range []io.ReadCloser{failedReader{}, io.NopCloser(strings.NewReader(`{`)), io.NopCloser(strings.NewReader(strings.Repeat(" ", maxPageBytes+1)))} {
 		source.Client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 200, Body: body}, nil })
-		if _, _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil {
+		if _, e := source.page(t.Context(), "tooldefinitions", ""); e == nil {
 			t.Fatal("invalid response accepted")
 		}
 	}
@@ -200,5 +206,25 @@ func TestInClusterSourceUsesVerifiedTLSAndRotatingFileIdentity(t *testing.T) {
 	}
 	if token, e := source.Token(); e != nil || token != "rotated-token" {
 		t.Fatal("rotating identity", token, e)
+	}
+}
+
+// The chart and the Kustomize overlay must mount the token and CA where the
+// in-cluster source reads them, only for the API container.
+func TestCatalogIdentityMountsMatchSourcePaths(t *testing.T) {
+	for _, path := range []string{"../../charts/kubernetes-tool-orchestrator/templates/deployment.yaml", "../../deploy/api-catalog/workload.yaml"} {
+		b, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		text := string(b)
+		for _, want := range []string{"mountPath: " + serviceAccountDirectory + ", readOnly: true", "path: " + strings.TrimPrefix(serviceAccountToken, serviceAccountDirectory+"/"), "path: " + strings.TrimPrefix(serviceAccountCA, serviceAccountDirectory+"/"), "name: kube-root-ca.crt", "expirationSeconds: "} {
+			if !strings.Contains(text, want) {
+				t.Fatal(path, "does not mount", want)
+			}
+		}
+		if strings.Contains(text, "automountServiceAccountToken: true") {
+			t.Fatal(path, "automounts a token into every container")
+		}
 	}
 }

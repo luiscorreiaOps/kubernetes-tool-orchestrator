@@ -61,6 +61,7 @@ import math
 import os
 import re
 import signal
+import socket
 import sys
 import threading
 import time
@@ -68,6 +69,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,6 +95,9 @@ MAX_ATTRIBUTE_FIELDS = 16
 MAX_ATTRIBUTE_VALUES = 64
 MAX_INJECTED_TOOLS = 64
 MAX_INJECTED_ARGUMENTS = 16
+MAX_SECRET_ALIAS_TOOLS = 64
+MAX_SECRET_ALIASES = 16  # KTO MaxSecretAliases
+MAX_SECRET_ALIAS_PRINCIPALS = 64
 MAX_RESULT_BYTES = 16 * 1024 * 1024  # KTO MaxLargeResultBytes
 MAX_SIGNATURE_CHARS = 4096
 MAX_SIGNATURE_PARAMS = 64
@@ -260,6 +265,7 @@ class Identity:
     actor_id: str
     groups: tuple[str, ...] = ()
     custom_id: str = ""
+    chat_session_id: str = ""
 
 
 def claim_groups(claims: dict, names: list[str], limit: int = 256) -> tuple[str, ...]:
@@ -281,7 +287,8 @@ class StaticProof:
     def __init__(self, config: dict):
         self.identities = []
         for item in config.get("identities", []):
-            if not valid_text(item.get("token_env")) or not valid_text(item.get("tenant_id")) or not valid_text(item.get("actor_id")):
+            chat = item.get("chat_session_id")
+            if not all(valid_text(item.get(field)) for field in ("token_env", "tenant_id", "actor_id")) or (chat is not None and not valid_text(chat)):
                 raise ValueError("invalid static identity")
             self.identities.append(item)
 
@@ -294,7 +301,7 @@ class StaticProof:
         if match is None:
             raise Denied(401, "runtime_proof_rejected")
         custom = match.get("custom_id", "")
-        return Identity(match["tenant_id"], match["actor_id"], claim_groups(match, ["groups"]), custom if valid_text(custom) else "")
+        return Identity(match["tenant_id"], match["actor_id"], claim_groups(match, ["groups"]), custom if valid_text(custom) else "", match.get("chat_session_id", ""))
 
 
 SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -323,6 +330,12 @@ class OIDCProof:
         self.actor_claim = config.get("actor_claim", "sub")
         self.group_claims = list(config.get("group_claims", ["groups"]))
         self.custom_id_claim = config.get("custom_id_claim") or ""
+        # Optional: when set, the token must carry the chat it may act in and
+        # requests are bound to it. Without it the requested chat is used,
+        # scoped to the verified actor.
+        self.chat_session_claim = config.get("chat_session_claim") or ""
+        if self.chat_session_claim and not valid_text(self.chat_session_claim, 64):
+            raise ValueError("invalid chat_session_claim")
         self.leeway = int(config.get("leeway_seconds", 60))
         if not (self.jwks_url or self.jwks_file) or not (self.tenant_id or self.tenant_claim):
             raise ValueError("oidc proof needs jwks_url or jwks_file and tenant_id or tenant_claim")
@@ -400,10 +413,13 @@ class OIDCProof:
             raise Denied(401, "runtime_proof_not_yet_valid")
         actor = claims.get(self.actor_claim)
         tenant = self.tenant_id or claims.get(self.tenant_claim)
-        if not valid_text(actor) or not valid_text(tenant):
+        chat = ""
+        if self.chat_session_claim:
+            chat = claims[self.chat_session_claim] if self.chat_session_claim in claims else get_path(claims, self.chat_session_claim)
+        if not valid_text(actor) or not valid_text(tenant) or (self.chat_session_claim and not valid_text(chat)):
             raise Denied(401, "runtime_proof_claims")
         custom = claims.get(self.custom_id_claim) if self.custom_id_claim else ""
-        return Identity(tenant, actor, claim_groups(claims, self.group_claims), custom if valid_text(custom) else "")
+        return Identity(tenant, actor, claim_groups(claims, self.group_claims), custom if valid_text(custom) else "", chat)
 
 
 def proof_verifier(config: dict):
@@ -854,7 +870,7 @@ DEFAULTS = {
         "gateway": {"target": "mcp-gateway", "secret_ref": "user-token"},
         "function": {
             "target": "function-tools",
-            "auth": {"mode": "network", "secret_ref": "execution-ticket", "key_file": None, "ttl_seconds": 60},
+            "auth": {"mode": "network", "secret_ref": "execution-ticket", "key_file": None, "replay_store": None, "ttl_seconds": 60},
             "timeout_seconds": 30,
             # Each backend reads its own fields: `name`/`qualifier` (aws), `url` (azure).
             "functions": {"http": {"name": "http-tools", "qualifier": None, "url": None}, "mcp": {"name": "mcp-tools", "qualifier": None, "url": None}},
@@ -871,6 +887,10 @@ DEFAULTS = {
     # KTO tool ID -> {argument: attribute}: values KTO writes into the tool's
     # arguments for this user, removed from the schema the model sees.
     "injected_arguments": {},
+    # KTO tool ID -> {alias: {"subs": [...], "groups": [...], "agents": [...]}}:
+    # GetVault aliases granted on the definition to a user whose `sub` is in
+    # `subs` or who holds one of `groups`, optionally only for the listed agents.
+    "secret_aliases": {},
     "cache": {"tool_seconds": 2},
     "workers": 16,
 }
@@ -908,6 +928,7 @@ def load_config(raw: dict) -> dict:
         if not valid_text(config["naming"][kind]) or not template_names(config["naming"][kind]) <= allowed:
             raise ValueError(f"naming.{kind} must be a template over {sorted(allowed)}")
     _check_attributes(config)
+    _check_secret_aliases(config["secret_aliases"])
     _check_access(config["access"], set(config["attributes"]["fields"]))
     _check_execution(config["execution"])
     if config["effects"]["default"] not in ("read", "write") or config["kto"]["write_policy"] not in ("deny", "allow_bound"):
@@ -964,6 +985,34 @@ def _check_attributes(config: dict) -> None:
             raise ValueError(f"injected_arguments.{tool_id} maps 1..16 argument names to configured attributes")
 
 
+SECRET_ALIAS_NAME = re.compile(r"^[a-z][a-z0-9_.-]{0,62}$")  # KTO secretAliasName
+SECRET_ALIAS_RULE_KEYS = ("subs", "groups", "agents")
+
+
+def _check_secret_aliases(aliases) -> None:
+    if not isinstance(aliases, dict) or len(aliases) > MAX_SECRET_ALIAS_TOOLS:
+        raise ValueError("secret_aliases maps at most 64 tool IDs")
+    for tool_id, rules in aliases.items():
+        if not valid_text(tool_id) or not isinstance(rules, dict) or not 1 <= len(rules) <= MAX_SECRET_ALIASES:
+            raise ValueError(f"secret_aliases.{tool_id} maps 1..16 alias names to grant rules")
+        for alias, rule in rules.items():
+            if not isinstance(alias, str) or not SECRET_ALIAS_NAME.fullmatch(alias) or not _valid_alias_rule(rule):
+                raise ValueError(
+                    f"secret_aliases.{tool_id}.{alias}: the name must match [a-z][a-z0-9_.-]{{0,62}} and the rule "
+                    "may only hold subs, groups and agents (lists of at most 64 IDs), with subs or groups not empty"
+                )
+
+
+def _valid_alias_rule(rule) -> bool:
+    if not isinstance(rule, dict) or not set(rule) <= set(SECRET_ALIAS_RULE_KEYS):
+        return False
+    for key in SECRET_ALIAS_RULE_KEYS:
+        values = rule.get(key, [])
+        if not isinstance(values, list) or len(values) > MAX_SECRET_ALIAS_PRINCIPALS or not all(valid_text(v) for v in values):
+            return False
+    return bool(rule.get("subs") or rule.get("groups"))
+
+
 def _check_execution(execution: dict) -> None:
     if execution["mode"] not in ("gateway", "function"):
         raise ValueError("execution.mode must be gateway or function")
@@ -976,8 +1025,12 @@ def _check_execution(execution: dict) -> None:
         raise ValueError(f"unknown placeholders in execution.function payload/client_context: {sorted(unknown)}")
     if function["auth"]["mode"] not in ("network", "ticket"):
         raise ValueError("execution.function.auth.mode must be network or ticket")
-    if execution["mode"] == "function" and function["auth"]["mode"] == "ticket" and not function["auth"].get("key_file"):
-        raise ValueError("execution.function.auth.key_file is required in ticket mode")
+    auth = function["auth"]
+    if execution["mode"] == "function" and auth["mode"] == "ticket":
+        if not auth.get("key_file") or not valid_text(auth.get("replay_store"), 255):
+            raise ValueError("execution.function.auth requires key_file and replay_store in ticket mode")
+        if type(auth["ttl_seconds"]) is not int or not 1 <= auth["ttl_seconds"] <= 60:
+            raise ValueError("execution ticket ttl_seconds must be 1..60")
     if not 1 <= int(function["timeout_seconds"]) <= 30:
         raise ValueError("execution.function.timeout_seconds must be 1..30")
     if function["response"]["function_error"] not in ("fail", "result"):
@@ -1218,7 +1271,7 @@ class Bridge:
             raise Denied(401, "runtime_proof_malformed")
         identity = self.proof.verify(header[len(BEARER):])
         for subject in subjects:
-            if subject["tenant_id"] != identity.tenant_id or subject["actor_id"] != identity.actor_id:
+            if (subject["tenant_id"], subject["actor_id"]) != (identity.tenant_id, identity.actor_id) or (identity.chat_session_id and subject["session_id"] != identity.chat_session_id):
                 raise Denied(403, "runtime_proof_subject_mismatch")
         self.identities.put((identity.tenant_id, identity.actor_id), identity)
         return identity
@@ -1590,7 +1643,7 @@ class Bridge:
         definition = self.definitions([candidate], bearer, consistent=True).get(tool_id)
         if definition is None:
             raise Denied(404, "tool_not_served")
-        return self.inject(definition, identity, bearer)
+        return self.grant_aliases(self.inject(definition, identity, bearer), subject, identity)
 
     def user_attributes(self, identity: Identity, bearer: str) -> dict:
         """Attribute name -> values for this user; empty when none are configured or known."""
@@ -1611,6 +1664,21 @@ class Bridge:
         injected = {argument: attributes[attribute] for argument, attribute in mapping.items()}
         return dict(definition, injected_arguments=injected, input_schema=without_properties(definition["input_schema"], mapping))
 
+    def grant_aliases(self, definition: dict, subject: dict, identity: Identity) -> dict:
+        """Adds the GetVault aliases this user and agent may use with this tool
+        as `secret_aliases`; the field is left out when none is granted."""
+        rules = self.config["secret_aliases"].get(definition["tool_id"])
+        if not rules:
+            return definition
+        groups = set(identity.groups)
+        granted = sorted(
+            alias
+            for alias, rule in rules.items()
+            if (identity.actor_id in rule.get("subs", ()) or groups.intersection(rule.get("groups", ())))
+            and (not rule.get("agents") or subject["agent_id"] in rule["agents"])
+        )
+        return dict(definition, secret_aliases=granted) if granted else definition
+
     def check_tool_context(self, subject: dict, identity: Identity, body: dict, bearer: str, effect: bool = False) -> dict:
         definition = self.definition(subject, identity, body.get("tool_id"), bearer)
         if body.get("tool_version") != definition["version"] or body.get("target_ref") != definition["target"] or body.get("remote_name") != definition["remote_name"]:
@@ -1621,7 +1689,7 @@ class Bridge:
 
     # ---- execution tickets (execution.function.auth.mode = ticket) ------------------
 
-    def mint_ticket(self, subject: dict, definition: dict) -> str:
+    def mint_ticket(self, subject: dict, definition: dict, candidate: Candidate, arguments: dict, invocation: str) -> str:
         key = self.ticket_key.value()
         if not key:
             raise Denied(503, "ticket_key_unavailable")
@@ -1633,13 +1701,18 @@ class Bridge:
             "tid": definition["tool_id"],
             "ver": definition["version"],
             "rn": definition["remote_name"],
+            "target": self.target,
+            "source": candidate.source,
+            "mcpv": candidate.mcp_version,
+            "arg": argument_digest(arguments),
+            "inv": invocation,
             "exp": int(time.time()) + int(self.config["execution"]["function"]["auth"]["ttl_seconds"]),
         }
         payload = b64url_encode(canonical_json(claims))
-        signature = b64url_encode(hmac.new(key, f"v1.{payload}".encode(), hashlib.sha256).digest())
-        return f"v1.{payload}.{signature}"
+        signature = b64url_encode(hmac.new(key, f"v2.{payload}".encode(), hashlib.sha256).digest())
+        return f"v2.{payload}.{signature}"
 
-    def verify_ticket(self, authorization: str, subject: dict, remote_name: str) -> dict:
+    def verify_ticket(self, authorization: str, subject: dict, remote_name: str, arguments: dict, invocation: str) -> dict:
         key = self.ticket_key.value()
         if not key:
             raise Denied(503, "ticket_key_unavailable")
@@ -1648,7 +1721,7 @@ class Bridge:
         try:
             version, payload, signature = authorization[len(BEARER):].split(".")
             expected = hmac.new(key, f"{version}.{payload}".encode(), hashlib.sha256).digest()
-            if version != "v1" or not hmac.compare_digest(b64url(signature), expected):
+            if version != "v2" or not hmac.compare_digest(b64url(signature), expected):
                 raise Denied(401, "ticket_rejected")
             claims = json.loads(b64url(payload))
         except (ValueError, TypeError):
@@ -1658,6 +1731,8 @@ class Bridge:
         context = (subject["tenant_id"], subject["actor_id"], subject["agent_id"], subject["session_id"], remote_name)
         if (claims.get("ten"), claims.get("act"), claims.get("agt"), claims.get("ses"), claims.get("rn")) != context:
             raise Denied(403, "ticket_context_mismatch")
+        if claims.get("target") != self.target or claims.get("inv") != invocation or claims.get("arg") != argument_digest(arguments):
+            raise Denied(403, "ticket_invocation_mismatch")
         return claims
 
     # ---- direct function execution (execution.mode = function) --------------------
@@ -1672,21 +1747,37 @@ class Bridge:
         name, arguments = body.get("name"), body.get("arguments")
         if set(body) - {"name", "arguments"} or not valid_text(name) or not isinstance(arguments, dict):
             raise Denied(400, "invalid_execute_request")
-        claims = self.verify_ticket(headers.get("Authorization", ""), subject, name) if self.ticket_key else None
-        # Recheck binding, access rows and record at call time. Tool targets do
-        # not receive the user's bearer, so the groups come from the identity
-        # cached by the last verified provider call (person rows when expired).
-        candidate = next((c for c in self.bound(subject, self.identity_of(subject, None)).values() if c.name == name), None)
-        if candidate is None:
-            raise Denied(403, "tool_not_bound")
-        definition = None
-        if candidate.kind == "http":
-            definition = self.definitions([candidate], "", consistent=True).get(candidate.kto_id)
-            if definition is None:
+        if self.ticket_key:
+            candidate = self.consume_ticket(headers, subject, name, arguments)
+        else:
+            bound = self.bound(subject, self.identity_of(subject, None))
+            candidate = next((c for c in bound.values() if c.name == name), None)
+            if candidate is None:
+                raise Denied(403, "tool_not_bound")
+            if candidate.kind == "http" and candidate.kto_id not in self.definitions([candidate], "", consistent=True):
                 raise Denied(403, "tool_not_served")
-        if claims is not None and definition is not None and claims.get("ver") != definition["version"]:
-            raise Denied(409, "tool_changed")
         return self._invoke(candidate, self._template_values(candidate, subject, arguments, headers))
+
+    def consume_ticket(self, headers, subject: dict, name: str, arguments: dict) -> Candidate:
+        claims = self.verify_ticket(headers.get("Authorization", ""), subject, name, arguments, headers.get("X-Tool-Invocation-ID", ""))
+        # The credential endpoint verifies grants for all delegation links.
+        # Check the current binding and route again before consuming the ticket.
+        candidate = self.bound(subject, self.identity_of(subject, None)).get(claims["tid"])
+        if candidate is None or candidate.name != name:
+            raise Denied(403, "tool_not_bound")
+        if (candidate.source, candidate.mcp_version) != (claims["source"], claims["mcpv"]):
+            raise Denied(409, "tool_changed")
+        if candidate.source != "discovery":
+            definition = self.definitions([candidate], "", consistent=True).get(candidate.kto_id)
+            if definition is None or claims["ver"] != definition["version"]:
+                raise Denied(409, "tool_changed")
+        if claims["exp"] <= time.time():
+            raise Denied(401, "ticket_expired")
+        replay_key = hashlib.sha256(canonical_json([subject, claims["inv"]])).hexdigest()
+        replay_store = self.config["execution"]["function"]["auth"]["replay_store"]
+        if not self.store.consume_ticket(replay_store, replay_key, claims["exp"]):
+            raise Denied(409, "ticket_already_consumed")
+        return candidate
 
     @staticmethod
     def _template_values(candidate: Candidate, subject: dict, arguments: dict, headers) -> dict:
@@ -1772,6 +1863,8 @@ def identity(bridge: Bridge, body: dict, proof: str) -> dict:
     proven = bridge.proof.verify(proof[len(BEARER):])
     subject = subject_of({"tenant_id": proven.tenant_id, "actor_id": proven.actor_id, "agent_id": body.get("requested_agent_id"), "session_id": body.get("requested_session_id")})
     bridge.check_tenant(subject)
+    if proven.chat_session_id and subject["session_id"] != proven.chat_session_id:
+        raise Denied(403, "runtime_proof_subject_mismatch")
     bridge.agent(subject["agent_id"])  # the agent must exist (and be active when configured)
     bridge.identities.put((proven.tenant_id, proven.actor_id), proven)
     return subject
@@ -1819,6 +1912,14 @@ def authorize(bridge: Bridge, body: dict, proof: str) -> dict:
     return {"allowed": bridge.config["kto"]["write_policy"] == "allow_bound"}
 
 
+def argument_digest(arguments: dict) -> str:
+    try:
+        raw = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, TypeError):
+        raise Denied(400, "invalid_ticket_arguments") from None
+    return hashlib.sha256(raw).hexdigest()
+
+
 def credential(bridge: Bridge, body: dict, proof: str) -> dict:
     """Gateway mode: the verified user token, only for secret_ref `user-token`
     on the gateway target. Function ticket mode: a short-lived execution ticket."""
@@ -1833,7 +1934,21 @@ def credential(bridge: Bridge, body: dict, proof: str) -> dict:
         raise Denied(403, "credential_not_issued")
     for link in chain:  # every link must hold the tool: permission intersection
         tool = bridge.check_tool_context(link, proven, body, proof)
-    token = proof[len(BEARER):] if bridge.mode == "gateway" else bridge.mint_ticket(subject, tool)
+    if bridge.mode == "gateway":
+        token = proof[len(BEARER):]
+    else:
+        arguments, invocation = body.get("arguments"), body.get("invocation_id")
+        if not isinstance(arguments, dict) or not valid_text(invocation):
+            raise Denied(400, "invocation_arguments_required")
+        if tool["effect"] == "write" and bridge.config["kto"]["write_policy"] != "allow_bound":
+            raise Denied(403, "credential_not_issued")
+        for key, value in tool.get("injected_arguments", {}).items():
+            if key not in arguments or argument_digest({"value": arguments[key]}) != argument_digest({"value": value}):
+                raise Denied(403, "credential_not_issued")
+        candidate = bridge.bound(subject, proven, proof).get(tool["tool_id"])
+        if candidate is None or candidate.name != tool["remote_name"]:
+            raise Denied(403, "credential_not_issued")
+        token = bridge.mint_ticket(subject, tool, candidate, arguments, invocation)
     if not 0 < len(token) <= MAX_CREDENTIAL_BYTES:
         raise Denied(403, "credential_not_issued")
     return {"credential": token, "tool_bound": True, "permission_intersection": True}
@@ -1908,10 +2023,25 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
     timeout = REQUEST_TIMEOUT_SECONDS
 
+    def setup(self) -> None:
+        super().setup()
+        self.read_deadline = threading.Timer(self.timeout, self._stop_reading)
+        self.read_deadline.daemon = True
+        self.read_deadline.start()
+
+    def _stop_reading(self) -> None:
+        with suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RD)
+
+    def finish(self) -> None:
+        self.read_deadline.cancel()
+        super().finish()
+
     def log_message(self, *_args) -> None:
         pass
 
     def _send(self, status: int, payload, retry_after: float = 0.0) -> None:
+        self.read_deadline.cancel()
         body = json.dumps(payload, separators=(",", ":")).encode()
         self.send_response(status)
         if retry_after:
@@ -1946,8 +2076,12 @@ class Handler(BaseHTTPRequestHandler):
             raise Denied(411, "length_required")
         if int(length) > limit:
             raise Denied(413, "body_too_large")
+        raw = self.rfile.read(int(length))
+        self.read_deadline.cancel()
+        if len(raw) != int(length):
+            raise Denied(400, "invalid_json")
         try:
-            body = json.loads(self.rfile.read(int(length)))
+            body = json.loads(raw)
         except ValueError:
             raise Denied(400, "invalid_json") from None
         if not isinstance(body, dict):
@@ -2009,6 +2143,7 @@ class BridgeServer(ThreadingHTTPServer):
     def process_request(self, request, client_address) -> None:
         if not self._slots.acquire(blocking=False):
             try:
+                request.settimeout(0.1)
                 request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             finally:
                 self.shutdown_request(request)

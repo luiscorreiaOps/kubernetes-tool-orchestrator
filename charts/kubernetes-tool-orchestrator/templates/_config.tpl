@@ -33,6 +33,7 @@ component only lists what is specific to it.
 {{- $out := deepCopy .derived -}}
 {{- $outbound := fromJson (include "kto.outbound" .root) -}}
 {{- if $outbound -}}{{- $out = mergeOverwrite (dict "outbound" $outbound) $out -}}{{- end -}}
+{{- with .root.Values.environment -}}{{- $out = mergeOverwrite (dict "environment" .) $out -}}{{- end -}}
 {{- $out = mergeOverwrite $out (deepCopy (default (dict) .root.Values.common.config)) -}}
 {{- $out = mergeOverwrite $out (deepCopy (default (dict) .own)) -}}
 {{- toJson $out -}}
@@ -51,7 +52,38 @@ component only lists what is specific to it.
 {{- if $targets -}}{{- $_ := set $derived "targets" $targets -}}{{- end -}}
 {{- /* A command can take longer than the 5-second default call deadline. */ -}}
 {{- if .Values.cli.enabled -}}{{- $_ := set $derived "timeout_seconds" 60 -}}{{- end -}}
-{{- include "kto.layered" (dict "root" . "derived" $derived "own" .Values.config) -}}
+{{- $api := include "kto.layered" (dict "root" . "derived" $derived "own" .Values.config) -}}
+{{- /* An existingConfigMap carries its own registry (kind kubernetes). */ -}}
+{{- if and .Values.catalog.enabled (not .Values.existingConfigMap) -}}
+{{- $c := fromJson $api -}}
+{{- $_ := set $c "registry" (fromJson (include "kto.catalogRegistry" (dict "root" . "registry" (default (dict) $c.registry)))) -}}
+{{- $api = toJson $c -}}
+{{- end -}}
+{{- $api -}}
+{{- end -}}
+
+{{/*
+With catalog.enabled the API's registry becomes kind kubernetes over the
+configured registry (its upstream). A registry already of kind kubernetes is
+kept, and must name the namespace the chart grants access to.
+*/}}
+{{- define "kto.catalogRegistry" -}}
+{{- $c := .root.Values.catalog -}}
+{{- $ns := required "catalog.namespace is required with catalog.enabled" $c.namespace -}}
+{{- $r := .registry -}}
+{{- if eq (toString (index $r "kind")) "kubernetes" -}}
+{{- $configured := dig "catalog" "namespace" "" $r -}}
+{{- if ne $configured $ns -}}
+{{- fail (printf "registry.catalog.namespace (%q) must equal catalog.namespace (%q): the chart grants the API access to catalog.namespace only" $configured $ns) -}}
+{{- end -}}
+{{- toJson $r -}}
+{{- else -}}
+{{- if not (index $r "kind") -}}
+{{- fail "catalog.enabled requires a registry in common.config or config: it becomes the catalog's upstream (agent bindings)" -}}
+{{- end -}}
+{{- $catalog := dict "namespace" $ns "tenant_id" (required "catalog.tenantId is required with catalog.enabled" $c.tenantId) "refresh_seconds" (int $c.refreshSeconds) "fetch_timeout_seconds" (int $c.fetchTimeoutSeconds) -}}
+{{- toJson (dict "kind" "kubernetes" "catalog" $catalog "upstream" $r) -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "kto.internetConfig" -}}
@@ -93,4 +125,9 @@ component only lists what is specific to it.
 {{- if $api.targets -}}{{- $_ := set $derived "targets" $api.targets -}}{{- end -}}
 {{- if .Values.cli.enabled -}}{{- $_ := set $derived "timeout_seconds" 60 -}}{{- end -}}
 {{- include "kto.layered" (dict "root" . "derived" $derived "own" .Values.durable.config) -}}
+{{- end -}}
+
+{{/* Default port for direct HTTPS between API replicas. */}}
+{{- define "kto.peerPort" -}}
+{{- default 8443 (dig "large_results" "peer_port" 8443 (fromJson (include "kto.apiConfig" .))) | int -}}
 {{- end -}}

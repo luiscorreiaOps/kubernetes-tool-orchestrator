@@ -24,7 +24,7 @@ Enable it per skill:
 | `min_idle` | 1–`max` | Idle pods the controller keeps ready. |
 | `max` | 1–8 | Warm pods for this skill, idle or running. The sum over all skills is at most 8. |
 | `idle_seconds` | 30–300 | An idle pod is replaced after this time, so it never runs on a stale lease. |
-| `fallback` | `cold` (default) or `reject` | What a call does when no idle pod is available. |
+| `fallback` | `cold` (default) or `reject` | What a call does when no idle pod is available, or when its assignment would exceed the 20 KiB the session runtime reads (possible only for arguments with many characters JSON escapes, such as control characters, quotes or backslashes). |
 
 ## How a call uses a warm pod
 

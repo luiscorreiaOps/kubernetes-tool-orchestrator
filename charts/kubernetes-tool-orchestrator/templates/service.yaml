@@ -21,4 +21,4 @@ spec:
   publishNotReadyAddresses: false
   selector: {{- include "kto.selectorLabels" . | nindent 4 }}
   ports:
-    - {name: http, port: 8080, targetPort: http, protocol: TCP}
+    - {name: peer-https, port: {{ include "kto.peerPort" . }}, targetPort: {{ include "kto.peerPort" . }}, protocol: TCP}

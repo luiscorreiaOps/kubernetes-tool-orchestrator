@@ -52,6 +52,7 @@ func TestMemoryRegistryIsolationAndVersions(t *testing.T) {
 		func(s *Snapshot) { s.Agents[0].Revision = "" }, func(s *Snapshot) { s.Agents = append(s.Agents, s.Agents[0]) },
 		func(s *Snapshot) { s.Agents[0].Bindings[0].RemoteName = "other" }, func(s *Snapshot) { s.Agents[0].Bindings = append(s.Agents[0].Bindings, s.Agents[0].Bindings[0]) },
 		func(s *Snapshot) { s.Tools[0].Definition.Description = "changed" }, func(s *Snapshot) { s.Agents[0].Actors = append(s.Agents[0].Actors, "other") },
+		func(s *Snapshot) { s.Tools[0].Definition.ID = "tool_orchestrator_get_vault" }, func(s *Snapshot) { s.Tools[0].Definition.Name = "TOOL-ORCHESTRATOR.search" },
 	}
 	for i, change := range cases {
 		s := testSnapshot()
@@ -109,6 +110,33 @@ func TestEnvironmentIdentityAndCredentials(t *testing.T) {
 type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestRemoteSendsTheEnvironment(t *testing.T) {
+	t.Setenv("REMOTE_TOKEN", "service-credential")
+	seen := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get("X-KTO-Environment") + "|" + fmt.Sprint(len(r.Header.Values("X-KTO-Environment")))
+		_ = json.NewEncoder(w).Encode(orchestrator.AgentBindings{Revision: "1"})
+	}))
+	defer server.Close()
+	r, e := NewRemote(server.URL, "REMOTE_TOKEN")
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, environment := range []string{"", "hml"} {
+		r.Environment = environment
+		if _, e = r.Bindings(t.Context(), testSubject); e != nil {
+			t.Fatal(e)
+		}
+		want := "|0"
+		if environment != "" {
+			want = environment + "|1"
+		}
+		if got := <-seen; got != want {
+			t.Fatal(environment, got)
+		}
+	}
+}
+
 func TestRemotePorts(t *testing.T) {
 	t.Setenv("REMOTE_TOKEN", "service-credential")
 	server := remotePortsServer(t)

@@ -24,7 +24,7 @@ identity; do not expose it on a public ingress.
 | `tool_orchestrator_active_executions` | Currently occupied execution slots |
 | `tool_orchestrator_admitted_executions` | Active plus queued work |
 | `tool_orchestrator_execution_capacity` | Configured slot capacity |
-| `tool_orchestrator_audit_events_dropped_total` | Explicitly discarded events from the bounded audit queue |
+| `tool_orchestrator_audit_events_dropped_total` | Explicitly discarded events from the bounded audit queue. At shutdown, KTO first lets in-flight requests finish and delivers queued events for up to 2 seconds; only events a blocked sink cannot take are counted here. |
 | `tool_orchestrator_rate_limited_requests_total{limit}` | Requests rejected with 429 by a rate limit: `actor`, `source`, `identity_concurrency`, `metrics`, or `pulse_report` (no identity labels) |
 | `tool_orchestrator_large_results_total{event}` | Large results `stored`, `evicted`, `read`, and `not_found` (only when `large_results` is enabled) |
 | `tool_orchestrator_large_results_stored` | Large results currently kept on this replica |
@@ -117,7 +117,8 @@ With `"otlp": {"endpoint": "https://<collector>/v1/traces"}` (for example a
 Datadog Agent with OTLP ingestion on port 4318; `allow_http: true` for a
 node-local agent), KTO sends one span per tool execution (`kto.tool.execute`)
 and workspace transfer (`kto.workspace.<operation>`) as OTLP/HTTP JSON through
-the outbound policy. Spans use the execution's `trace_id`, `span_id` and
+the outbound policy. The resource carries `service.name` and, with
+`environment` configured, `deployment.environment.name`. Spans use the execution's `trace_id`, `span_id` and
 `parent_span_id` when [trace context](trace-context.md) is enabled (fresh IDs
 otherwise) and carry `kto.tool_id`, `kto.outcome`, `kto.invocation_id`,
 `kto.agent_id`, `kto.session_id` (the same bounded, masked values as audit

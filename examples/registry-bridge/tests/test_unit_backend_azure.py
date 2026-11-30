@@ -134,6 +134,17 @@ class CosmosStoreTest(unittest.TestCase):
     def store(self, proxies, **cosmos):
         return azure.CosmosStore(FakeDatabase(proxies), azure_config(cosmos=cosmos))
 
+    def test_consume_ticket_creates_once(self):
+        from azure.cosmos.exceptions import CosmosResourceExistsError
+
+        container = mock.Mock()
+        store = self.store({"tickets": container})
+        with mock.patch.object(azure.time, "time", return_value=100):
+            self.assertTrue(store.consume_ticket("tickets", "invocation", 130))
+            container.create_item.assert_called_once_with({"id": "invocation", "ttl": 90})
+            container.create_item.side_effect = CosmosResourceExistsError(status_code=409)
+            self.assertFalse(store.consume_ticket("tickets", "invocation", 130))
+
     def test_point_read(self):
         agents = FakeContainer({"a": {"id": "a", "tools": [1, 2.5], "_rid": "r", "_etag": "e", "_ts": 1, "_self": "s", "_attachments": "x"}})
         store = self.store({"agents": agents})

@@ -1,0 +1,28 @@
+# Runs the API as the catalog reader and mounts a short-lived token and the
+# cluster CA at the path the catalog reads, for the api container only. The
+# pod keeps automountServiceAccountToken: false. Move any workload-identity
+# annotations of tool-orchestrator-api-sa to tool-orchestrator-catalog-reader.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-orchestrator-api
+  namespace: tool-orchestrator-system
+spec:
+  template:
+    spec:
+      serviceAccountName: tool-orchestrator-catalog-reader
+      containers:
+        - name: api
+          volumeMounts:
+            - {name: catalog-api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+        - name: catalog-api-access
+          projected:
+            defaultMode: 288
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]

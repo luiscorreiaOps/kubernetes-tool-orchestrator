@@ -43,6 +43,10 @@ func largeServer(t *testing.T, self string, peers LargeResultPeers) *Server {
 	})}
 }
 
+func testTLSPeerClient(server *httptest.Server) *http.Client {
+	return NewPeerClient(server.Client().Transport.(*http.Transport).TLSClientConfig)
+}
+
 func readRequest(s http.Handler, body string, headers map[string]string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("POST", "/v1/results/read", strings.NewReader(body))
 	r.Header.Set(authorizationHeader, runtimeToken)
@@ -116,7 +120,7 @@ func startOwner(t *testing.T) *ownerReplica {
 		owner.mu.Unlock()
 		s.ServeHTTP(w, r)
 	})
-	owner.server.Start()
+	owner.server.StartTLS()
 	t.Cleanup(owner.server.Close)
 	return owner
 }
@@ -136,6 +140,10 @@ func TestReadResultForwardsToConfirmedOwner(t *testing.T) {
 	}
 	peers := &peerSet{allowed: address}
 	front := largeServer(t, "192.0.2.10:8080", peers)
+	if w := readRequest(front, readBody(ref, ""), nil); w.Code != http.StatusServiceUnavailable || owner.requests.Load() != 0 {
+		t.Fatal("forwarded without peer TLS", w.Code)
+	}
+	front.PeerClient = testTLSPeerClient(owner.server)
 	w := readRequest(front, readBody(ref, `,"limit":64`), map[string]string{"X-Tenant-ID": "tenant-a", "X-Session-ID": "chat-a"})
 	var page ResultPage
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Content) != 64 || owner.requests.Load() != 1 {
@@ -197,7 +205,7 @@ func TestReadResultNeverContactsUnconfirmedOwners(t *testing.T) {
 func TestReadResultOwnerFailuresMapToSafeErrors(t *testing.T) {
 	var status atomic.Int32
 	var body atomic.Value
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", "http://192.0.2.1/elsewhere")
 		w.WriteHeader(int(status.Load()))
 		_, _ = io.WriteString(w, body.Load().(string))
@@ -206,6 +214,7 @@ func TestReadResultOwnerFailuresMapToSafeErrors(t *testing.T) {
 	address := fake.Listener.Addr().String()
 	peers := &peerSet{allowed: address}
 	front := largeServer(t, "192.0.2.10:8080", peers)
+	front.PeerClient = testTLSPeerClient(fake)
 	cases := []struct {
 		status      int
 		body, code  string

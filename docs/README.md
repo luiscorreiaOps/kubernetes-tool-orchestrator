@@ -7,6 +7,7 @@
 - [Configuration reference](getting-started/configuration.md)
 - [What to fill in per environment](getting-started/environment.md): configuration blocks, mounted files, environment variables and manifest placeholders
 - [Runtime integration](getting-started/integration.md): verified context, meta-tools, registration and removal
+- [Adopt KTO without replacing an existing runtime](getting-started/runtime-migration.md)
 - Agent runtimes: [Amazon Bedrock AgentCore](getting-started/agentcore.md), [Microsoft Foundry hosted agents](getting-started/foundry.md) ([examples](../examples/agent-runtimes/README.md))
 - [Tool registry bridge](../examples/registry-bridge/README.md): provider for tools, bindings and access rules kept in Amazon DynamoDB or Azure Cosmos DB, executed through an MCP gateway, AWS Lambda, or Azure Functions
 
@@ -23,11 +24,13 @@
   [0007 corporate egress](architecture/adr/0007-explicit-corporate-egress.md),
   [0008 mounted credentials](architecture/adr/0008-mounted-integration-credentials.md),
   [0009 runtime compatibility profiles](architecture/adr/0009-runtime-compatibility-profiles.md),
-  [0010 keep Go for schema, parser and session runtime](architecture/adr/0010-keep-go-for-schema-parser-and-session-runtime.md)
+  [0010 keep Go for schema, parser and session runtime](architecture/adr/0010-keep-go-for-schema-parser-and-session-runtime.md),
+  [0011 chat and replica identity](architecture/adr/0011-bind-chat-and-replica-identity.md)
 
 ## Deployment
 
 - [Installation](deployment/installation.md)
+- [Multiple environments](deployment/environments.md)
 - [OIDC identity and role mappings](deployment/oidc.md)
 - [Cluster prerequisites](deployment/cluster-prerequisites.md)
 - [Session admission](deployment/session-admission.md)
@@ -41,6 +44,7 @@
 - [Batch results by completion and authorized prefetch](features/batch-events.md)
 - [Large results](features/large-results.md)
 - [Pulse: health of models, MCP servers, and tools](features/pulse.md)
+- [GetVault: secret use without secret disclosure](features/get-vault.md)
 - [Warm CLI sessions](features/warm-sessions.md)
 - [Persistent command workspaces](features/workspaces.md)
 - [Tool availability flags, rollout and operator history](features/tool-flags.md)

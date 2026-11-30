@@ -212,6 +212,9 @@ func TestCatalogPolicyAndDefinitionValidation(t *testing.T) {
 		func(s *Snapshot) { s.Tools[0].Spec.Version = "" },
 		func(s *Snapshot) { s.Tools = append(s.Tools, s.Tools[0]) },
 		func(s *Snapshot) { s.Tools[0].Spec.InputSchemaJSON = `{"type":"object","$ref":"https://unsafe.test"}` },
+		// The native tool namespace is reserved for ids and names.
+		func(s *Snapshot) { s.Tools[0].Spec.ToolID = "tool_orchestrator_get_vault" },
+		func(s *Snapshot) { s.Tools[0].Spec.Name = "Tool-Orchestrator.Search_Tools" },
 	}
 	for i, change := range changes {
 		snapshot := catalogFixture()
@@ -241,8 +244,8 @@ func TestCatalogPolicyAndDefinitionValidation(t *testing.T) {
 }
 
 func TestCatalogConfigurationAndLoopShutdown(t *testing.T) {
-	valid := Config{"catalog", "tenant-a", 2}
-	for _, config := range []Config{{}, {"../other", "tenant-a", 2}, {"catalog", "", 2}, {"catalog", "tenant-a", 1}, {"catalog", "tenant-a", 31}} {
+	valid := Config{"catalog", "tenant-a", 2, 0}
+	for _, config := range []Config{{}, {"../other", "tenant-a", 2, 0}, {"catalog", "", 2, 0}, {"catalog", "tenant-a", 1, 0}, {"catalog", "tenant-a", 31, 0}} {
 		if _, e := New(config, sourceFunc(func(context.Context) (Snapshot, error) { return Snapshot{}, nil }), upstreamFixture(t)); e == nil {
 			t.Fatal("unsafe configuration accepted")
 		}
@@ -276,6 +279,7 @@ func TestCatalogConfigurationAndLoopShutdown(t *testing.T) {
 }
 
 func TestCatalogEncodedByteBudget(t *testing.T) {
+	setCatalogBudget(t, orchestrator.MaxConfigBytes)
 	c := newTestCatalog(t, sourceFunc(func(context.Context) (Snapshot, error) { return Snapshot{}, nil }))
 	snapshot := catalogFixture()
 	base := snapshot.Tools[0]
@@ -312,5 +316,56 @@ func TestCatalogAuthorCannotCombineOtherToolsPrivileges(t *testing.T) {
 		if len(c.state.Load().tools) != 0 {
 			t.Fatal("registration combined privileges from a different grant")
 		}
+	}
+}
+
+func TestCatalogRevisionIsOrderedAndRejectsUnencodableDefinitions(t *testing.T) {
+	a := orchestrator.Definition{Entry: orchestrator.Entry{ID: "a"}, Schema: json.RawMessage(`{"description":"<a & b>"}`)}
+	b := orchestrator.Definition{Entry: orchestrator.Entry{ID: "b"}, Schema: json.RawMessage(`{}`)}
+	first, e := catalogRevision(map[string]orchestrator.Definition{"a": a, "b": b})
+	second, _ := catalogRevision(map[string]orchestrator.Definition{"b": b, "a": a})
+	if e != nil || first != second || len(first) != 64 {
+		t.Fatal(first, second, e)
+	}
+	if _, e = catalogRevision(map[string]orchestrator.Definition{"a": {Schema: json.RawMessage(`{`)}}); e == nil {
+		t.Fatal("unencodable definition accepted")
+	}
+}
+
+func TestCatalogFetchTimeout(t *testing.T) {
+	for _, seconds := range []int{-1, 4, 61} {
+		if _, e := New(Config{Namespace: "catalog", TenantID: "tenant-a", RefreshSeconds: 2, FetchTimeoutSeconds: seconds}, sourceFunc(func(context.Context) (Snapshot, error) { return Snapshot{}, nil }), upstreamFixture(t)); e == nil {
+			t.Fatal("fetch timeout accepted:", seconds)
+		}
+	}
+	var deadline time.Duration
+	source := sourceFunc(func(ctx context.Context) (Snapshot, error) {
+		d, _ := ctx.Deadline()
+		deadline = time.Until(d)
+		return catalogFixture(), nil
+	})
+	// Default: 20 s, not the former fixed 5 s.
+	c := newTestCatalog(t, source)
+	if e := c.ReconcileOnce(t.Context()); e != nil || deadline <= 15*time.Second || deadline > 20*time.Second {
+		t.Fatal("default fetch deadline", deadline, e)
+	}
+	c, e := New(Config{Namespace: "catalog", TenantID: "tenant-a", RefreshSeconds: 10, FetchTimeoutSeconds: 45}, source, upstreamFixture(t))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := c.ReconcileOnce(t.Context()); e != nil || deadline <= 40*time.Second || deadline > 45*time.Second {
+		t.Fatal("configured fetch deadline", deadline, e)
+	}
+	// Freshness is unchanged: two refresh intervals, whatever the timeout.
+	start := time.Now()
+	c.now = func() time.Time { return start.Add(21 * time.Second) }
+	if c.Ready() {
+		t.Fatal("a longer fetch timeout extended how long a snapshot is served")
+	}
+	// A read that fails still withdraws the catalog at once.
+	c.source = sourceFunc(func(context.Context) (Snapshot, error) { return Snapshot{}, context.DeadlineExceeded })
+	c.now = time.Now
+	if c.ReconcileOnce(t.Context()) == nil || c.Ready() {
+		t.Fatal("failed read kept the catalog")
 	}
 }

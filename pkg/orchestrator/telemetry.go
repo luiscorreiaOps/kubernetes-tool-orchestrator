@@ -55,6 +55,7 @@ func (c *Core) Metrics(w io.Writer) {
 	c.toolMetrics.write(w)
 	c.schemaCacheMetrics(w)
 	c.largeResultMetrics(w)
+	c.secretMetrics(w)
 	if c.options.Pulse != nil {
 		c.options.Pulse.WriteMetrics(w)
 	}

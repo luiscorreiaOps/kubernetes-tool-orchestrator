@@ -41,6 +41,9 @@ func TestBuildProviderFailures(t *testing.T) {
 		func(c *orchestrator.ServiceConfig) {
 			c.RateLimits = &orchestrator.RateLimitConfig{RequestsPerSecond: orchestrator.MaxActorRequestsPerSecond + 1}
 		},
+		// result_reveal can never reveal credentials: startup fails.
+		func(c *orchestrator.ServiceConfig) { c.ResultReveal = map[string][]string{"echo": {"token"}} },
+		func(c *orchestrator.ServiceConfig) { c.Environment = "Production env" },
 	}
 	for i, change := range tests {
 		c := configFixture(t)
@@ -48,6 +51,33 @@ func TestBuildProviderFailures(t *testing.T) {
 		if _, e := build(c); e == nil {
 			t.Fatal("accepted invalid bootstrap", i)
 		}
+	}
+}
+
+// The service environment reaches every HTTP integration it builds.
+func TestBuildSendsTheEnvironmentToIntegrations(t *testing.T) {
+	t.Setenv("REMOTE_TOKEN", "service-credential")
+	seen := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get("X-KTO-Environment")
+		_ = json.NewEncoder(w).Encode(orchestrator.AgentBindings{Revision: "1"})
+	}))
+	defer server.Close()
+	c := configFixture(t)
+	c.Environment = "hml"
+	c.Registry = raw(providerConfig{Kind: "http", Endpoint: server.URL, TokenEnv: "REMOTE_TOKEN"})
+	if _, e := build(c); e != nil {
+		t.Fatal(e)
+	}
+	registry, _, _, e := configuredRegistry(c.Registry, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = registry.Bindings(t.Context(), orchestrator.Subject{TenantID: "t", ActorID: "a", AgentID: "g", SessionID: "s"}); e != nil {
+		t.Fatal(e)
+	}
+	if got := <-seen; got != "hml" {
+		t.Fatal("environment header", got)
 	}
 }
 

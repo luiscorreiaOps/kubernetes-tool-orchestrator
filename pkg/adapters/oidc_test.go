@@ -393,3 +393,34 @@ func TestNumericDateAndSignatureHelpers(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestOIDCBindsChatToSignedClaim(t *testing.T) {
+	f := newOIDCFixture(t, func(config *OIDCConfig) { config.ChatSessionClaim = "context.chat" })
+	claims := f.claims()
+	claims["context"] = map[string]any{"chat": "chat-1"}
+	bearer := "Bearer " + f.token("RS256", testRSAKid, claims)
+	if _, err := f.auth.Authenticate(t.Context(), oidcRequest(bearer)); err != nil {
+		t.Fatal(err)
+	}
+	request := oidcRequest(bearer)
+	request.Header.Set(oidcSessionHeader, "unrelated-chat")
+	if _, err := f.auth.Authenticate(t.Context(), request); !errors.Is(err, errOIDCContextHeader) {
+		t.Fatal("accepted a different chat", err)
+	}
+	claims["context.chat"] = nil
+	if _, err := f.auth.Authenticate(t.Context(), oidcRequest("Bearer "+f.token("RS256", testRSAKid, claims))); !errors.Is(err, errOIDCContextHeader) {
+		t.Fatal("accepted an invalid signed chat claim", err)
+	}
+}
+
+// Without chat_session_claim the chat comes from the header (the default, for
+// issuers that cannot put a chat in the token), so such tokens keep working.
+func TestOIDCChatClaimIsOptIn(t *testing.T) {
+	f := newOIDCFixture(t, nil)
+	request := oidcRequest("Bearer " + f.token("RS256", testRSAKid, f.claims()))
+	request.Header.Set(oidcSessionHeader, "any-chat")
+	subject, err := f.auth.Authenticate(t.Context(), request)
+	if err != nil || subject.SessionID != "any-chat" {
+		t.Fatal(subject, err)
+	}
+}

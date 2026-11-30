@@ -193,7 +193,7 @@ const (
 	CauseRequest         = "request_invalid"
 )
 
-var probeCauses = []string{CauseTimeout, CauseConnection, CauseTLS, CauseProxy, CauseEgressDenied, CauseCredentialFile, CauseRequest}
+var probeCauses = []string{CauseTimeout, CauseConnection, CauseTLS, CauseProxy, CauseEgressDenied, CauseCredentialFile, CauseCredentialToken, CauseRequest}
 
 // probeResult is an outcome and, for a failure, its cause.
 type probeResult struct {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/egress"
 	"github.com/luiscorreiaOps/kubernetes-tool-orchestrator/pkg/pulse"
+	"regexp"
 )
 
 const MCPProtocolVersion = "2025-11-25"
@@ -15,6 +16,11 @@ func (f ObserverFunc) Observe(e Event) { f(e) }
 
 // Configuration files contain references/metadata, never credential values.
 type ServiceConfig struct {
+	// Environment names this deployment (for example dev, hml or prd). It is
+	// written on every audit event and span and sent to trusted integrations
+	// as X-KTO-Environment, so one registry can serve one catalog per
+	// environment.
+	Environment        string          `json:"environment,omitempty"`
 	ToolFlags          json.RawMessage `json:"tool_flags,omitempty"`
 	BatchEventsEnabled bool            `json:"batch_events_enabled,omitempty"`
 	// OTLP exports execution spans to an OpenTelemetry endpoint.
@@ -57,20 +63,35 @@ type ServiceConfig struct {
 	LargeResults        *LargeResultsConfig `json:"large_results,omitempty"`
 	Pulse               *pulse.Config       `json:"pulse,omitempty"`
 	RateLimits          *RateLimitConfig    `json:"rate_limits,omitempty"`
+	// ResultReveal lists, per tool ID, personal-data categories (email, phone,
+	// name, address, birth_date, national_id, payment) its results keep
+	// unmasked. Credentials are always masked.
+	ResultReveal map[string][]string `json:"result_reveal,omitempty"`
+	// Secrets configures tool_orchestrator_get_vault: backends, aliases and
+	// the handle key (tool-api mode only). See docs/features/get-vault.md.
+	Secrets json.RawMessage `json:"secrets,omitempty"`
 }
 
 // LargeResultsConfig enables paged large results in tool-api mode. Zero values
 // select the defaults documented on LargeResultOptions.
 type LargeResultsConfig struct {
-	InlineBytes int    `json:"inline_bytes,omitempty"`
-	MaxBytes    int    `json:"max_bytes,omitempty"`
-	PageBytes   int    `json:"page_bytes,omitempty"`
-	TTLSeconds  int    `json:"ttl_seconds,omitempty"`
-	TotalBytes  int    `json:"total_bytes,omitempty"`
-	ActorBytes  int    `json:"actor_bytes,omitempty"`
-	Entries     int    `json:"entries,omitempty"`
-	PeerService string `json:"peer_service,omitempty"`
-	PeerPort    int    `json:"peer_port,omitempty"`
+	InlineBytes int           `json:"inline_bytes,omitempty"`
+	MaxBytes    int           `json:"max_bytes,omitempty"`
+	PageBytes   int           `json:"page_bytes,omitempty"`
+	TTLSeconds  int           `json:"ttl_seconds,omitempty"`
+	TotalBytes  int           `json:"total_bytes,omitempty"`
+	ActorBytes  int           `json:"actor_bytes,omitempty"`
+	Entries     int           `json:"entries,omitempty"`
+	PeerService string        `json:"peer_service,omitempty"`
+	PeerPort    int           `json:"peer_port,omitempty"`
+	PeerTLS     *PeerTLSFiles `json:"peer_tls,omitempty"`
+}
+
+// PeerTLSFiles configures mutual TLS for the dedicated replica listener.
+type PeerTLSFiles struct {
+	CAFile   string `json:"ca_file"`
+	CertFile string `json:"cert_file"`
+	KeyFile  string `json:"key_file"`
 }
 
 type CacheConfig struct {
@@ -88,3 +109,8 @@ type SchemaCacheConfig struct {
 	PerTenantEntries int  `json:"per_tenant_entries,omitempty"`
 	TTLSeconds       int  `json:"ttl_seconds,omitempty"`
 }
+
+var environmentName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// ValidEnvironment accepts an empty environment or a short lowercase name.
+func ValidEnvironment(name string) bool { return name == "" || environmentName.MatchString(name) }

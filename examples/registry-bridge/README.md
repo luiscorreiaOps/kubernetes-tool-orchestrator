@@ -237,9 +237,19 @@ messages and stack traces never reach the model.
 KTO does not send the user bearer to tool targets. Protect `/execute` with
 `execution.function.auth.mode: ticket` (recommended): definitions carry
 `secret_ref: execution-ticket`, `/credential` mints an HMAC ticket bound to
-tenant, user, agent, session, tool, version, and name (lifetime
-`ttl_seconds`), and `/execute` rejects calls without a matching ticket. Mode
-`network` relies on a NetworkPolicy that admits only KTO pods.
+tenant, user, agent, chat, tool version, target, invocation and finalized
+arguments. Set KTO `credentials.kind` to `http_invocation` for this mode.
+The bridge verifies injected arguments before issuance and atomically consumes
+each invocation before calling the function. Tickets expire after 1–60 seconds.
+The bridge must also allow bound writes in `kto.write_policy` to issue write tickets.
+
+Set `execution.function.auth.replay_store` to a dedicated store shared by all
+bridge replicas. For AWS, use a DynamoDB table with string partition key
+`id`, TTL on `expires_at` and `dynamodb:PutItem` on that table.
+For Azure, use a Cosmos DB container partitioned by `/id` with TTL enabled
+and permission to create items in that container. Use one write region for
+the replay store. A store failure denies dispatch. The `network` mode relies
+on a NetworkPolicy that admits only KTO pods.
 
 The functions have a 30-second timeout (`execution.function.timeout_seconds`):
 keep KTO `timeout_seconds` at that value or less.
@@ -251,6 +261,31 @@ gateway or its targets resolve the credentials a user saved (for example by
 user and tool from a secret store), the bridge returns no tool credential
 except the user token for the gateway target; it never reads or returns saved
 secrets.
+
+### GetVault aliases
+
+For tools that need an operator-held secret (an API key KTO injects as a
+header through [GetVault](../../docs/features/get-vault.md)), the bridge can
+grant alias names per user on `/definition`. `secret_aliases` maps a KTO tool
+ID to alias rules:
+
+```json
+"secret_aliases": {
+  "<billing tool id>": {
+    "billing-api-key": {"groups": ["billing-support"], "agents": ["support-assistant"]},
+    "billing-admin-key": {"subs": ["00u1admin0000example"]}
+  }
+}
+```
+
+An alias is granted when the verified user's `sub` is in `subs` or the user
+holds one of `groups` (from `runtime_proof.group_claims`), and, when `agents`
+is set, only for those agents. The definition then carries the granted names,
+sorted, as `"secret_aliases": [...]`; when none is granted the field is left
+out. The bridge returns names only: the secret source, header and approved
+targets stay in the KTO `secrets` configuration, and both must allow a use. A
+tool must still be bound and allowed by the access table before any alias is
+considered. Without the setting no definition carries the field.
 
 ## Configuration
 
@@ -276,6 +311,7 @@ in `config.aws.example.json` and `config.azure.example.json`.
 | `access` | Access table, key attributes, `resource_prefix`, `subject_templates`, `agent_template`, `public_keys`, `mode`, caches. |
 | `attributes` | `url` (https; `allow_http` for tests), `fields` (name → dot path, at most 16; names usable in `access.subject_templates` and `injected_arguments`), `timeout_seconds` (1–10), `cache_seconds` (0–600). Disabled when `url` is `null`. |
 | `injected_arguments` | KTO tool ID → `{argument: attribute}`, for example `{"<rag tool id>": {"allowed_kb_ids": "kb_ids"}}`. The definition carries the user's values as `injected_arguments`, which KTO writes into the validated arguments, and the argument is removed from the schema the model sees. Without the user's attributes the tool is not served (503 `attributes_unavailable`), so it never runs unrestricted. |
+| `secret_aliases` | KTO tool ID (at most 64) → `{alias: {"subs": [...], "groups": [...], "agents": [...]}}`, at most 16 aliases per tool named `[a-z][a-z0-9_.-]{0,62}`, each list at most 64 IDs, `subs` or `groups` not empty, no other keys. The [GetVault aliases](#getvault-aliases) this user and agent may use with the tool; an invalid setting stops the bridge at startup. Default `{}`: no definition carries the field. |
 | `effects` | `default` and `write_tools` (KTO IDs or gateway names). |
 | `kto.write_policy` | `/authorize` answer for write tools: `deny` (default) or `allow_bound`. |
 | `execution` | `mode` (`gateway` or `function`) and the settings above. |
@@ -422,10 +458,14 @@ kind through both options, denial of a private tool to another user, and
 - Private network only: a ClusterIP Service and a NetworkPolicy that admits
   only KTO pods. Use TLS or a mesh with mTLS when traffic leaves the node.
 - Every user request is checked against the verified bearer (`oidc` mode); a
-  service token alone never authorizes a user action. `static` mode is a test
-  fixture.
+  service token alone never authorizes a user action. When the identity
+  provider can put the chat in the access token, set
+  `runtime_proof.chat_session_claim`: the bridge then requires that claim and
+  compares it with the requested chat. Without it, the requested chat is used,
+  scoped to the verified actor. Static test identities may pin a chat with
+  `chat_session_id`.
 - Logs contain method, path, status, duration, and quarantine reasons; never
   tokens, arguments, or results.
 - Bounded: 256 KiB request bodies (320 KiB for `/execute`), 10-second socket
-  timeout, capped concurrency, bounded caches, discovery responses up to 1 MiB,
+  deadline for reading request headers and body, capped concurrency, bounded caches, discovery responses up to 1 MiB,
   results up to 16 MiB, no retries of function invocations.

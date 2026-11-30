@@ -102,4 +102,4 @@ spec:
   publishNotReadyAddresses: false
   selector: {app.kubernetes.io/name: tool-orchestrator-api}
   ports:
-    - {name: http, port: 8080, targetPort: http, protocol: TCP}
+    - {name: peer-https, port: 8443, targetPort: 8443, protocol: TCP}

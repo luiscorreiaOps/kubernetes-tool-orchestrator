@@ -136,5 +136,49 @@ class AccessAndInjectionTest(AttributesTestCase):
         self.assertEqual(bridge.without_properties({"type": "object"}, {"x"}), {"type": "object"})
 
 
+class SecretAliasesTest(AttributesTestCase):
+    def test_rejects_invalid_secret_aliases(self):
+        for aliases in (
+            ["billing-api-key"],
+            {f"t{i}": {"a": {"subs": [OWNER]}} for i in range(65)},
+            {"": {"a": {"subs": [OWNER]}}},
+            {SEARCH_ID: ["a"]},
+            {SEARCH_ID: {}},
+            {SEARCH_ID: {f"a{i}": {"subs": [OWNER]} for i in range(17)}},
+            {SEARCH_ID: {"Bad": {"subs": [OWNER]}}},
+            {SEARCH_ID: {"key\n": {"subs": [OWNER]}}},
+            {SEARCH_ID: {"a" * 64: {"subs": [OWNER]}}},
+            {SEARCH_ID: {1: {"subs": [OWNER]}}},
+            {SEARCH_ID: {"a": ["support"]}},
+            {SEARCH_ID: {"a": {"subs": [OWNER], "roles": ["x"]}}},
+            {SEARCH_ID: {"a": {"groups": "support"}}},
+            {SEARCH_ID: {"a": {"groups": ["g"] * 65}}},
+            {SEARCH_ID: {"a": {"groups": [""]}}},
+            {SEARCH_ID: {"a": {"subs": [], "groups": []}}},
+            {SEARCH_ID: {"a": {"agents": ["support-assistant"]}}},
+        ):
+            with self.assertRaises(ValueError, msg=aliases):
+                self.config(secret_aliases=aliases)
+        self.config(secret_aliases={SEARCH_ID: {"billing-api-key": {"groups": ["support"], "agents": ["support-assistant"]}, "a" * 63: {"subs": [OWNER]}}})
+
+    def test_aliases_are_granted_per_user_group_and_agent(self):
+        rules = {
+            "by-sub": {"subs": [OWNER]},
+            "by-group": {"groups": ["billing", "support"]},
+            "by-group-on-agent": {"groups": ["support"], "agents": ["support-assistant"]},
+            "other-agent-only": {"subs": [OWNER], "agents": ["other-agent"]},
+            "other-group": {"groups": ["finance"]},
+        }
+        b = self.make(secret_aliases={SEARCH_ID: rules, "not-bound": {"x": {"subs": [OWNER]}}})
+        support = bridge.Identity("default", OWNER, ("support",))
+        served = b.definition(subject(), support, SEARCH_ID, OWNER_BEARER)
+        self.assertEqual(served["secret_aliases"], ["by-group", "by-group-on-agent", "by-sub"])
+        alone = b.definition(subject(), bridge.Identity("default", OWNER), SEARCH_ID, OWNER_BEARER)
+        self.assertEqual(alone["secret_aliases"], ["by-sub"])
+        none = self.make(secret_aliases={SEARCH_ID: {"other-group": {"groups": ["finance"]}}})
+        self.assertNotIn("secret_aliases", none.definition(subject(), support, SEARCH_ID, OWNER_BEARER))
+        self.assertNotIn("secret_aliases", self.make().definition(subject(), support, SEARCH_ID, OWNER_BEARER))
+
+
 if __name__ == "__main__":
     unittest.main()

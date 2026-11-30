@@ -85,7 +85,7 @@ class ProofAndRecordsTest(BridgeTestCase):
         self.assertEqual(self.denied(self.bridge.verify_proof, "Bearer " + "x" * 8200, [subject()], False), (401, "runtime_proof_malformed"))
         self.assertEqual(self.denied(self.bridge.verify_proof, OWNER_BEARER, [subject(OTHER)], True), (403, "runtime_proof_subject_mismatch"))
         proven = self.bridge.verify_proof(OWNER_BEARER, [subject()], True)
-        self.assertEqual(proven, bridge.Identity("default", OWNER, ("support",)))
+        self.assertEqual(proven, bridge.Identity("default", OWNER, ("support",), chat_session_id="chat-1"))
         self.assertIs(self.bridge.identity_of(subject(), proven), proven)
         self.assertEqual(self.bridge.identity_of(subject(), None), proven)  # remembered per sub
         self.assertEqual(self.bridge.identity_of(subject(OTHER), None), bridge.Identity("default", OTHER))
@@ -306,47 +306,53 @@ class TicketTest(BridgeTestCase):
         self.key = b"k" * 32
         with open(self.key_file, "wb") as handle:
             handle.write(self.key)
-        self.bridge = self.make(execution={"mode": "function", "function": {"auth": {"mode": "ticket", "key_file": self.key_file}}})
+        self.bridge = self.make(execution={"mode": "function", "function": {"auth": {"mode": "ticket", "key_file": self.key_file, "replay_store": "tickets"}}})
         self.definition = self.bridge.definition(subject(), self.identity(), SEARCH_ID, "")
+        self.candidate = self.bridge.bound(subject(), self.identity())[SEARCH_ID]
+        self.arguments = {"query": "x"}
+        self.scope = (self.arguments, "inv-1")
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def forge(self, claims, version="v1", key=None):
+    def forge(self, claims, version="v2", key=None):
         payload = b64(json.dumps(claims).encode()) if not isinstance(claims, str) else claims
         signature = b64(hmac.new(key or self.key, f"{version}.{payload}".encode(), hashlib.sha256).digest())
         return f"Bearer {version}.{payload}.{signature}"
 
     def test_round_trip(self):
-        ticket = self.bridge.mint_ticket(subject(), self.definition)
-        claims = self.bridge.verify_ticket("Bearer " + ticket, subject(), SEARCH_NAME)
+        ticket = self.bridge.mint_ticket(subject(), self.definition, self.candidate, *self.scope)
+        claims = self.bridge.verify_ticket("Bearer " + ticket, subject(), SEARCH_NAME, *self.scope)
         self.assertEqual((claims["tid"], claims["ver"], claims["rn"]), (SEARCH_ID, self.definition["version"], SEARCH_NAME))
         self.assertLessEqual(claims["exp"], int(time.time()) + 60)
 
     def test_rejections(self):
-        good = self.bridge.verify_ticket("Bearer " + self.bridge.mint_ticket(subject(), self.definition), subject(), SEARCH_NAME)
+        good = self.bridge.verify_ticket("Bearer " + self.bridge.mint_ticket(subject(), self.definition, self.candidate, *self.scope), subject(), SEARCH_NAME, *self.scope)
         cases = [
             ("", (401, "ticket_required")),
             ("Bearer " + "x" * 4096, (401, "ticket_required")),
             ("Bearer a.b", (401, "ticket_rejected")),
-            ("Bearer v1.e30.!!!!", (401, "ticket_rejected")),
+            ("Bearer v2.e30.!!!!", (401, "ticket_rejected")),
             (self.forge(good, key=b"z" * 32), (401, "ticket_rejected")),
-            (self.forge(good, version="v2"), (401, "ticket_rejected")),
+            (self.forge(good, version="v1"), (401, "ticket_rejected")),
             (self.forge("bm90IGpzb24"), (401, "ticket_rejected")),
             (self.forge(["claims"]), (401, "ticket_expired")),
             (self.forge({**good, "exp": "never"}), (401, "ticket_expired")),
             (self.forge({**good, "exp": int(time.time()) - 1}), (401, "ticket_expired")),
             (self.forge({**good, "ses": "other"}), (403, "ticket_context_mismatch")),
+            (self.forge({**good, "inv": "different"}), (403, "ticket_invocation_mismatch")),
+            (self.forge({**good, "arg": "different"}), (403, "ticket_invocation_mismatch")),
+            (self.forge({**good, "target": "different"}), (403, "ticket_invocation_mismatch")),
         ]
         for authorization, expected in cases:
             with self.subTest(expected=expected, authorization=authorization[:40]):
-                self.assertEqual(self.denied(self.bridge.verify_ticket, authorization, subject(), SEARCH_NAME), expected)
-        self.assertEqual(self.denied(self.bridge.verify_ticket, self.forge(good), subject(), "other___tool"), (403, "ticket_context_mismatch"))
+                self.assertEqual(self.denied(self.bridge.verify_ticket, authorization, subject(), SEARCH_NAME, *self.scope), expected)
+        self.assertEqual(self.denied(self.bridge.verify_ticket, self.forge(good), subject(), "other___tool", *self.scope), (403, "ticket_context_mismatch"))
 
     def test_key_unavailable(self):
         os.remove(self.key_file)
-        self.assertEqual(self.denied(self.bridge.mint_ticket, subject(), self.definition), (503, "ticket_key_unavailable"))
-        self.assertEqual(self.denied(self.bridge.verify_ticket, "Bearer x", subject(), SEARCH_NAME), (503, "ticket_key_unavailable"))
+        self.assertEqual(self.denied(self.bridge.mint_ticket, subject(), self.definition, self.candidate, *self.scope), (503, "ticket_key_unavailable"))
+        self.assertEqual(self.denied(self.bridge.verify_ticket, "Bearer x", subject(), SEARCH_NAME, *self.scope), (503, "ticket_key_unavailable"))
 
 
 class ExecuteTest(BridgeTestCase):
@@ -398,15 +404,26 @@ class ExecuteTest(BridgeTestCase):
             key_file = os.path.join(tmp, "key")
             with open(key_file, "wb") as handle:
                 handle.write(b"k" * 32)
-            self.bridge = self.function_bridge(auth={"mode": "ticket", "key_file": key_file})
+            self.bridge = self.function_bridge(auth={"mode": "ticket", "key_file": key_file, "replay_store": "tickets"})
             definition = self.bridge.definition(subject(), self.identity(), SEARCH_ID, "")
-            ticket = "Bearer " + self.bridge.mint_ticket(subject(), definition)
+            ticket = "Bearer " + self.bridge.mint_ticket(subject(), definition, self.bridge.bound(subject(), self.identity())[SEARCH_ID], {"query": "x"}, "inv-1")
+            self.assertEqual(self.denied(self.execute, arguments={"query": "different"}, Authorization=ticket), (403, "ticket_invocation_mismatch"))
             self.assertEqual(self.execute(Authorization=ticket), {"ok": True})
+            replica = self.function_bridge(auth={"mode": "ticket", "key_file": key_file, "replay_store": "tickets"})
+            self.assertEqual(self.denied(replica.execute, {**self.headers, "Authorization": ticket}, {"name": SEARCH_NAME, "arguments": {"query": "x"}}), (409, "ticket_already_consumed"))
             self.assertEqual(self.denied(self.execute), (401, "ticket_required"))
+            current = self.bridge.bound(subject(), self.identity())[SEARCH_ID]
+            with mock.patch.object(self.bridge, "bound", return_value={}):
+                self.assertEqual(self.denied(self.execute, Authorization=ticket), (403, "tool_not_bound"))
+            with mock.patch.object(self.bridge, "bound", return_value={SEARCH_ID: bridge.Candidate(SEARCH_ID, current.name, current.kind, "changed")}):
+                self.assertEqual(self.denied(self.execute, Authorization=ticket), (409, "tool_changed"))
+            claims = self.bridge.verify_ticket(ticket, subject(), SEARCH_NAME, {"query": "x"}, "inv-1")
+            with mock.patch.object(self.bridge, "verify_ticket", return_value={**claims, "exp": 0}):
+                self.assertEqual(self.denied(self.execute, Authorization=ticket), (401, "ticket_expired"))
             self.dynamo.tables["tools"][SEARCH_ID]["description"] = "changed"
             self.assertEqual(self.denied(self.execute, Authorization=ticket), (409, "tool_changed"))
-            mcp_ticket = "Bearer " + self.bridge.mint_ticket(subject(), {"tool_id": "mcp:mcp-tickets:search", "version": "3+abc123", "remote_name": "mcp-tickets___search"})
-            self.assertEqual(self.execute("mcp-tickets___search", Authorization=mcp_ticket), {"ok": True})
+            mcp_ticket = "Bearer " + self.bridge.mint_ticket(subject(), {"tool_id": "mcp:mcp-tickets:search", "version": "3+abc123", "remote_name": "mcp-tickets___search"}, self.bridge.bound(subject(), self.identity())["mcp:mcp-tickets:search"], {"query": "x"}, "inv-2")
+            self.assertEqual(self.execute("mcp-tickets___search", Authorization=mcp_ticket, **{"X-Tool-Invocation-ID": "inv-2"}), {"ok": True})
 
     def test_invoker_denial_passes_through(self):
         self.raises = bridge.Denied(502, "client_context_too_large")  # a backend limit
@@ -469,11 +486,13 @@ class EndpointTest(BridgeTestCase):
 
     def test_identity(self):
         body = {"requested_agent_id": "support-assistant", "requested_session_id": "chat-9"}
-        self.assertEqual(bridge.identity(self.bridge, body, OWNER_BEARER), dict(subject(), session_id="chat-9"))
+        self.assertEqual(self.denied(bridge.identity, self.bridge, body, OWNER_BEARER), (403, "runtime_proof_subject_mismatch"))
+        body["requested_session_id"] = "chat-1"
+        self.assertEqual(bridge.identity(self.bridge, body, OWNER_BEARER), subject())
         self.assertEqual(self.bridge.identity_of(subject(), None).groups, ("support",))
         self.assertEqual(self.denied(bridge.identity, self.bridge, body, ""), (401, "runtime_proof_required"))
         self.assertEqual(self.denied(bridge.identity, self.bridge, dict(body, requested_agent_id="ghost"), OWNER_BEARER), (403, "unknown_agent"))
-        self.bridge = self.make(tenant_id="elsewhere", runtime_proof={"identities": [{"token_env": "UNIT_TOKEN_OWNER", "tenant_id": "default", "actor_id": OWNER}]})
+        self.bridge = self.make(tenant_id="elsewhere", runtime_proof={"identities": [{"token_env": "UNIT_TOKEN_OWNER", "tenant_id": "default", "actor_id": OWNER, "chat_session_id": "chat-1"}]})
         self.assertEqual(self.denied(bridge.identity, self.bridge, body, OWNER_BEARER), (403, "unknown_tenant"))
 
     def test_registry_reads(self):
@@ -502,7 +521,7 @@ class EndpointTest(BridgeTestCase):
         self.assertEqual(bridge.credential(self.bridge, self.request(), OWNER_BEARER)["credential"], TOKEN_OWNER)
         parent = subject(agent="parent")
         self.assertEqual(self.denied(bridge.credential, self.bridge, self.request(delegation=[subject(), parent]), OWNER_BEARER), (403, "delegation_mismatch"))
-        with mock.patch.object(self.bridge.proof, "verify", return_value=bridge.Identity("default", OWNER)):
+        with mock.patch.object(self.bridge.proof, "verify", return_value=bridge.Identity("default", OWNER, chat_session_id="chat-1")):
             self.assertEqual(self.denied(bridge.credential, self.bridge, self.request(), "Bearer "), (403, "credential_not_issued"))
         function_network = self.make(execution={"mode": "function"})
         self.assertEqual(self.denied(bridge.credential, function_network, self.request(), OWNER_BEARER), (404, "not_found"))
@@ -512,10 +531,24 @@ class EndpointTest(BridgeTestCase):
             key_file = os.path.join(tmp, "key")
             with open(key_file, "wb") as handle:
                 handle.write(b"k" * 32)
-            self.bridge = self.make(execution={"mode": "function", "function": {"auth": {"mode": "ticket", "key_file": key_file}}})
-            out = bridge.credential(self.bridge, self.request(secret_ref="execution-ticket"), OWNER_BEARER)
-            self.assertTrue(out["credential"].startswith("v1."))
-            self.assertEqual(self.bridge.verify_ticket("Bearer " + out["credential"], subject(), SEARCH_NAME)["tid"], SEARCH_ID)
+            self.bridge = self.make(execution={"mode": "function", "function": {"auth": {"mode": "ticket", "key_file": key_file, "replay_store": "tickets"}}})
+            self.assertEqual(self.denied(bridge.credential, self.bridge, self.request(secret_ref="execution-ticket"), OWNER_BEARER), (400, "invocation_arguments_required"))
+            request = self.request(secret_ref="execution-ticket", arguments={"query": "x"}, invocation_id="inv-1")
+            out = bridge.credential(self.bridge, request, OWNER_BEARER)
+            self.assertTrue(out["credential"].startswith("v2."))
+            self.assertEqual(self.bridge.verify_ticket("Bearer " + out["credential"], subject(), SEARCH_NAME, {"query": "x"}, "inv-1")["tid"], SEARCH_ID)
+            tool = self.bridge.definition(subject(), self.identity(), SEARCH_ID, OWNER_BEARER)
+            with mock.patch.object(self.bridge, "check_tool_context", return_value={**tool, "effect": "write"}):
+                self.assertEqual(self.denied(bridge.credential, self.bridge, request, OWNER_BEARER), (403, "credential_not_issued"))
+            tool["injected_arguments"] = {"allowed_kb_ids": ["team-a"]}
+            with mock.patch.object(self.bridge, "check_tool_context", return_value=tool):
+                for args in ({}, {"allowed_kb_ids": ["team-b"]}):
+                    self.assertEqual(self.denied(bridge.credential, self.bridge, dict(request, arguments=args), OWNER_BEARER), (403, "credential_not_issued"))
+                approved = dict(request, arguments={"allowed_kb_ids": ["team-a"]})
+                self.assertIn("credential", bridge.credential(self.bridge, approved, OWNER_BEARER))
+                with mock.patch.object(self.bridge, "bound", return_value={}):
+                    self.assertEqual(self.denied(bridge.credential, self.bridge, approved, OWNER_BEARER), (403, "credential_not_issued"))
+            self.assertEqual(self.denied(bridge.credential, self.bridge, dict(request, arguments={"query": float("nan")}), OWNER_BEARER), (400, "invalid_ticket_arguments"))
 
 
 if __name__ == "__main__":

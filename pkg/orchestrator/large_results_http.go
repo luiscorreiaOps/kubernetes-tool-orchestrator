@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net"
@@ -19,14 +20,13 @@ func ReadResultTool() Discovered {
 		Schema: json.RawMessage(`{"type":"object","properties":{"result_ref":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":32768},"query":{"type":"string","minLength":1,"maxLength":256},"max_matches":{"type":"integer","minimum":1,"maximum":20}},"required":["result_ref"],"additionalProperties":false}`)}
 }
 
-var peerReadClient = &http.Client{Timeout: 3 * time.Second, Transport: peerTransport(),
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-
-// peerTransport bounds connections to other replicas: at most 4 per peer,
-// 1-second dials, 2-second headers, and 16 KiB of response headers.
-func peerTransport() *http.Transport {
-	return &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, MaxIdleConns: 16, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 4,
+// NewPeerClient caps replica connections and refuses redirects.
+func NewPeerClient(config *tls.Config) *http.Client {
+	transport := &http.Transport{TLSClientConfig: config, DialContext: (&net.Dialer{Timeout: time.Second}).DialContext,
+		TLSHandshakeTimeout: time.Second, MaxIdleConns: 16, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 4,
 		IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 2 * time.Second, MaxResponseHeaderBytes: MaxHeaderBytes}
+	return &http.Client{Timeout: 3 * time.Second, Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // contextHeaders are copied to a peer so it verifies the same execution context.
@@ -41,6 +41,7 @@ func (s *Server) readLargeResult(w http.ResponseWriter, r *http.Request, subject
 	if e != nil {
 		return e
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	send(w, 200, page)
 	return nil
 }
@@ -50,17 +51,20 @@ func (s *Server) readLargeResult(w http.ResponseWriter, r *http.Request, subject
 func (s *Server) resultPage(r *http.Request, subject Subject, in ResultRead) (ResultPage, error) {
 	owner := LargeResultOwner(in.ResultRef)
 	if owner == "" || owner == s.Core.LargeResultSelf() || r.Header.Get(forwardedReadHeader) != "" {
-		return s.Core.ReadResult(subject, in)
+		return s.Core.ReadResultContext(r.Context(), subject, in)
 	}
 	if !s.Core.LargeResultPeer(r.Context(), owner) {
 		return ResultPage{}, largeResultMissing()
 	}
-	return forwardResultRead(r, owner, in)
+	if s.PeerClient == nil {
+		return ResultPage{}, ownerUnavailable()
+	}
+	return forwardResultRead(s.PeerClient, r, owner, in)
 }
 
-func forwardResultRead(r *http.Request, owner string, in ResultRead) (ResultPage, error) {
+func forwardResultRead(client *http.Client, r *http.Request, owner string, in ResultRead) (ResultPage, error) {
 	body, _ := json.Marshal(in)
-	request, e := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://"+owner+"/v1/results/read", bytes.NewReader(body))
+	request, e := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://"+owner+"/v1/results/read", bytes.NewReader(body))
 	if e != nil {
 		return ResultPage{}, ownerUnavailable()
 	}
@@ -72,7 +76,7 @@ func forwardResultRead(r *http.Request, owner string, in ResultRead) (ResultPage
 			request.Header.Set(header, value)
 		}
 	}
-	response, e := peerReadClient.Do(request)
+	response, e := client.Do(request)
 	if e != nil {
 		return ResultPage{}, ownerUnavailable()
 	}

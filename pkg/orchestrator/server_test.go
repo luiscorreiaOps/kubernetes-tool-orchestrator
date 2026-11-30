@@ -123,7 +123,7 @@ func TestRequestBodyAllowsAggregateArgumentsPlusEnvelope(t *testing.T) {
 	for i := range calls {
 		id := fmt.Sprintf("%0*d", MaxIdentifierBytes, i)
 		message := strings.Repeat("x", perCall-len(`{"message":""}`))
-		calls[i] = BatchCall{id, Call{call.ToolID, call.Version, json.RawMessage(`{"message":"` + message + `"}`)}}
+		calls[i] = BatchCall{id, Call{ToolID: call.ToolID, Version: call.Version, Arguments: json.RawMessage(`{"message":"` + message + `"}`)}}
 	}
 	b, _ := json.Marshal(map[string]any{"calls": calls})
 	if len(b) <= MaxBatchArgumentBytes || len(b) > MaxRequestBodyBytes {

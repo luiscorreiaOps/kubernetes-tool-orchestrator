@@ -37,6 +37,8 @@ func (f AuthenticatorFunc) Authenticate(c context.Context, r *http.Request) (Sub
 }
 
 type Server struct {
+	// PeerClient authenticates the dedicated HTTPS replication listener.
+	PeerClient         *http.Client
 	BatchEventsEnabled bool
 	TraceContext       *TraceContextConfig
 	Core               *Core
@@ -129,6 +131,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := s.Limits.source(r)
+	if r.URL.Path == "/metrics" && r.Method == http.MethodGet {
+		s.metrics(w, r, source)
+		return
+	}
 	if e := s.Limits.blocked(source); e != nil {
 		respondError(w, e)
 		return
@@ -136,10 +142,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(r.Header.Get(authorizationHeader)) > MaxRuntimeAuthorizationBytes {
 		s.Limits.failed(source)
 		respondError(w, fail(codeUnauthorized, "runtime credential exceeds envelope"))
-		return
-	}
-	if r.URL.Path == "/metrics" && r.Method == http.MethodGet {
-		s.metrics(w, r, source)
 		return
 	}
 	subject, r, e := s.admit(r, source)
@@ -151,6 +153,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if traceID, _, _ := TraceContextIDs(r.Context()); traceID != "" {
 		w.Header().Set("X-Tool-Trace-ID", traceID)
 	}
+	r = s.withSecretPeer(r)
 	if s.InvocationHandler != nil && s.InvocationHandler(w, r, subject) {
 		return
 	}
@@ -268,6 +271,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.search(w, r, subject)
 	case "/v1/execute":
 		e = s.execute(w, r, subject)
+	case "/v1/get-vault":
+		e = s.getVault(w, r, subject)
 	case "/v1/execute-batch/events":
 		s.executeBatchEvents(w, r, subject)
 		return
@@ -275,6 +280,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, subject Subject) 
 		e = s.executeBatch(w, r, subject)
 	case "/v1/results/read":
 		e = s.readLargeResult(w, r, subject)
+	case secretRedeemPath:
+		if !fromPeerListener(r.Context()) || !s.Core.SecretsEnabled() {
+			http.NotFound(w, r)
+			return
+		}
+		e = s.redeemForPeer(w, r, subject)
 	case "/v1/pulse/report":
 		e = s.pulseReport(w, r, subject)
 	case "/mcp":
@@ -365,17 +376,21 @@ func (s *Server) executeBatch(w http.ResponseWriter, r *http.Request, subject Su
 	return nil
 }
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request, source string) {
-	if e := s.Limits.admitMetrics(); e != nil {
-		respondError(w, e)
-		return
-	}
 	token := ""
 	if s.MetricsToken != nil {
 		token = s.MetricsToken()
 	}
 	if s.Core == nil || len(token) < 24 || len(token) > 256 || subtle.ConstantTimeCompare([]byte(r.Header.Get(authorizationHeader)), []byte("Bearer "+token)) != 1 {
+		if e := s.Limits.blocked(source); e != nil {
+			respondError(w, e)
+			return
+		}
 		s.Limits.failed(source)
 		respondError(w, fail(codeForbidden, "telemetry credential required"))
+		return
+	}
+	if e := s.Limits.admitMetrics(); e != nil {
+		respondError(w, e)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -479,6 +494,13 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 		out, e = s.Core.Execute(ctx, subject, a)
 	case "tool_orchestrator_read_result":
 		out, e = s.rpcReadResult(r, subject, p.Arguments)
+	case GetVaultToolName:
+		var a VaultRequest
+		if !strictJSON(p.Arguments, &a) {
+			e = fail(codeInvalidArguments, "invalid get_vault arguments")
+			break
+		}
+		out, e = s.Core.GetVault(ctx, subject, a)
 	case pulseToolName:
 		out, e = s.rpcPulse(r, p.Arguments)
 	default:
@@ -494,6 +516,10 @@ func (s *Server) rpcToolCall(r *http.Request, subject Subject, params json.RawMe
 // modelTools lists the meta-tools, adding result reading when it is enabled.
 func (s *Server) modelTools() []Discovered {
 	tools := ModelTools()
+	if s.Core.SecretsEnabled() {
+		tools[1] = executeToolWithHandles()
+		tools = append(tools, GetVaultTool())
+	}
 	if s.Core.LargeResultsEnabled() {
 		tools = append(tools, ReadResultTool())
 	}

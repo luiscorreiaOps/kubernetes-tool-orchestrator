@@ -6,6 +6,7 @@ are imported only when the backend is built."""
 from __future__ import annotations
 
 import itertools
+import time
 import json
 import re
 import urllib.error
@@ -122,6 +123,15 @@ class CosmosStore:
             if getattr(error, "status_code", None) == 404:
                 return None
             raise
+
+    def consume_ticket(self, table: str, key: str, expires_at: int) -> bool:
+        from azure.cosmos.exceptions import CosmosResourceExistsError
+
+        try:
+            self._container(table).create_item({"id": key, "ttl": expires_at - int(time.time()) + 60})
+        except CosmosResourceExistsError:
+            return False
+        return True
 
     def sort_keys(self, table: str, partition_attribute: str, value: str, sort_attribute: str, prefix: str, max_pages: int = 10) -> set[str]:
         """Sort keys under one partition key that begin with `prefix`, at most `max_pages` pages."""

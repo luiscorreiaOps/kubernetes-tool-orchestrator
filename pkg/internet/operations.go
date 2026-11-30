@@ -38,14 +38,17 @@ func (x *Executor) search(ctx context.Context, chain []ScopedPolicy, raw json.Ra
 	if !decodeArguments(raw, &input) || !permittedQuery(chain, input.Query) {
 		return nil, denied("query", "query_denied")
 	}
-	if _, e := x.approve(ctx, chain, "query", input.Query, true); e != nil {
-		return nil, e
-	}
 	provider := chain[len(chain)-1].Policy.PreferredProvider
 	if !permittedProvider(chain, provider) {
 		return nil, denied("provider", "provider_not_authorized")
 	}
+	// The operation is counted before the first guardrail call, so a
+	// rate-limited actor causes no guardrail traffic. Local validation above
+	// does not consume the allowance.
 	if e := x.reserveRequest(chain); e != nil {
+		return nil, e
+	}
+	if _, e := x.approve(ctx, chain, "query", input.Query, true); e != nil {
 		return nil, e
 	}
 	limit, outputBytes := resultLimits(chain)
@@ -132,7 +135,7 @@ func (x *Executor) read(ctx context.Context, chain []ScopedPolicy, raw json.RawM
 	}
 	key := cacheKey(x.key, fingerprint, destination)
 	eligible := cacheAllowed(chain)
-	doc, hit, e := x.loadDocument(ctx, chain, key, destination, eligible)
+	doc, hit, e := x.loadDocument(ctx, key, destination, eligible)
 	if e != nil {
 		return nil, false, e
 	}
@@ -153,7 +156,9 @@ func (x *Executor) read(ctx context.Context, chain []ScopedPolicy, raw json.RawM
 }
 
 // authorizeRead verifies the signed source reference against the current
-// policy chain and returns the approved destination and policy fingerprint.
+// policy chain, counts the read against the actor's allowance (cache hits
+// included) before the first guardrail call, and returns the approved
+// destination and policy fingerprint.
 func (x *Executor) authorizeRead(ctx context.Context, chain []ScopedPolicy, sourceID string) (string, []byte, error) {
 	for _, scoped := range chain {
 		if !scoped.Policy.FetchEnabled {
@@ -169,6 +174,9 @@ func (x *Executor) authorizeRead(ctx context.Context, chain []ScopedPolicy, sour
 	if e != nil || !permittedURL(chain, target, x.config.ProtectedDomains, x.filter) {
 		return "", nil, denied(stageSource, "destination_denied")
 	}
+	if e = x.reserveRequest(chain); e != nil {
+		return "", nil, e
+	}
 	if _, e = x.approve(ctx, chain, "fetch_destination", destination, true); e != nil {
 		return "", nil, e
 	}
@@ -176,14 +184,12 @@ func (x *Executor) authorizeRead(ctx context.Context, chain []ScopedPolicy, sour
 }
 
 // loadDocument returns a cached document only when every policy permits the
-// public cache; otherwise it reserves request capacity and fetches it.
-func (x *Executor) loadDocument(ctx context.Context, chain []ScopedPolicy, key, destination string, eligible bool) (document, bool, error) {
+// public cache; otherwise it fetches it. authorizeRead already counted the
+// operation.
+func (x *Executor) loadDocument(ctx context.Context, key, destination string, eligible bool) (document, bool, error) {
 	doc, hit := x.cache.get(key, x.clock())
 	if eligible && hit {
 		return doc, true, nil
-	}
-	if e := x.reserveRequest(chain); e != nil {
-		return document{}, false, e
 	}
 	doc, e := x.fetcher.fetch(ctx, destination)
 	if e != nil {

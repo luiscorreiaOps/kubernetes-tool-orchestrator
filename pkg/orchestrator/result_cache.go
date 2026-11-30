@@ -204,7 +204,11 @@ func (c *Core) cachePermission(ctx context.Context, s Subject, d Definition, rev
 }
 
 func (c *Core) executeWithCache(ctx context.Context, s Subject, d Definition, binding Binding, revision string, args json.RawMessage) (json.RawMessage, error) {
-	permission := c.cachePermission(ctx, s, d, revision, args)
+	// A call with secret handles is never cached nor answered from the cache.
+	var permission cachePermission
+	if len(secretHandles(ctx)) == 0 {
+		permission = c.cachePermission(ctx, s, d, revision, args)
+	}
 	if permission.ttl > 0 {
 		if output, hit := c.cache.get(permission.key); hit {
 			return c.cachedResult(ctx, s, d, binding, revision, args, output)
@@ -248,7 +252,7 @@ func (c *Core) cachedResult(ctx context.Context, s Subject, d Definition, bindin
 		return nil, e
 	}
 	traceOf(ctx).cacheHit = true
-	cleaned, e := protectResult(output, "")
+	cleaned, e := protectResult(output, nil, c.reveal(d))
 	if e != nil {
 		return nil, staged(ctx, StageProtection, e)
 	}

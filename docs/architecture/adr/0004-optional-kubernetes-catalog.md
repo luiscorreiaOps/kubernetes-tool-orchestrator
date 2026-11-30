@@ -25,10 +25,18 @@ The controller uses bounded snapshot reconciliation with a fixed interval,
 request deadline, item/page/byte ceilings, and an expiration on serving cached
 state. Unavailable or structurally invalid snapshots fail closed without a
 fallback registry. Invalid individual resources are quarantined so healthy tools
-remain usable; duplicate IDs quarantine every conflicting definition. Missing or
+remain usable; duplicate IDs quarantine every conflicting definition. This
+includes a resource whose spec does not decode or exceeds the catalog's
+per-definition size. Ceilings are derived from the CRD maximums and the quota
+(2,048 definitions): pages are sized for objects carrying the kubectl
+last-applied annotation and managedFields, unused metadata is dropped while
+decoding, and the total is budgeted by the decoded specs the catalog keeps,
+not by raw response bytes. Missing or
 disabled policies prevent their dependent definitions from being served. Definition deletion and
 policy restriction must change the effective binding revision. Namespace-scoped
-permissions are limited to reading these resources (no status updates). The controller must not gain Secret, pod, Job, or cloud privileges.
+permissions are limited to listing these resources (no status updates); the
+chart (`catalog.enabled`) and `deploy/api-catalog` give only the API container a
+projected, short-lived token for it. The controller must not gain Secret, pod, Job, or cloud privileges.
 
 This catalog controller is separate from isolated execution and Job management.
 Automatic Job selection requires an operator-declared execution profile,

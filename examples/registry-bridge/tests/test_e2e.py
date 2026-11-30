@@ -311,8 +311,8 @@ class EndToEndTest(unittest.TestCase):
                 "runtime_proof": {
                     "mode": "static",
                     "identities": [
-                        {"token_env": "E2E_OWNER_TOKEN", "tenant_id": "default", "actor_id": OWNER, "groups": ["support"]},
-                        {"token_env": "E2E_OTHER_TOKEN", "tenant_id": "default", "actor_id": OTHER, "groups": []},
+                        {"token_env": "E2E_OWNER_TOKEN", "tenant_id": "default", "actor_id": OWNER, "chat_session_id": "chat-1", "groups": ["support"]},
+                        {"token_env": "E2E_OTHER_TOKEN", "tenant_id": "default", "actor_id": OTHER, "chat_session_id": "chat-1", "groups": []},
                     ],
                 },
                 "aws": {"region": "us-east-1", "endpoint_url": cls.endpoint},

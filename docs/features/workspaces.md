@@ -56,7 +56,11 @@ UID and resourceVersion preconditions on deletion. A renewal or changed pod
 cancels that reclaim attempt. An explicit API rejection of pod creation (4xx)
 releases the user slot; an uncertain response keeps it until the lifetime
 expires. No command is replayed after a lost response. A stream failure discards the session; a remote side effect still
-requires target reconciliation.
+requires target reconciliation. A pod that ended on its own (evicted, out of
+memory) is discarded the same way: the call fails with `workspace session
+expired`, its slot is freed and the next call starts a new pod (with
+`durable`, restored from the last snapshot; the ended pod is not archived).
+A new pod always takes a fresh slot Lease, never one left by an earlier pod.
 
 Each command has its own deadline, at most the skill's 120-second ceiling;
 longer work (a clone, an install, a report) runs as a background command (see
@@ -170,10 +174,20 @@ runtime to reach the controller Service in the network policy.
 a tool that is not a workspace skill, every route returns `403 forbidden`.
 `tool_id` and `version` name the bound workspace tool, as in an execution; the
 transfer reaches the same pod as that chat's commands and waits for its
-command lock. Authorization is the execution path: current binding and version,
-feature flags, the user's fair share, and the effect policy, which receives
-`{"operation":"upload|replace|download|list","path":...}` as arguments. A write-effect
-workspace tool therefore needs a policy decision for transfers too.
+command lock. Every transfer checks the current binding, tool version, feature
+flags, the effect policy and the configured dispatch guard, as an execution
+does. They receive the tool's declared effect and, as arguments,
+`{"operation":"upload|replace|download|list","path":...}` plus `size_bytes` for
+uploads, so a policy or guard can treat uploads differently from downloads.
+Upload and replacement count as writes for audit: with `audit_required`
+(including `audit_required_for: "write"`), the server reserves audit capacity
+before the transfer and refuses it when the audit queue is full.
+
+An upload may send `X-Workspace-Content-SHA256` with the lowercase SHA-256 of
+the content. The policy and guard then also receive it as `content_sha256`,
+and the server verifies the content before the workspace commits the file; a
+mismatch stores nothing. A guard that must approve the exact bytes can deny
+uploads without `content_sha256`.
 
 Bytes are raw. They are not re-encoded, not placed in a tool result or the
 model context, and not changed by result redaction, so binary documents
@@ -273,7 +287,8 @@ Storage failures never block a call: a failed save still reclaims the pod (the
 next session gets the previous snapshot, if any), and a failed restore leaves
 the workspace empty or without a handoff copy. The restore result is recorded
 on the pod before the first command runs; if it cannot be recorded, the call
-fails and the next call restores again. A pod whose restore failed keeps
+fails and the next call restores again (files the first attempt restored
+completely are kept, so the retry does not count as a failed restore). A pod whose restore failed keeps
 serving, but its reclaim does not save, so the last good snapshot is never
 replaced by an empty or partial workspace. Pods created before this record
 existed keep saving as before.

@@ -37,7 +37,7 @@ func (c *Core) resultStreamer(target string) (ResultStreamer, bool) {
 // executeStreaming runs a call whose result may be streamed. The stream lives
 // at most until the call's deadline, under the same revocation check, and the
 // target's concurrency slot is held until its body is closed.
-func (c *Core) executeStreaming(ctx context.Context, s Subject, d Definition, args json.RawMessage, credential string, streamer ResultStreamer) (json.RawMessage, error) {
+func (c *Core) executeStreaming(ctx context.Context, s Subject, d Definition, args json.RawMessage, credential string, literals []string, streamer ResultStreamer) (json.RawMessage, error) {
 	started := time.Now()
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -77,14 +77,14 @@ func (c *Core) executeStreaming(ctx context.Context, s Subject, d Definition, ar
 		if e != nil {
 			return nil, staged(ctx, StageDownstream, downstreamFailure(DownstreamError("unavailable", "downstream connection failed")))
 		}
-		output, e := c.protectOrKeep(ctx, s, head, credential)
+		output, e := c.protectOrKeep(ctx, s, d, head, literals)
 		if e != nil {
 			return nil, staged(ctx, StageProtection, e)
 		}
 		return output, nil
 	}
-	ref, entry := c.large.open(s, DelegationSubjects(ctx), cancel)
-	go c.follow(ctx, watched, s, d, ref, entry, head, body, credential, started, func() { unwatch(); cancel(); c.large.endStream() })
+	ref, entry := c.large.open(s, DelegationSubjects(ctx), cancel, resultScope(d))
+	go c.follow(ctx, watched, s, d, ref, entry, head, body, literals, started, func() { unwatch(); cancel(); c.large.endStream() })
 	select {
 	case <-entry.ready:
 	case <-ctx.Done():
@@ -121,13 +121,13 @@ func readHeadAll(body io.Reader, limit int) ([]byte, error) {
 
 // follow reads, validates and redacts the rest of a streamed result into its
 // entry. The entry ends complete, or failed with no content left readable.
-func (c *Core) follow(ctx, stream context.Context, s Subject, d Definition, ref string, entry *largeEntry, head []byte, body io.ReadCloser, credential string, started time.Time, done func()) {
+func (c *Core) follow(ctx, stream context.Context, s Subject, d Definition, ref string, entry *largeEntry, head []byte, body io.ReadCloser, literals []string, started time.Time, done func()) {
 	defer done()
 	defer func() { _ = body.Close() }()
 	pipe, feed := io.Pipe()
 	valid := make(chan bool, 1)
 	go func() { valid <- validJSONStream(pipe) }()
-	masker := &streamMasker{credential: credential, emit: func(text string) bool { return c.large.publish(ref, entry, text) }}
+	masker := newStreamMasker(literals, c.reveal(d), func(text string) bool { return c.large.publish(ref, entry, text) })
 	total, reason := 0, ""
 	chunk, final := head, false
 	buffer := make([]byte, resultStreamReadBytes)
@@ -226,12 +226,17 @@ func validJSONStream(r io.Reader) bool {
 // result. Raw bytes are kept only from the first unpublished one.
 type streamMasker struct {
 	structural protection.StructuralMasker
-	credential string
+	literals   []string
+	reveal     protection.Reveal
 	emit       func(string) bool
 	raw        []byte
 	base       int // absolute offset of raw[0]
 	start      int // absolute start of the next window
 	cursor     int // absolute end of the published text
+}
+
+func newStreamMasker(literals []string, reveal protection.Reveal, emit func(string) bool) *streamMasker {
+	return &streamMasker{structural: protection.StructuralMasker{Reveal: reveal}, literals: literals, reveal: reveal, emit: emit}
 }
 
 func (m *streamMasker) feed(data []byte, final bool) bool {
@@ -243,7 +248,7 @@ func (m *streamMasker) feed(data []byte, final bool) bool {
 		end := min(start+largeResultMaskChunkBytes, total)
 		next := end
 		var out []byte
-		for _, span := range protection.Spans(text(start, min(end+largeResultMaskOverlap, total)), []string{m.credential}) {
+		for _, span := range protection.SpansReveal(text(start, min(end+largeResultMaskOverlap, total)), m.literals, m.reveal) {
 			if start+span.Start >= end {
 				break
 			}
@@ -277,9 +282,9 @@ func (l *largeResults) endStream() { <-l.streams }
 
 // open stores an empty streamed entry that reserves the largest result size
 // against the quotas until it ends.
-func (l *largeResults) open(s Subject, ancestors []Subject, cancel func()) (string, *largeEntry) {
+func (l *largeResults) open(s Subject, ancestors []Subject, cancel func(), scope largeResultScope) (string, *largeEntry) {
 	ref := l.newRef()
-	entry := &largeEntry{subject: s, readers: append([]Subject{s}, ancestors...), size: l.options.MaxBytes, streaming: true, ready: make(chan struct{}), cancel: cancel}
+	entry := &largeEntry{scope: scope, subject: s, readers: append([]Subject{s}, ancestors...), size: l.options.MaxBytes, streaming: true, ready: make(chan struct{}), cancel: cancel}
 	l.insert(ref, entry)
 	return ref, entry
 }

@@ -262,8 +262,10 @@ func callHash(call orchestrator.Call) string {
 	return fmt.Sprintf("%x", sha256.Sum256(body))
 }
 
+// canonicalCall also refuses get_vault secret handles: they are single-use,
+// short-lived and bound to one dispatch, and must never be journaled.
 func canonicalCall(call orchestrator.Call) (orchestrator.Call, bool) {
-	if !orchestrator.ValidText(call.ToolID, orchestrator.MaxIdentifierBytes) || !orchestrator.ValidText(call.Version, orchestrator.MaxVersionBytes) {
+	if len(call.SecretHandles) > 0 || !orchestrator.ValidText(call.ToolID, orchestrator.MaxIdentifierBytes) || !orchestrator.ValidText(call.Version, orchestrator.MaxVersionBytes) {
 		return call, false
 	}
 	value, e := jsonlimit.Decode(call.Arguments, jsonlimit.Limits{Bytes: orchestrator.MaxArgumentBytes, Depth: 32, Nodes: 4096, Collection: 512, NumberBytes: 128, Exponent: 1024})

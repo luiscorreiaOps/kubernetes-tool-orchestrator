@@ -2,7 +2,6 @@ package protection
 
 import (
 	"encoding/json"
-	"strings"
 )
 
 // StructuralMasker removes sensitive JSON values before text is published.
@@ -10,6 +9,8 @@ import (
 // validates the JSON document and bounds its total bytes. Keys are buffered
 // only up to 256 bytes; sensitive values are discarded as they arrive.
 type StructuralMasker struct {
+	// Reveal leaves these personal-data categories unmasked.
+	Reveal               Reveal
 	stack                []maskFrame
 	quoted, escaped, key bool
 	token                []byte
@@ -17,28 +18,39 @@ type StructuralMasker struct {
 	// hidden string and -2 for a hidden primitive. Zero means visible.
 	suppressed  int
 	keyOverflow bool
+	// str handles the visible string value being read: one holding a JSON
+	// document is masked by a nested masker, as the inline path does.
+	str   *nestedString
+	depth int
 }
 
 type maskFrame struct{ object, key, value, sensitive bool }
-
-func sensitiveKey(key string) bool {
-	return sensitive[strings.ToLower(strings.ReplaceAll(key, "-", "_"))]
-}
 
 // Feed returns only bytes safe to hand to the text-pattern masker. A key or
 // sensitive value split between calls retains its state across those calls.
 func (m *StructuralMasker) Feed(data []byte, final bool) []byte {
 	out := make([]byte, 0, len(data))
 	for _, b := range data {
+		if m.quoted && m.str != nil {
+			if !m.escaped && b == '"' {
+				out = m.str.finish(out)
+				out = append(out, b)
+				m.str, m.quoted = nil, false
+				continue
+			}
+			m.escaped = !m.escaped && b == '\\'
+			out = m.str.feed(b, out)
+			continue
+		}
 		if m.quoted {
+			// Visible values are handled by m.str above; a hidden string is
+			// dropped here and only a key is buffered.
 			if m.key {
 				if len(m.token) < 256 {
 					m.token = append(m.token, b)
 				} else {
 					m.keyOverflow = true
 				}
-			} else if m.suppressed == 0 {
-				out = append(out, b)
 			}
 			if m.escaped {
 				m.escaped = false
@@ -60,7 +72,7 @@ func (m *StructuralMasker) Feed(data []byte, final bool) []byte {
 					out = append(out, m.token...)
 				}
 				frame := &m.stack[len(m.stack)-1]
-				frame.sensitive = sensitiveKey(name)
+				frame.sensitive = hiddenKey(name, m.Reveal)
 				m.token = nil
 				m.keyOverflow = false
 				m.key = false
@@ -100,6 +112,7 @@ func (m *StructuralMasker) Feed(data []byte, final bool) []byte {
 				m.token = append(m.token, b)
 			} else if m.suppressed == 0 {
 				out = append(out, b)
+				m.str = &nestedString{reveal: m.Reveal, depth: m.depth + 1}
 			}
 		case '{', '[':
 			if m.suppressed == 0 {
@@ -141,6 +154,10 @@ func (m *StructuralMasker) Feed(data []byte, final bool) []byte {
 		}
 	}
 	if final {
+		if m.str != nil {
+			out = m.str.finish(out)
+			m.str = nil
+		}
 		m.token = nil
 	}
 	return out

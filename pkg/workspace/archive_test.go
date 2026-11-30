@@ -181,3 +181,71 @@ func TestSnapshotProgramModes(t *testing.T) {
 		}
 	}
 }
+
+// A restore is retried when its result could not be recorded; files that an
+// earlier attempt extracted completely are kept, anything else still rejects.
+func TestExtractRetryKeepsIdenticalFilesOnly(t *testing.T) {
+	source, dir := openRoot(t)
+	big := strings.Repeat("0123456789", 7<<10)
+	for name, data := range map[string]string{"a.txt": "alpha", "out/big.bin": big, "empty": ""} {
+		_ = os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700)
+		_ = os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600)
+	}
+	var archive bytes.Buffer
+	if err := Archive(source, &archive, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	for _, readOnly := range []bool{false, true} {
+		target, restored := openRoot(t)
+		for attempt := range 2 {
+			if err := Extract(target, bytes.NewReader(archive.Bytes()), "copy", readOnly, 1<<20); err != nil {
+				t.Fatal("attempt", attempt, err)
+			}
+		}
+		if got, _ := os.ReadFile(filepath.Join(restored, "copy", "out", "big.bin")); string(got) != big {
+			t.Fatal("retried extraction changed a file")
+		}
+	}
+	for _, change := range []func(dir string){
+		func(dir string) { _ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alphA"), 0o600) },
+		func(dir string) { _ = os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha!"), 0o600) },
+		func(dir string) {
+			_ = os.Remove(filepath.Join(dir, "a.txt"))
+			_ = os.Symlink("out/big.bin", filepath.Join(dir, "a.txt"))
+		},
+		func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, "out", "big.bin"), []byte(big[:len(big)-1]+"x"), 0o600)
+		},
+	} {
+		target, restored := openRoot(t)
+		if err := Extract(target, bytes.NewReader(archive.Bytes()), "", false, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		change(restored)
+		if err := Extract(target, bytes.NewReader(archive.Bytes()), "", false, 1<<20); !errors.Is(err, errRejected) {
+			t.Fatal("existing different file accepted", err)
+		}
+	}
+	// The retried stream ends inside a file that already exists.
+	target, _ := openRoot(t)
+	if err := Extract(target, bytes.NewReader(archive.Bytes()), "", false, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	header := tarGz(t, &tar.Header{Typeflag: tar.TypeReg, Name: "a.txt", Mode: 0o600, Size: 5})
+	var truncated bytes.Buffer
+	gz := gzip.NewWriter(&truncated)
+	tw := tar.NewWriter(gz)
+	_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "out/big.bin", Mode: 0o600, Size: int64(len(big))})
+	_, _ = tw.Write([]byte(big[:100]))
+	_ = gz.Close()
+	if err := Extract(target, bytes.NewReader(truncated.Bytes()), "", false, 1<<20); err == nil {
+		t.Fatal("truncated archive accepted")
+	}
+	if err := Extract(target, bytes.NewReader(header), "", false, 1<<20); !errors.Is(err, errRejected) {
+		t.Fatal("different content accepted", err)
+	}
+	nested := tarGz(t, &tar.Header{Typeflag: tar.TypeReg, Name: "f", Size: 1}, &tar.Header{Typeflag: tar.TypeReg, Name: "f/x", Size: 1})
+	if err := Extract(target, bytes.NewReader(nested), "", false, 1<<20); !errors.Is(err, errRejected) {
+		t.Fatal("file under a file accepted", err)
+	}
+}

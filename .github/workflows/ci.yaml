@@ -5,6 +5,7 @@ on:
     branches: ["main"]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,12 +28,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -44,7 +45,7 @@ jobs:
         run: make vet
 
       - name: Lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
 
@@ -58,13 +59,13 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
 
       - name: Example tests (reference provider, registry bridge and agent runtimes, 100% line and branch coverage)
         run: |
-          python -m pip install --quiet -r examples/registry-bridge/requirements-aws.txt coverage==7.17.5
+          python -m pip install --quiet -r examples/registry-bridge/requirements-aws.txt -r examples/registry-bridge/requirements-azure.txt coverage==7.17.5
           cd examples/reference-provider
           python -I -m coverage run --branch --include=provider.py -m unittest discover -s . -p test_provider.py
           python -I -m coverage report -m --fail-under=100
@@ -99,23 +100,24 @@ jobs:
           ./gitleaks dir . --config .gitleaks.toml --redact --no-banner
           rm -f gitleaks "gitleaks_${version}_linux_x64.tar.gz" "gitleaks_${version}_checksums.txt"
 
-  docker:
-    name: Build and Push Docker
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: docker
     runs-on: ubuntu-latest
-    needs: test
     timeout-minutes: 30
+    environment: release
     permissions:
       contents: read
       id-token: write
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -124,28 +126,23 @@ jobs:
         run: make build
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Build images
-        run: |
-          docker buildx build --load -t kto:ci -f Dockerfile .
-          docker buildx build --load -t kto-session-runtime:ci -f deploy/session-runtime.Dockerfile .
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to Docker Hub
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        uses: docker/login-action@v4
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Install cosign
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        uses: sigstore/cosign-installer@v4.1.4
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Push KTO image
         id: push-kto
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        uses: docker/build-push-action@v7
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: Dockerfile
@@ -158,8 +155,8 @@ jobs:
 
       - name: Push session runtime image
         id: push-session-runtime
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        uses: docker/build-push-action@v7
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: deploy/session-runtime.Dockerfile
@@ -171,7 +168,7 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/kto-session-runtime:${{ github.sha }}
 
       - name: Sign image digests (cosign keyless)
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           REGISTRY_NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
           KTO_DIGEST: ${{ steps.push-kto.outputs.digest }}
@@ -181,7 +178,7 @@ jobs:
           cosign sign --yes "docker.io/${REGISTRY_NAMESPACE}/kto-session-runtime@${SESSION_RUNTIME_DIGEST}"
 
       - name: Publish Helm chart (OCI, when Chart.yaml's version is new)
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           REGISTRY_NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
           REGISTRY_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -189,3 +186,35 @@ jobs:
         run: |
           version="$(sed -n 's/^version: //p' charts/kubernetes-tool-orchestrator/Chart.yaml)"
           scripts/helm-publish.sh "${version}" "${GITHUB_SHA}" "${KTO_DIGEST}" --if-absent
+
+  docker:
+    name: Build Docker
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build static binaries
+        run: make build
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build images
+        run: |
+          docker buildx build --load -t kto:ci -f Dockerfile .
+          docker buildx build --load -t kto-session-runtime:ci -f deploy/session-runtime.Dockerfile .
