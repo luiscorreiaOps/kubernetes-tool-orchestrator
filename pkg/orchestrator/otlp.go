@@ -28,6 +28,10 @@ type OTLPConfig struct {
 	// read on every export so rotation applies without a restart.
 	HeadersFile string `json:"headers_file,omitempty"`
 	AllowHTTP   bool   `json:"allow_http,omitempty"`
+	// EndpointHostEnv names an environment variable whose value replaces the
+	// endpoint's host at startup, for an agent on the pod's node (for example
+	// DD_AGENT_HOST set from status.hostIP).
+	EndpointHostEnv string `json:"endpoint_host_env,omitempty"`
 	// Environment is the service environment, exported as the resource
 	// attribute deployment.environment.name; set from the service config.
 	Environment string `json:"-"`

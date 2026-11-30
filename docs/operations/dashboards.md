@@ -54,12 +54,25 @@ What each source carries:
 2. **Values.** Merge
    [`values-datadog.yaml`](../../deploy/observability/datadog/values-datadog.yaml)
    into your release (`helm upgrade … -f values.yaml -f values-datadog.yaml`)
-   after replacing `<env>` and `<namespace>`. It sets unified service tagging
-   (`env`, `service`, `version`), the OpenMetrics check on the API and the
-   GetSchedule coordinator (`namespace: kto`, `raw_metric_prefix:
-   tool_orchestrator_`, histograms as distributions), log collection, OTLP
-   traces to the Agent, and the NetworkPolicy rules between KTO and the Agent.
-   Enable the Agent's OTLP HTTP receiver (port 4318) and log collection.
+   after replacing `<env>`, `<version>`, `<namespace>`, `<datadog-namespace>`
+   (where the Agent runs, for example `datadog-operator`) and `<node-cidr>`
+   (the nodes' address range). It sets:
+   - unified service tagging (`env`, `service`, `version`);
+   - the OpenMetrics check on the API and the GetSchedule coordinator
+     (`namespace: kto`, `raw_metric_prefix: tool_orchestrator_`, histograms as
+     distributions, the Pulse resource kind shared as a tag);
+   - log collection; every audit line has a `level` (`INFO`, `WARN`, `ERROR`),
+     so Agent filters that keep only leveled lines keep them, and
+     `datadog_logs` adds `dd.service`, `dd.env`, `dd.version`, `dd.trace_id`
+     and `dd.span_id` to link logs and traces;
+   - OTLP traces to the Agent on the pod's node: `DD_AGENT_HOST` comes from
+     `status.hostIP` and `otlp.endpoint_host_env` puts it in the endpoint;
+   - the NetworkPolicy rules between KTO and the Agent.
+
+   Enable the Agent's OTLP HTTP receiver (port 4318) and log collection. The
+   node Agent must run on the nodes that host KTO: a node Agent does not run
+   on AWS Fargate, so schedule KTO on EC2 nodes or add the Fargate sidecar
+   Agent.
 3. **Log facets.** Create facets for `@component`, `@outcome`,
    `@error_reason`, `@tool_id`, `@agent_id`, `@environment`, `@schedule_id`
    and `@resource`.

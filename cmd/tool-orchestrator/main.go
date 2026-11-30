@@ -20,8 +20,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -154,7 +156,7 @@ func build(c orchestrator.ServiceConfig) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	audit, _ := orchestrator.NewAuditQueue(256, auditSink(auditOutput(), exporter, c.Environment))
+	audit, _ := orchestrator.NewAuditQueue(256, auditSink(auditOutput(), exporter, c.Environment, c.DatadogLogs))
 	registry, catalogBackground, catalogReady, e := configuredRegistry(c.Registry, audit)
 	if e != nil {
 		return nil, e
@@ -295,9 +297,29 @@ func configuredSecrets(c orchestrator.ServiceConfig, executor orchestrator.Execu
 
 // auditSink writes each audit event as one JSON line and, when configured,
 // hands it to the span exporter (which never blocks).
-func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter, environment string) orchestrator.ObserverFunc {
+var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
+
+// otlpEndpoint puts the host named by endpoint_host_env (for example the node
+// IP of a Datadog Agent) into the endpoint, keeping scheme, port and path.
+func otlpEndpoint(config orchestrator.OTLPConfig) (string, error) {
+	if config.EndpointHostEnv == "" {
+		return config.Endpoint, nil
+	}
+	host := os.Getenv(config.EndpointHostEnv)
+	u, e := url.Parse(config.Endpoint)
+	if !envName.MatchString(config.EndpointHostEnv) || host == "" || strings.ContainsAny(host, "/@:?#[] ") || e != nil {
+		return "", fmt.Errorf("otlp.endpoint_host_env must name a set environment variable holding a host name or IPv4 address")
+	}
+	if port := u.Port(); port != "" {
+		host = net.JoinHostPort(host, port)
+	}
+	u.Host = host
+	return u.String(), nil
+}
+
+func auditSink(output io.Writer, exporter *orchestrator.OTLPExporter, environment string, datadog *orchestrator.DatadogLogsConfig) orchestrator.ObserverFunc {
 	return func(event orchestrator.Event) {
-		event.Environment = environment
+		event = orchestrator.FormatAuditEvent(event, environment, datadog)
 		_ = json.NewEncoder(output).Encode(event)
 		if exporter != nil {
 			exporter.Observe(event)
@@ -316,6 +338,9 @@ func configuredOTLP(c orchestrator.ServiceConfig) (*orchestrator.OTLPExporter, e
 	}
 	config := *c.OTLP
 	config.Environment = c.Environment
+	if config.Endpoint, e = otlpEndpoint(config); e != nil {
+		return nil, e
+	}
 	return orchestrator.NewOTLPExporter(config, client)
 }
 

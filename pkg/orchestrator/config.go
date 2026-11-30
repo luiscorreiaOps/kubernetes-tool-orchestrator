@@ -25,6 +25,8 @@ type ServiceConfig struct {
 	BatchEventsEnabled bool            `json:"batch_events_enabled,omitempty"`
 	// OTLP exports execution spans to an OpenTelemetry endpoint.
 	OTLP *OTLPConfig `json:"otlp,omitempty"`
+	// DatadogLogs adds dd.* correlation fields to audit log lines (opt-in).
+	DatadogLogs *DatadogLogsConfig `json:"datadog_logs,omitempty"`
 	// RevocationCheckSeconds rechecks running executions and cancels revoked ones (0 disables).
 	RevocationCheckSeconds int `json:"revocation_check_seconds,omitempty"`
 	// SessionBudget caps model usage reported per chat.
