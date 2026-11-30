@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -43,6 +44,8 @@ type workspaceFixture struct {
 	frames       [][]byte
 	pause        chan struct{}
 	pauseStarted chan struct{}
+	// fail, when set, may answer an API request with a status instead.
+	fail func(method, path string, body []byte) int
 }
 
 func newWorkspaceFixture(t *testing.T, secure ...bool) *workspaceFixture {
@@ -120,6 +123,14 @@ func newWorkspaceFixture(t *testing.T, secure ...bool) *workspaceFixture {
 		defer f.mu.Unlock()
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 		path := r.URL.Path
+		if f.fail != nil {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if status := f.fail(r.Method, path, body); status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+		}
 		switch r.Method {
 		case "POST":
 			var object map[string]any
@@ -639,5 +650,265 @@ func TestWorkspaceCreationFailures(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), test.message) {
 			t.Fatal(test.name, err)
 		}
+	}
+}
+
+func workspaceSlotPath(index int) string {
+	return "/apis/coordination.k8s.io/v1/namespaces/tool-orchestrator-workspaces/leases/workspace-slot-" + sessionOwner(testSubject) + "-" + strconv.Itoa(index)
+}
+
+func (f *workspaceFixture) pods() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var pods []map[string]any
+	for path, object := range f.objects {
+		if strings.Contains(path, "/pods/") {
+			pods = append(pods, object)
+		}
+	}
+	return pods
+}
+
+func objectAnnotations(object map[string]any) map[string]any {
+	return object["metadata"].(map[string]any)["annotations"].(map[string]any)
+}
+
+// A slot Lease that outlived its pod (a discarded session, or a reclaim whose
+// Lease cleanup failed) must not be reused with its old expiry: the reconciler
+// would free the slot while the new pod runs, and the user could exceed
+// max_pods_per_user.
+func TestWorkspaceRecreatedPodRenewsAStaleSlotLease(t *testing.T) {
+	for _, stale := range []struct {
+		name  string
+		leave func(*testing.T, *workspaceFixture, func(orchestrator.Subject) error, orchestrator.Subject)
+	}{
+		{"stream failure", func(t *testing.T, f *workspaceFixture, run func(orchestrator.Subject) error, chat orchestrator.Subject) {
+			f.cli.WorkspaceCommand = func(context.Context, string, []byte) ([]byte, error) { return nil, errors.New("disconnected") }
+			if run(chat) == nil {
+				t.Fatal("lost response accepted")
+			}
+			f.cli.WorkspaceCommand = nil
+		}},
+		{"reclaim lease cleanup failure", func(t *testing.T, f *workspaceFixture, _ func(orchestrator.Subject) error, _ orchestrator.Subject) {
+			for _, pod := range f.pods() {
+				f.mu.Lock()
+				objectAnnotations(pod)[workspaceIdle] = "0"
+				f.mu.Unlock()
+			}
+			f.fail = func(method, path string, _ []byte) int {
+				if method == "DELETE" && path == workspaceSlotPath(0) {
+					return 503
+				}
+				return 0
+			}
+			if _, err := f.cli.ReconcileOnce(t.Context()); err == nil {
+				t.Fatal("slot cleanup failure not reported")
+			}
+			f.fail = nil
+		}},
+	} {
+		t.Run(stale.name, func(t *testing.T) {
+			f := newWorkspaceFixture(t)
+			if err := normalizeCLIConfig(&f.cli.Config); err != nil {
+				t.Fatal(err)
+			}
+			chatA, chatB, chatC := testSubject, testSubject, testSubject
+			chatA.SessionID, chatB.SessionID, chatC.SessionID = "chat-a", "chat-b", "chat-c"
+			run := func(s orchestrator.Subject) error {
+				_, err := f.cli.Execute(t.Context(), s, workspaceDefinition(), json.RawMessage(`{"argv":["/bin/sh","-c","true"]}`), "")
+				return err
+			}
+			if err := run(chatA); err != nil {
+				t.Fatal(err)
+			}
+			stale.leave(t, f, run, chatA)
+			if len(f.pods()) != 0 {
+				t.Fatal("pod retained")
+			}
+			// The leftover Lease expires with the old pod, well before a new one.
+			f.mu.Lock()
+			lease, ok := f.objects[workspaceSlotPath(0)]
+			if !ok {
+				f.mu.Unlock()
+				t.Fatal("stale slot lease missing from the scenario")
+			}
+			objectAnnotations(lease)[workspaceExpires] = strconv.FormatInt(time.Now().Add(300*time.Millisecond).UnixMilli(), 10)
+			f.mu.Unlock()
+			if err := run(chatA); err != nil {
+				t.Fatal(err)
+			}
+			pods := f.pods()
+			f.mu.Lock()
+			podExpires, _ := strconv.ParseInt(objectAnnotations(pods[0])[workspaceExpires].(string), 10, 64)
+			leaseExpires, _ := strconv.ParseInt(objectAnnotations(f.objects[workspaceSlotPath(0)])[workspaceExpires].(string), 10, 64)
+			f.mu.Unlock()
+			if leaseExpires < podExpires {
+				t.Fatal("slot lease expires before the pod that holds it", leaseExpires, podExpires)
+			}
+			time.Sleep(400 * time.Millisecond)
+			if _, err := f.cli.ReconcileOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(chatB); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(chatC); err == nil || len(f.pods()) != 2 {
+				t.Fatal("user exceeded max_pods_per_user", len(f.pods()), err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceSlotReplacementFailures(t *testing.T) {
+	existing := `{"metadata":{"name":"workspace-slot-x","uid":"old","resourceVersion":"7"},"spec":{"holderIdentity":"key"}}`
+	for _, test := range []struct {
+		name         string
+		remove       int
+		create       int
+		createFailed bool
+		code         string
+	}{
+		{"stale lease cannot be deleted", 503, 201, false, "unavailable"},
+		{"slot taken after the delete", 200, 409, false, "overloaded"},
+		{"recreate interrupted", 404, 201, true, "unavailable"},
+	} {
+		posts, deleted := 0, ""
+		k := fakeCLI(func(r *http.Request) (int, string, error) {
+			switch r.Method {
+			case "POST":
+				if posts++; posts == 1 {
+					return 409, `{}`, nil
+				}
+				if test.createFailed {
+					return 0, "", errors.New("offline")
+				}
+				return test.create, `{}`, nil
+			case "GET":
+				return 200, existing, nil
+			default:
+				body, _ := io.ReadAll(r.Body)
+				deleted = string(body)
+				return test.remove, `{}`, nil
+			}
+		})
+		k.Config = workspaceConfig()
+		_, err := k.workspaceLease(t.Context(), "workspace-slot-x", "key", "workspace-key", 60)
+		if orchestrator.Code(err) != test.code {
+			t.Fatal(test.name, err)
+		}
+		if !strings.Contains(deleted, `"uid":"old"`) || !strings.Contains(deleted, `"resourceVersion":"7"`) {
+			t.Fatal(test.name, "stale lease deleted without preconditions", deleted)
+		}
+	}
+}
+
+// A reclaim that deleted the pod frees its slot; when a newer pod of the chat
+// already replaced the Lease (UID conflict), that Lease is kept.
+func TestWorkspaceReclaimKeepsAReplacedSlot(t *testing.T) {
+	f := newWorkspaceFixture(t)
+	if _, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	for path, object := range f.objects {
+		if strings.Contains(path, "/pods/") {
+			objectAnnotations(object)[workspaceIdle] = "0"
+		}
+	}
+	f.objects[workspaceSlotPath(0)]["metadata"].(map[string]any)["uid"] = "replaced"
+	f.mu.Unlock()
+	if count, err := f.cli.ReconcileOnce(t.Context()); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	f.mu.Lock()
+	_, kept := f.objects[workspaceSlotPath(0)]
+	f.mu.Unlock()
+	if !kept {
+		t.Fatal("replaced slot lease removed")
+	}
+}
+
+func setWorkspacePhase(f *workspaceFixture, phase string) {
+	for _, pod := range f.pods() {
+		f.mu.Lock()
+		pod["status"] = map[string]any{"phase": phase}
+		f.mu.Unlock()
+	}
+}
+
+// An evicted or completed pod used to fail every call until the idle deadline.
+// It is now discarded like a failed stream, with its slot, so the chat's next
+// call starts a fresh pod.
+func TestWorkspaceEndedPodIsDiscarded(t *testing.T) {
+	for _, phase := range []string{"Failed", "Succeeded"} {
+		f := newWorkspaceFixture(t)
+		run := func() error {
+			_, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}})
+			return err
+		}
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
+		setWorkspacePhase(f, phase)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "workspace session expired") {
+			t.Fatal(phase, err)
+		}
+		f.mu.Lock()
+		_, slotKept := f.objects[workspaceSlotPath(0)]
+		f.mu.Unlock()
+		if len(f.pods()) != 0 || slotKept {
+			t.Fatal(phase, "ended pod or its slot retained")
+		}
+		if err := run(); err != nil {
+			t.Fatal(phase, "chat stayed wedged", err)
+		}
+		var metrics bytes.Buffer
+		f.cli.WriteMetrics(&metrics)
+		if !strings.Contains(metrics.String(), `event="discarded"} 1`) || !strings.Contains(metrics.String(), `event="created"} 2`) || !strings.Contains(metrics.String(), "cleanup_failures_total 0") {
+			t.Fatal(metrics.String())
+		}
+	}
+}
+
+func TestWorkspaceEndedPodCleanupFailures(t *testing.T) {
+	// The delete is refused: the pod stays (no slot freed) and the call fails.
+	f := newWorkspaceFixture(t)
+	if _, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	setWorkspacePhase(f, "Failed")
+	f.fail = func(method, path string, _ []byte) int {
+		if method == "DELETE" && strings.Contains(path, "/pods/") {
+			return 503
+		}
+		return 0
+	}
+	if _, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}}); err == nil {
+		t.Fatal("ended pod served")
+	}
+	f.mu.Lock()
+	_, slotKept := f.objects[workspaceSlotPath(0)]
+	f.mu.Unlock()
+	if len(f.pods()) != 1 || !slotKept {
+		t.Fatal("slot freed although the pod was not deleted")
+	}
+	// The pod is deleted but its slot identity is unusable: counted, and the
+	// next creation replaces the Lease.
+	f.fail = nil
+	for _, pod := range f.pods() {
+		f.mu.Lock()
+		objectAnnotations(pod)[workspaceSlotUID] = ""
+		f.mu.Unlock()
+	}
+	if _, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}}); err == nil {
+		t.Fatal("ended pod served")
+	}
+	if _, err := executeWorkspaceRequest(t, f.cli, workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	var metrics bytes.Buffer
+	f.cli.WriteMetrics(&metrics)
+	if !strings.Contains(metrics.String(), "cleanup_failures_total 2") {
+		t.Fatal(metrics.String())
 	}
 }
