@@ -242,3 +242,39 @@ func FuzzRedeemRejectsForgedHandles(f *testing.F) {
 		}
 	})
 }
+
+func TestHandlesNameTheirOwnerReplica(t *testing.T) {
+	s, key := testSealer(t, 64)
+	s.owner = "10.0.0.5:8443"
+	g := sealed(t, s, binding(), time.Minute)
+	if orchestrator.SecretHandleOwner(g.Handle) != s.owner {
+		t.Fatal("owner not named", g.Handle)
+	}
+	encoded := strings.TrimPrefix(g.Handle, "kvh_")
+	_, body, _ := strings.Cut(encoded, ".")
+	// Another replica, even with the same key, refuses it without opening it.
+	other := newSealer(key, 64)
+	other.owner = "10.0.0.6:8443"
+	if _, e := other.redeem(g.Handle, binding()); secretErrorReason(e) != "instance_mismatch" {
+		t.Fatal(e)
+	}
+	// The owner is bound: renaming it to the redeeming replica fails to open.
+	renamed := "kvh_" + base64.RawURLEncoding.EncodeToString([]byte(other.owner)) + "." + body
+	if _, e := other.redeem(renamed, binding()); secretErrorReason(e) != "handle_invalid" {
+		t.Fatal(e)
+	}
+	// Dropping the owner or corrupting it is invalid.
+	for _, bad := range []string{"kvh_" + body, "kvh_!!." + body} {
+		if _, e := s.redeem(bad, binding()); secretErrorReason(e) != "handle_invalid" {
+			t.Fatal(bad, e)
+		}
+	}
+	if claim, e := s.redeem(g.Handle, binding()); e != nil || claim.Alias != "billing" {
+		t.Fatal(claim, e)
+	}
+	// A replica without peers never opens a handle that names an owner.
+	plain := newSealer(key, 64)
+	if _, e := plain.redeem(g.Handle, binding()); secretErrorReason(e) != "instance_mismatch" {
+		t.Fatal(e)
+	}
+}
