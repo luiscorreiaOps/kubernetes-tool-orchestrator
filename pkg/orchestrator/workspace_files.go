@@ -124,8 +124,13 @@ func (v *verifiedUpload) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// uploadDigest returns the optional X-Workspace-Content-SHA256 of an upload;
+// an empty string when the client did not send one.
 func uploadDigest(r *http.Request) (string, error) {
 	values := r.Header.Values("X-Workspace-Content-SHA256")
+	if len(values) == 0 {
+		return "", nil
+	}
 	if len(values) != 1 {
 		return "", fail(codeInvalidArguments, "valid X-Workspace-Content-SHA256 required")
 	}
@@ -194,17 +199,22 @@ func (s *Server) workspaceFiles(w http.ResponseWriter, r *http.Request, subject 
 			return
 		}
 		args["size_bytes"] = r.ContentLength
-		if s.Core.options.DispatchGuard != nil {
-			digest, e = uploadDigest(r)
-			if e != nil {
-				respondError(w, e)
-				return
-			}
+		// A digest, when sent, binds the approval to the exact content and is
+		// verified before the file is committed. A dispatch guard that requires
+		// one denies writes without content_sha256.
+		digest, e = uploadDigest(r)
+		if e != nil {
+			respondError(w, e)
+			return
+		}
+		if digest != "" {
 			args["content_sha256"] = digest
 		}
 	}
 	arguments, _ := json.Marshal(args)
-	d.Effect = effect
+	// The policy sees the tool's declared effect, as in an execution: a
+	// workspace skill's commands can already write in its own workspace. The
+	// operation itself is in the arguments for policies that distinguish it.
 	if e = s.Core.authorizeEffect(ctx, subject, d, arguments); e != nil {
 		respondError(w, e)
 		return

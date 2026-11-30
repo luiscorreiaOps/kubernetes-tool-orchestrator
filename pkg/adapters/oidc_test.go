@@ -165,7 +165,7 @@ func (f *oidcFixture) fetches() int {
 
 func (f *oidcFixture) claims() map[string]any {
 	unix := f.now.Unix()
-	return map[string]any{"iss": testIssuer, "aud": testAudience, "sub": "user-1", "sid": "login-session", "chat_session_id": "chat-1", "email": "user@example.test", "tenant_id": "tenant-claim", "groups": []string{"kto-users", "other"}, "exp": unix + 300, "iat": unix, "nbf": unix}
+	return map[string]any{"iss": testIssuer, "aud": testAudience, "sub": "user-1", "sid": "login-session", "email": "user@example.test", "tenant_id": "tenant-claim", "groups": []string{"kto-users", "other"}, "exp": unix + 300, "iat": unix, "nbf": unix}
 }
 
 func (f *oidcFixture) token(alg, kid string, claims map[string]any) string {
@@ -410,5 +410,17 @@ func TestOIDCBindsChatToSignedClaim(t *testing.T) {
 	claims["context.chat"] = nil
 	if _, err := f.auth.Authenticate(t.Context(), oidcRequest("Bearer "+f.token("RS256", testRSAKid, claims))); !errors.Is(err, errOIDCContextHeader) {
 		t.Fatal("accepted an invalid signed chat claim", err)
+	}
+}
+
+// Without chat_session_claim the chat comes from the header (the default, for
+// issuers that cannot put a chat in the token), so such tokens keep working.
+func TestOIDCChatClaimIsOptIn(t *testing.T) {
+	f := newOIDCFixture(t, nil)
+	request := oidcRequest("Bearer " + f.token("RS256", testRSAKid, f.claims()))
+	request.Header.Set(oidcSessionHeader, "any-chat")
+	subject, err := f.auth.Authenticate(t.Context(), request)
+	if err != nil || subject.SessionID != "any-chat" {
+		t.Fatal(subject, err)
 	}
 }

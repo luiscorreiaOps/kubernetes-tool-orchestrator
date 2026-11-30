@@ -431,10 +431,13 @@ kind through both options, denial of a private tool to another user, and
 
 - Private network only: a ClusterIP Service and a NetworkPolicy that admits
   only KTO pods. Use TLS or a mesh with mTLS when traffic leaves the node.
-- OIDC runtime tokens must carry a signed chat ID in `chat_session_id` or the
-  configured `runtime_proof.chat_session_claim`. The bridge compares that
-  claim with the requested chat. A service token alone never authorizes a
-  user action. Static test identities specify their chat with `chat_session_id`.
+- Every user request is checked against the verified bearer (`oidc` mode); a
+  service token alone never authorizes a user action. When the identity
+  provider can put the chat in the access token, set
+  `runtime_proof.chat_session_claim`: the bridge then requires that claim and
+  compares it with the requested chat. Without it, the requested chat is used,
+  scoped to the verified actor. Static test identities may pin a chat with
+  `chat_session_id`.
 - Logs contain method, path, status, duration, and quarantine reasons; never
   tokens, arguments, or results.
 - Bounded: 256 KiB request bodies (320 KiB for `/execute`), 10-second socket

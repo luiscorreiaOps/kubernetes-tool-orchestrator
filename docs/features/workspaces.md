@@ -170,18 +170,20 @@ runtime to reach the controller Service in the network policy.
 a tool that is not a workspace skill, every route returns `403 forbidden`.
 `tool_id` and `version` name the bound workspace tool, as in an execution; the
 transfer reaches the same pod as that chat's commands and waits for its
-command lock. Upload and replacement are write operations and require a
-policy decision. Download and listing are read operations. Every transfer
-checks the current binding, tool version, feature flags and configured
-dispatch guard. When audit capacity is required, the server reserves it
-before transfer. Policy receives the operation and path, plus the declared
-size in bytes for writes.
+command lock. Every transfer checks the current binding, tool version, feature
+flags, the effect policy and the configured dispatch guard, as an execution
+does. They receive the tool's declared effect and, as arguments,
+`{"operation":"upload|replace|download|list","path":...}` plus `size_bytes` for
+uploads, so a policy or guard can treat uploads differently from downloads.
+Upload and replacement count as writes for audit: with `audit_required`
+(including `audit_required_for: "write"`), the server reserves audit capacity
+before the transfer and refuses it when the audit queue is full.
 
-When a dispatch guard is configured, a write also requires the
-`X-Workspace-Content-SHA256` header with the lowercase SHA-256 of the
-upload. The guard receives the digest as `content_sha256` together with
-`operation`, `path` and `size_bytes`. The server verifies the content before
-the workspace can commit the complete file.
+An upload may send `X-Workspace-Content-SHA256` with the lowercase SHA-256 of
+the content. The policy and guard then also receive it as `content_sha256`,
+and the server verifies the content before the workspace commits the file; a
+mismatch stores nothing. A guard that must approve the exact bytes can deny
+uploads without `content_sha256`.
 
 Bytes are raw. They are not re-encoded, not placed in a tool result or the
 model context, and not changed by result redaction, so binary documents

@@ -133,7 +133,7 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_RELEASE_TOKEN }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Install cosign
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -181,7 +181,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           REGISTRY_NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
-          REGISTRY_TOKEN: ${{ secrets.DOCKERHUB_RELEASE_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           KTO_DIGEST: ${{ steps.push-kto.outputs.digest }}
         run: |
           version="$(sed -n 's/^version: //p' charts/kubernetes-tool-orchestrator/Chart.yaml)"

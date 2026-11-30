@@ -36,7 +36,7 @@ KTO does not automatically discover endpoints or use `azp` as an audience.
 | `tenant` | - | Static tenant for every caller. Recommended when the token has no tenant claim. |
 | `tenant_claim` | - | String claim name or dotted path holding the tenant. Set exactly one of `tenant` and `tenant_claim`. |
 | `actor_claim` | `sub` | String claim name or dotted path used as the actor. |
-| `chat_session_claim` | `chat_session_id` | Signed string claim that identifies the chat. It must equal `X-Chat-Session-ID`. |
+| `chat_session_claim` | - | Optional signed string claim (name or dotted path) that identifies the chat. When set, it must equal `X-Chat-Session-ID` and tokens without it are rejected. |
 | `algorithms` | `["RS256"]` | Allowlist from `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`. `none` and HMAC algorithms are never accepted. |
 | `required_groups` | none | Optional; every listed group must appear in the `groups_claim` array (up to 32 entries). |
 | `groups_claim` | `groups` | Claim name or dotted path checked by `required_groups`. |
@@ -53,11 +53,13 @@ KTO does not automatically discover endpoints or use `azp` as an audience.
 | `X-Chat-Session-ID` | session |
 
 Both context headers are required, at most 128 bytes, and free of control
-characters. The issuer or a trusted token exchange must verify the actor's
-access to the chat before issuing an access token that contains its chat ID.
-The chat claim can use a dotted path. The IdP login session is independent of
-the chat. The default configuration ignores `sid`.
-Tokens without a matching signed chat claim are rejected.
+characters. The IdP login session is independent of the chat: the token's
+`sid` claim is ignored. By default the chat comes from `X-Chat-Session-ID`,
+so a caller holding a valid token can choose among the actor's own chats;
+other actors' chats stay out of reach. When the issuer or a trusted token
+exchange can put the chat in the access token after checking the actor's
+access to it, set `chat_session_claim`: the header must then equal that
+signed claim, and tokens without it are rejected.
 
 ## Access control
 

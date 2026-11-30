@@ -284,7 +284,8 @@ class StaticProof:
     def __init__(self, config: dict):
         self.identities = []
         for item in config.get("identities", []):
-            if not all(valid_text(item.get(field)) for field in ("token_env", "tenant_id", "actor_id", "chat_session_id")):
+            chat = item.get("chat_session_id")
+            if not all(valid_text(item.get(field)) for field in ("token_env", "tenant_id", "actor_id")) or (chat is not None and not valid_text(chat)):
                 raise ValueError("invalid static identity")
             self.identities.append(item)
 
@@ -297,7 +298,7 @@ class StaticProof:
         if match is None:
             raise Denied(401, "runtime_proof_rejected")
         custom = match.get("custom_id", "")
-        return Identity(match["tenant_id"], match["actor_id"], claim_groups(match, ["groups"]), custom if valid_text(custom) else "", match["chat_session_id"])
+        return Identity(match["tenant_id"], match["actor_id"], claim_groups(match, ["groups"]), custom if valid_text(custom) else "", match.get("chat_session_id", ""))
 
 
 SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -326,8 +327,11 @@ class OIDCProof:
         self.actor_claim = config.get("actor_claim", "sub")
         self.group_claims = list(config.get("group_claims", ["groups"]))
         self.custom_id_claim = config.get("custom_id_claim") or ""
-        self.chat_session_claim = config.get("chat_session_claim", "chat_session_id")
-        if not valid_text(self.chat_session_claim, 64):
+        # Optional: when set, the token must carry the chat it may act in and
+        # requests are bound to it. Without it the requested chat is used,
+        # scoped to the verified actor.
+        self.chat_session_claim = config.get("chat_session_claim") or ""
+        if self.chat_session_claim and not valid_text(self.chat_session_claim, 64):
             raise ValueError("invalid chat_session_claim")
         self.leeway = int(config.get("leeway_seconds", 60))
         if not (self.jwks_url or self.jwks_file) or not (self.tenant_id or self.tenant_claim):
@@ -406,8 +410,10 @@ class OIDCProof:
             raise Denied(401, "runtime_proof_not_yet_valid")
         actor = claims.get(self.actor_claim)
         tenant = self.tenant_id or claims.get(self.tenant_claim)
-        chat = claims[self.chat_session_claim] if self.chat_session_claim in claims else get_path(claims, self.chat_session_claim)
-        if not valid_text(actor) or not valid_text(tenant) or not valid_text(chat):
+        chat = ""
+        if self.chat_session_claim:
+            chat = claims[self.chat_session_claim] if self.chat_session_claim in claims else get_path(claims, self.chat_session_claim)
+        if not valid_text(actor) or not valid_text(tenant) or (self.chat_session_claim and not valid_text(chat)):
             raise Denied(401, "runtime_proof_claims")
         custom = claims.get(self.custom_id_claim) if self.custom_id_claim else ""
         return Identity(tenant, actor, claim_groups(claims, self.group_claims), custom if valid_text(custom) else "", chat)
@@ -1229,7 +1235,7 @@ class Bridge:
             raise Denied(401, "runtime_proof_malformed")
         identity = self.proof.verify(header[len(BEARER):])
         for subject in subjects:
-            if (subject["tenant_id"], subject["actor_id"], subject["session_id"]) != (identity.tenant_id, identity.actor_id, identity.chat_session_id):
+            if (subject["tenant_id"], subject["actor_id"]) != (identity.tenant_id, identity.actor_id) or (identity.chat_session_id and subject["session_id"] != identity.chat_session_id):
                 raise Denied(403, "runtime_proof_subject_mismatch")
         self.identities.put((identity.tenant_id, identity.actor_id), identity)
         return identity
@@ -1806,7 +1812,7 @@ def identity(bridge: Bridge, body: dict, proof: str) -> dict:
     proven = bridge.proof.verify(proof[len(BEARER):])
     subject = subject_of({"tenant_id": proven.tenant_id, "actor_id": proven.actor_id, "agent_id": body.get("requested_agent_id"), "session_id": body.get("requested_session_id")})
     bridge.check_tenant(subject)
-    if subject["session_id"] != proven.chat_session_id:
+    if proven.chat_session_id and subject["session_id"] != proven.chat_session_id:
         raise Denied(403, "runtime_proof_subject_mismatch")
     bridge.agent(subject["agent_id"])  # the agent must exist (and be active when configured)
     bridge.identities.put((proven.tenant_id, proven.actor_id), proven)
