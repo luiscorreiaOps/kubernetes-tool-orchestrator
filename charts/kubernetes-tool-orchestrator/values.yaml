@@ -94,7 +94,9 @@ podDisruptionBudget:
 
 networkPolicy:
   # Each component gets a policy that denies everything except DNS (when
-  # `dns` is true) and the calls between this release's components. Add the
+  # `dns` is true) and the calls between this release's components, plus
+  # API-to-API traffic on 8080 when config.large_results.peer_service is set
+  # (always with existingConfigMap, which the chart cannot read). Add the
   # rest your environment needs: the runtime's ingress to the API, and egress
   # to identity/registry providers, targets, proxy and collector.
   enabled: true

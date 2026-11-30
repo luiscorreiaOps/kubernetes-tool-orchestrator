@@ -9,6 +9,8 @@ internet:
   enabled: true
   config:
     internet: {enabled: true, searxng_endpoint: "http://searxng.search.svc:8080"}
+config:
+  large_results: {peer_service: ci-kubernetes-tool-orchestrator-peers.default.svc.cluster.local}
 cli:
   enabled: true
   session:
