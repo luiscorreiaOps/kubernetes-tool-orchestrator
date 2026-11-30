@@ -433,3 +433,100 @@ func TestDurableS3UsesTheWorkloadIdentity(t *testing.T) {
 		t.Fatal("identity requests must not follow redirects", err)
 	}
 }
+
+func restoreStateOf(f *workspaceFixture) string {
+	pods := f.pods()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(pods) != 1 {
+		return ""
+	}
+	state, _ := objectAnnotations(pods[0])[workspaceRestoreState].(string)
+	return state
+}
+
+// A restore whose extraction succeeded but whose state could not be recorded
+// is retried by the next call. The retry used to fail on the files it had
+// already extracted and mark the pod degraded, so the session's later work was
+// never saved. It now completes and the work is saved.
+func TestDurableRestoreRetryAfterStatePublicationFailure(t *testing.T) {
+	f, store := durableFixture(t, true)
+	other := testSubject
+	other.AgentID = "another-agent"
+	runIn(t, f, other, "printf peer > peer.txt")
+	runIn(t, f, testSubject, "mkdir -p out && printf before > out/a.txt")
+	expireWorkspaces(f)
+	if _, err := f.cli.ReconcileOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	failed := 0
+	f.fail = func(method, _ string, body []byte) int {
+		if method == "PATCH" && bytes.Contains(body, []byte("restore-state")) && failed == 0 {
+			failed++
+			return 500
+		}
+		return 0
+	}
+	raw, _ := json.Marshal(workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}})
+	if _, err := f.cli.Execute(t.Context(), testSubject, workspaceDefinition(), raw, ""); err == nil || failed != 1 {
+		t.Fatal("unrecorded restore served a command", err)
+	}
+	if state := restoreStateOf(f); state != "pending" {
+		t.Fatal("restore state", state)
+	}
+	_, _, peer := durableNames(other)
+	if out := runIn(t, f, testSubject, "cat out/a.txt .handoff/"+peer+"/peer.txt && printf after > out/b.txt"); out.Stdout != "beforepeer" {
+		t.Fatal("retried restore lost files", out)
+	}
+	if state := restoreStateOf(f); state != "ready" {
+		t.Fatal("retried restore marked", state)
+	}
+	saved := len(store.objects)
+	expireWorkspaces(f)
+	if _, err := f.cli.ReconcileOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.objects) <= saved {
+		t.Fatal("work after a retried restore was not saved")
+	}
+	if out := runIn(t, f, testSubject, "cat out/a.txt out/b.txt"); out.Stdout != "beforeafter" {
+		t.Fatal("work after a retried restore lost", out)
+	}
+	var metrics bytes.Buffer
+	f.cli.WriteMetrics(&metrics)
+	if !strings.Contains(metrics.String(), `event="restore_failed"} 0`) {
+		t.Fatal(metrics.String())
+	}
+}
+
+// A durable pod that ended (evicted) is discarded without an archive attempt,
+// so the last snapshot stays and the next pod restores it.
+func TestDurableEndedPodKeepsTheSnapshot(t *testing.T) {
+	f, store := durableFixture(t, false)
+	runIn(t, f, testSubject, "printf kept > k.txt")
+	expireWorkspaces(f)
+	if _, err := f.cli.ReconcileOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	runIn(t, f, testSubject, "printf lost > lost.txt")
+	before := map[string]string{}
+	for name, body := range store.objects {
+		before[name] = string(body)
+	}
+	setWorkspacePhase(f, "Failed")
+	raw, _ := json.Marshal(workspace.Request{Argv: []string{"/bin/sh", "-c", "true"}})
+	if _, err := f.cli.Execute(t.Context(), testSubject, workspaceDefinition(), raw, ""); err == nil {
+		t.Fatal("ended pod served")
+	}
+	if len(store.objects) != len(before) {
+		t.Fatal("ended pod changed the snapshot")
+	}
+	for name, body := range store.objects {
+		if before[name] != string(body) {
+			t.Fatal("ended pod overwrote the snapshot", name)
+		}
+	}
+	if out := runIn(t, f, testSubject, "cat k.txt; test -e lost.txt && echo unexpected"); out.Stdout != "kept" {
+		t.Fatal(out)
+	}
+}

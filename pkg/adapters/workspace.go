@@ -114,6 +114,23 @@ func (k *KubernetesCLI) workspaceLease(ctx context.Context, name, holder, pod st
 		if existing.Spec.Holder != holder {
 			return sessionReservation{}, &orchestrator.Error{Code: "overloaded", Message: "workspace slot unavailable"}
 		}
+		// The holder's earlier lease outlived its pod (a discarded session, or
+		// a reclaim whose lease cleanup failed). Its expiry belongs to that pod,
+		// so reusing it would let the reconciler free the slot while the new
+		// pod runs. Replace it: a fresh expiry and a new UID, so a pending
+		// cleanup of the old lease (UID precondition) cannot remove the new one.
+		status, _, err = k.resourceAPI(ctx, "DELETE", path+"/"+name, map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"uid": existing.Metadata.UID, "resourceVersion": existing.Metadata.ResourceVersion}})
+		if err != nil || (status != 200 && status != 202 && status != 404) {
+			return sessionReservation{}, &orchestrator.Error{Code: "unavailable", Message: "workspace lease unavailable"}
+		}
+		status, raw, err = k.resourceAPI(ctx, "POST", path, body)
+		if err == nil && status == 409 {
+			// Another holder took the slot between the delete and the create.
+			return sessionReservation{}, &orchestrator.Error{Code: "overloaded", Message: "workspace slot unavailable"}
+		}
+		if err != nil {
+			return sessionReservation{}, &orchestrator.Error{Code: "unavailable", Message: "workspace lease service unavailable"}
+		}
 	}
 	var object workspaceObject
 	if (status != 201 && status != 200) || json.Unmarshal(raw, &object) != nil || object.Metadata.UID == "" {
@@ -126,6 +143,17 @@ func (k *KubernetesCLI) deleteWorkspaceLease(ctx context.Context, reservation se
 	path := "/apis/coordination.k8s.io/v1/namespaces/" + k.Config.Namespace + "/leases/" + reservation.Name
 	status, _, err := k.resourceAPI(ctx, "DELETE", path, map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"uid": reservation.UID}})
 	if err != nil || (status != 200 && status != 202 && status != 404) {
+		return fmt.Errorf("workspace lease cleanup failed")
+	}
+	return nil
+}
+
+// deleteWorkspaceSlot frees the slot of a deleted pod. A conflict means the
+// lease was already replaced for a newer pod of the same chat, which keeps it.
+func (k *KubernetesCLI) deleteWorkspaceSlot(ctx context.Context, slot sessionReservation) error {
+	path := "/apis/coordination.k8s.io/v1/namespaces/" + k.Config.Namespace + "/leases/" + slot.Name
+	status, _, err := k.resourceAPI(ctx, "DELETE", path, map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"uid": slot.UID}})
+	if err != nil || (status != 200 && status != 202 && status != 404 && status != 409) {
 		return fmt.Errorf("workspace lease cleanup failed")
 	}
 	return nil
@@ -307,6 +335,27 @@ func (k *KubernetesCLI) createWorkspace(ctx context.Context, s orchestrator.Subj
 	return status == 201, nil
 }
 
+// discardEndedWorkspace deletes a pod that is no longer running (evicted,
+// OOM-killed or past its deadline), as a stream failure does, so the chat's
+// next call starts a fresh pod instead of failing until the idle deadline.
+// Its files cannot be archived any more: the durable snapshot is left as it
+// was. The slot is freed only after the delete is confirmed; otherwise the
+// next creation replaces it (workspaceLease).
+func (k *KubernetesCLI) discardEndedWorkspace(ctx context.Context, pod workspaceObject) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	status, _, err := k.api(cleanup, "DELETE", "/"+pod.Metadata.Name, map[string]any{"preconditions": map[string]string{"uid": pod.Metadata.UID}})
+	if err != nil || (status != 200 && status != 202 && status != 404) {
+		k.metrics.cleanupFailures.Add(1)
+		return
+	}
+	k.metrics.discarded.Add(1)
+	slot := sessionReservation{Name: pod.Metadata.Annotations[workspaceSlot], UID: pod.Metadata.Annotations[workspaceSlotUID]}
+	if !workspaceLeaseName.MatchString(slot.Name) || slot.UID == "" || k.deleteWorkspaceSlot(cleanup, slot) != nil {
+		k.metrics.cleanupFailures.Add(1)
+	}
+}
+
 func (k *KubernetesCLI) ensureWorkspace(ctx context.Context, s orchestrator.Subject, d orchestrator.Definition, skill Skill, key string) (workspaceObject, error) {
 	return k.ensureWorkspaceFor(ctx, s, d, skill, key, time.Duration(skill.TimeoutSeconds)*time.Second)
 }
@@ -340,6 +389,7 @@ func (k *KubernetesCLI) ensureWorkspaceFor(ctx context.Context, s orchestrator.S
 			return pod, fmt.Errorf("workspace pod identity unavailable")
 		}
 		if pod.Status.Phase == "Failed" || pod.Status.Phase == "Succeeded" {
+			k.discardEndedWorkspace(ctx, pod)
 			return pod, fmt.Errorf("workspace session expired")
 		}
 		if pod.Status.Phase == "Running" && len(pod.Status.Containers) == 1 && pod.Status.Containers[0].Ready {
