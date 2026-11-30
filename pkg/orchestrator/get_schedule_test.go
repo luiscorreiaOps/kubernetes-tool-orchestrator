@@ -355,7 +355,7 @@ func TestReadScheduleToken(t *testing.T) {
 }
 
 func TestScheduleOperationNames(t *testing.T) {
-	for action, want := range map[string]string{"create": "create", "list": "list", "cancel": "cancel", "explain": "explain", "drop": "invalid"} {
+	for action, want := range map[string]string{"create": "create", "update": "update", "list": "list", "cancel": "cancel", "explain": "explain", "drop": "invalid"} {
 		if scheduleOperation(action) != want {
 			t.Fatal(action)
 		}
@@ -389,5 +389,29 @@ func TestScheduleGateRunsBeforePlanCheck(t *testing.T) {
 	raw, _ := json.Marshal(ScheduleRequest{Action: "create", Kind: "task", Text: "x", At: "2026-12-08T06:00", TaskPlan: &TaskPlan{}})
 	if w := request(s, "POST", "/v1/get-schedule", string(raw)); !strings.Contains(w.Body.String(), "agent_not_allowed") || checked {
 		t.Fatal(w.Body.String(), checked)
+	}
+}
+
+// An update that brings a new task plan is checked like a create.
+func TestScheduledPlanUpdateIsChecked(t *testing.T) {
+	stored := 0
+	s, log := scheduleServer(t, scheduleBackendFunc(func(ctx context.Context, got Subject, in ScheduleRequest) (ScheduleResponse, error) {
+		stored++
+		return okSchedule(ctx, got, in)
+	}), nil)
+	s.TaskPolicies = planPolicyFunc(func(context.Context, Subject) (TaskPolicy, error) { return taskPolicy(), nil })
+	outside := validPlan()
+	outside.Nodes[0].Calls[0].ToolID = "not-in-scope"
+	raw, _ := json.Marshal(ScheduleRequest{Action: "update", ScheduleID: strings.Repeat("a", 64), TaskPlan: &outside})
+	if w := request(s, "POST", "/v1/get-schedule", string(raw)); !strings.Contains(w.Body.String(), "task_plan_refused") || stored != 0 {
+		t.Fatal(w.Body.String())
+	}
+	if w := request(s, "POST", "/v1/get-schedule", `{"action":"update","schedule_id":"`+strings.Repeat("a", 64)+`","text":"new text"}`); !strings.Contains(w.Body.String(), `"ok":true`) || stored != 1 {
+		t.Fatal(w.Body.String())
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if last := log.events[len(log.events)-1]; last.Operation != "update" || last.Outcome != "ok" {
+		t.Fatalf("%+v", last)
 	}
 }

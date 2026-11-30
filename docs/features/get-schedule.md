@@ -69,6 +69,7 @@ One tool, `tool_orchestrator_get_schedule`, with an `action`:
 | `action` | Fields | Result |
 | --- | --- | --- |
 | `create` | `kind`, `text`, `at`; optional `timezone`, `repeat` (`none`, `hourly`, `daily`, `weekdays`, `weekly`), `until`; `task_plan` for `kind: task` | The schedule with `schedule_id`, `next_run`, `ends_at` |
+| `update` | `schedule_id` and only the fields to change (`kind`, `text`, `at`, `timezone`, `repeat`, `until`, `task_plan`) | The updated schedule, same `schedule_id` |
 | `list` | none | The caller's active schedules (from any of their chats) and the per-user limit |
 | `cancel` | `schedule_id` | The canceled schedule |
 | `explain` | `schedule_id` | The schedule, its current state and its last 20 runs, each with `outcome`, a fixed `reason` and an `explanation` |
@@ -78,7 +79,15 @@ One tool, `tool_orchestrator_get_schedule`, with an `action`:
 the wall-clock time across daylight saving changes; hourly runs are 3600 s
 apart. A refusal is a normal answer the model can act on, for example
 `{"ok": false, "error": "invalid_at", "message": "at must be between 30 seconds and 90 days from now"}`.
-There is no update: cancel and create again. Creating a schedule identical to
+`update` is all or nothing: the new content passes every check of a create
+(times, quotas, secrets and, with a new `task_plan`, the caller's current
+permissions), and a refused update leaves the schedule exactly as it was. It
+keeps the `schedule_id`, the original agent and chat and the run history.
+Fields left out keep their values; a new `timezone` without a new `at` keeps
+the wall-clock time; a plan is kept while the kind stays `task`. The update
+starts a new occurrence, so a delivery of the previous version that is in
+flight is not sent. Only the owner can update an active schedule; another
+user's id gets `not_found`. Creating a schedule identical to
 one of the caller's active schedules that has not run yet (same agent, chat,
 kind, text, plan, time and repeat) returns the existing one, so a create
 retried after a timeout never schedules the work twice.
@@ -89,7 +98,7 @@ retried after a timeout never schedules the work twice.
 
 - The owner is the tenant and actor KTO verified; no field names an owner, an
   agent or a chat, and unknown fields are refused.
-- List, explain and cancel only consider the caller's schedules. Another user's
+- List, update, explain and cancel only consider the caller's schedules. Another user's
   id gets exactly the same `not_found` answer as an unknown id. Ids are 256-bit
   random.
 - The coordinator authenticates the user again from the forwarded bearer; it

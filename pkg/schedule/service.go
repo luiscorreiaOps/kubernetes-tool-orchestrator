@@ -239,8 +239,10 @@ func (s *Service) Schedule(ctx context.Context, subject orchestrator.Subject, in
 			return refusal, nil
 		}
 		return s.explain(r), nil
+	case orchestrator.ScheduleUpdate:
+		return s.update(ctx, subject, in)
 	}
-	return refuse("invalid_action", "action must be create, list, cancel or explain"), nil
+	return refuse("invalid_action", "action must be create, list, update, cancel or explain"), nil
 }
 
 func refuse(code, message string) orchestrator.ScheduleResponse {
@@ -300,7 +302,7 @@ func (s *Service) create(ctx context.Context, subject orchestrator.Subject, in o
 	id := make([]byte, 32)
 	_, _ = rand.Read(id)
 	r.ID, r.Created = hex.EncodeToString(id), s.now().Unix()
-	if refusal = s.admit(ctx, subject, r); refusal != nil {
+	if refusal = s.admit(ctx, subject, r, nil); refusal != nil {
 		return *refusal, nil
 	}
 	if e := s.save(ctx, r); e != nil {
@@ -348,11 +350,17 @@ func (s *Service) prepare(subject orchestrator.Subject, in orchestrator.Schedule
 
 // admit applies the per-user and global quotas to r, evicting the oldest
 // ended schedules when that makes room.
-func (s *Service) admit(ctx context.Context, subject orchestrator.Subject, r *record) *orchestrator.ScheduleResponse {
+// replacing, when set, is the record r replaces: its space and its slot in
+// the per-user count are given back first.
+func (s *Service) admit(ctx context.Context, subject orchestrator.Subject, r, replacing *record) *orchestrator.ScheduleResponse {
 	body, _ := json.Marshal(r)
 	need := len(body) + recordHeadroom
 	clear(body)
 	total, mine, active := s.usage(subject)
+	if replacing != nil {
+		freed := s.footprint(replacing)
+		total, mine, active = total-freed, mine-freed, active-1
+	}
 	var refusal orchestrator.ScheduleResponse
 	switch {
 	case active >= s.limits.MaxActivePerUser:
@@ -371,6 +379,67 @@ func (s *Service) admit(ctx context.Context, subject orchestrator.Subject, r *re
 		return nil
 	}
 	return &refusal
+}
+
+// update replaces one of the caller's active schedules, all or nothing: the
+// new content passes every check of a create, keeps the schedule id, the
+// original agent and chat, and the run history, and starts a new occurrence,
+// so a delivery of the old version in flight is neither recorded nor resent.
+// Fields left out keep their current values.
+func (s *Service) update(ctx context.Context, subject orchestrator.Subject, in orchestrator.ScheduleRequest) (orchestrator.ScheduleResponse, error) {
+	current, ok := s.records[in.ScheduleID]
+	if !scheduleID.MatchString(in.ScheduleID) || !ok || !current.owner(subject) || current.Status != statusActive {
+		return refuse("not_found", "no active schedule with this id"), nil
+	}
+	if in == (orchestrator.ScheduleRequest{Action: in.Action, ScheduleID: in.ScheduleID}) {
+		return refuse("invalid_arguments", "update needs at least one of kind, text, at, timezone, repeat, until or task_plan"), nil
+	}
+	merged, refusal := mergeUpdate(current, in)
+	if refusal != nil {
+		return *refusal, nil
+	}
+	owner := subject
+	owner.AgentID, owner.SessionID = current.AgentID, current.SessionID
+	next, refusal := s.prepare(owner, merged)
+	if refusal != nil {
+		return *refusal, nil
+	}
+	next.ID, next.Created, next.Runs, next.Occurrence = current.ID, current.Created, slices.Clone(current.Runs), current.Occurrence+1
+	if refusal = s.admit(ctx, subject, next, current); refusal != nil {
+		return *refusal, nil
+	}
+	if e := s.save(ctx, next); e != nil {
+		return orchestrator.ScheduleResponse{}, e
+	}
+	return orchestrator.ScheduleResponse{OK: true, Message: "schedule updated", Schedule: s.view(next)}, nil
+}
+
+// mergeUpdate fills the fields an update leaves out from the current record.
+// A new time zone without a new time keeps the wall-clock time; a plan is
+// kept only while the kind stays task.
+func mergeUpdate(r *record, in orchestrator.ScheduleRequest) (orchestrator.ScheduleRequest, *orchestrator.ScheduleResponse) {
+	merged := in
+	merged.Action, merged.ScheduleID = orchestrator.ScheduleCreate, ""
+	merged.Kind = cmp.Or(in.Kind, r.Kind)
+	merged.Text = cmp.Or(in.Text, r.Text)
+	merged.Timezone = cmp.Or(in.Timezone, r.Timezone)
+	merged.Repeat = cmp.Or(in.Repeat, r.Repeat)
+	zone, _ := LoadZone(r.Timezone)
+	if in.At == "" {
+		merged.At = time.Unix(r.Next, 0).In(zone).Format("2006-01-02T15:04:05")
+	}
+	if in.Until == "" && merged.Repeat != repeatNone && r.Repeat != repeatNone {
+		merged.Until = time.Unix(r.Until, 0).In(zone).Format(time.RFC3339)
+	}
+	if in.TaskPlan == nil && merged.Kind == orchestrator.ScheduleTask && len(r.Plan) > 0 {
+		var plan orchestrator.TaskPlan
+		if json.Unmarshal(r.Plan, &plan) != nil {
+			refusal := refuse("invalid_task_plan", "the stored task plan cannot be reused; send task_plan")
+			return merged, &refusal
+		}
+		merged.TaskPlan = &plan
+	}
+	return merged, nil
 }
 
 // checkKind validates kind and its plan, and returns the plan to store.

@@ -41,6 +41,7 @@ const (
 // Schedule actions and kinds.
 const (
 	ScheduleCreate  = "create"
+	ScheduleUpdate  = "update"
 	ScheduleList    = "list"
 	ScheduleCancel  = "cancel"
 	ScheduleExplain = "explain"
@@ -155,7 +156,7 @@ func (c *Core) GetSchedule(ctx context.Context, s Subject, in ScheduleRequest) (
 
 func scheduleOperation(action string) string {
 	switch action {
-	case ScheduleCreate, ScheduleList, ScheduleCancel, ScheduleExplain:
+	case ScheduleCreate, ScheduleUpdate, ScheduleList, ScheduleCancel, ScheduleExplain:
 		return action
 	}
 	return "invalid"
@@ -255,8 +256,8 @@ func callsWithin(t *Task, calls []BatchCall) error {
 
 // GetScheduleTool is the model-facing definition.
 func GetScheduleTool() Discovered {
-	return Discovered{Entry: Entry{Name: GetScheduleToolName, Description: "Schedule work for the user, only for themselves. action create with kind remind (show text to the user later), wake (you will carry out text as an instruction later in this chat, with the permissions you have then) or task (a task_plan with sub-tasks, in the /v1/tasks/execute format, runs at that time and its results come back to this chat with text as the instruction for them); at is ISO 8601 (for example 2026-12-08T15:00, read in timezone); repeat none, hourly, daily, weekdays or weekly; until bounds repeats. action list shows the user's active schedules, cancel and explain take schedule_id; explain says what happened to each run and why. Never put secrets in text or a plan."},
-		Schema: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["create","list","cancel","explain"]},"kind":{"type":"string","enum":["remind","wake","task"]},"text":{"type":"string","minLength":1,"maxLength":2048},"at":{"type":"string","maxLength":40},"timezone":{"type":"string","maxLength":64},"repeat":{"type":"string","enum":["none","hourly","daily","weekdays","weekly"]},"until":{"type":"string","maxLength":40},"task_plan":{"type":"object"},"schedule_id":{"type":"string","maxLength":64}},"required":["action"],"additionalProperties":false}`)}
+	return Discovered{Entry: Entry{Name: GetScheduleToolName, Description: "Schedule work for the user, only for themselves. action create with kind remind (show text to the user later), wake (you will carry out text as an instruction later in this chat, with the permissions you have then) or task (a task_plan with sub-tasks, in the /v1/tasks/execute format, runs at that time and its results come back to this chat with text as the instruction for them); at is ISO 8601 (for example 2026-12-08T15:00, read in timezone); repeat none, hourly, daily, weekdays or weekly; until bounds repeats. action update takes schedule_id and only the fields to change (the id and the run history stay; nothing changes if the update is refused). action list shows the user's active schedules, cancel and explain take schedule_id; explain says what happened to each run and why. Never put secrets in text or a plan."},
+		Schema: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["create","update","list","cancel","explain"]},"kind":{"type":"string","enum":["remind","wake","task"]},"text":{"type":"string","minLength":1,"maxLength":2048},"at":{"type":"string","maxLength":40},"timezone":{"type":"string","maxLength":64},"repeat":{"type":"string","enum":["none","hourly","daily","weekdays","weekly"]},"until":{"type":"string","maxLength":40},"task_plan":{"type":"object"},"schedule_id":{"type":"string","maxLength":64}},"required":["action"],"additionalProperties":false}`)}
 }
 
 // scheduleCall serves POST /v1/get-schedule and the meta-tool. A task plan is
@@ -265,7 +266,7 @@ func (s *Server) scheduleCall(ctx context.Context, subject Subject, in ScheduleR
 	if !s.Core.SchedulesEnabled() {
 		return ScheduleResponse{}, fail(codeForbidden, "GetSchedule is not enabled")
 	}
-	if s.ScheduleCoordinator == nil && in.Action == ScheduleCreate && in.Kind == ScheduleTask && in.TaskPlan != nil && s.Core.scheduleGate(ctx, subject) == nil {
+	if s.ScheduleCoordinator == nil && (in.Action == ScheduleCreate || in.Action == ScheduleUpdate) && in.TaskPlan != nil && s.Core.scheduleGate(ctx, subject) == nil {
 		if s.TaskPolicies == nil {
 			return ScheduleRefusal("task_plans_disabled", "task plans are not enabled in this deployment"), nil
 		}

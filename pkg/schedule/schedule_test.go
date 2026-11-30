@@ -586,3 +586,140 @@ func TestOtherTimezones(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func (f *fixture) update(s orchestrator.Subject, in orchestrator.ScheduleRequest) orchestrator.ScheduleResponse {
+	in.Action = orchestrator.ScheduleUpdate
+	return f.call(s, in)
+}
+
+// An update keeps the id, the original agent and chat and the run history,
+// changes only what it names, and starts a new occurrence.
+func TestUpdateKeepsIdentityAndHistory(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	id := f.create(ana, orchestrator.ScheduleRequest{Kind: "remind", Text: "standup", At: "2026-12-07T15:00", Repeat: "daily"})
+	f.clock.set(at(7, 15, 0))
+	f.service.Tick(context.Background())
+	other := ana
+	other.SessionID, other.AgentID = "chat-2", "planner"
+	out := f.update(other, orchestrator.ScheduleRequest{ScheduleID: id, Text: "standup, bring the numbers"})
+	v := out.Schedule
+	if !out.OK || v.ScheduleID != id || v.Text != "standup, bring the numbers" || *v.NextRun != "2026-12-08T15:00:00-03:00" || v.ChatSessionID != "chat-1" || v.AgentID != "assistant" || v.Repeat != "daily" {
+		t.Fatalf("%+v", out)
+	}
+	if runs := *f.explain(ana, id).Runs; len(runs) != 1 || f.service.records[id].Occurrence != 2 {
+		t.Fatal(runs, f.service.records[id].Occurrence)
+	}
+	// A new time zone without a new time keeps the wall-clock time.
+	if v = f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Timezone: "America/New_York"}).Schedule; *v.NextRun != "2026-12-08T15:00:00-05:00" {
+		t.Fatal(*v.NextRun)
+	}
+	if v = f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, At: "2026-12-09T08:30", Repeat: "none"}).Schedule; *v.NextRun != "2026-12-09T08:30:00-05:00" || v.Repeat != "none" || v.EndsAt != *v.NextRun {
+		t.Fatalf("%+v", v)
+	}
+	if v = f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Repeat: "weekly"}).Schedule; v.Repeat != "weekly" || v.EndsAt == *v.NextRun {
+		t.Fatalf("%+v", v)
+	}
+}
+
+func TestUpdateKinds(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	id := f.create(ana, orchestrator.ScheduleRequest{Kind: "task", Text: "summarize", TaskPlan: plan(2), Repeat: "daily", Until: "2026-12-20T00:00"})
+	// Only the text: the stored plan and until are kept.
+	if v := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "summarize briefly"}).Schedule; v.TaskCalls != 2 || v.EndsAt != "2026-12-20T00:00:00-03:00" {
+		t.Fatalf("%+v", v)
+	}
+	if v := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, TaskPlan: plan(3)}).Schedule; v.TaskCalls != 3 {
+		t.Fatalf("%+v", v)
+	}
+	// Another kind drops the plan; back to task needs a new one.
+	if v := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Kind: "remind"}).Schedule; v.Kind != "remind" || v.TaskCalls != 0 || len(f.service.records[id].Plan) != 0 {
+		t.Fatalf("%+v", v)
+	}
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Kind: "task"}); out.Error != "invalid_task_plan" {
+		t.Fatal(out)
+	}
+	// A stored plan that cannot be read is never silently dropped.
+	f.service.records[id].Kind, f.service.records[id].Plan = "task", json.RawMessage(`[`)
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "y"}); out.Error != "invalid_task_plan" {
+		t.Fatal(out)
+	}
+}
+
+// A refused update changes nothing; only the owner of an active schedule can
+// update it, and another user's id is answered like an unknown one.
+func TestUpdateIsAllOrNothingAndOwnerOnly(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	id := f.create(ana, orchestrator.ScheduleRequest{Kind: "remind", Text: "original", At: "2026-12-08T09:00"})
+	before := *f.service.records[id]
+	for _, in := range []orchestrator.ScheduleRequest{
+		{ScheduleID: id, At: "yesterday"},
+		{ScheduleID: id, At: "2026-12-07T12:00:05"},
+		{ScheduleID: id, Text: "use kvh_secret"},
+		{ScheduleID: id, Timezone: "Mars/Base"},
+		{ScheduleID: id, Until: "2026-12-10T00:00"},
+		{ScheduleID: id},
+	} {
+		if out := f.update(ana, in); out.OK {
+			t.Fatal(in, out)
+		}
+	}
+	f.journal.putErr = errors.New("disk full")
+	if _, e := f.service.Schedule(context.Background(), ana, orchestrator.ScheduleRequest{Action: "update", ScheduleID: id, Text: "changed"}); orchestrator.Code(e) != "unavailable" {
+		t.Fatal(e)
+	}
+	f.journal.putErr = nil
+	if after := *f.service.records[id]; after.Text != before.Text || after.Next != before.Next || after.Occurrence != before.Occurrence {
+		t.Fatal("a refused update changed the schedule")
+	}
+	for _, stranger := range []orchestrator.Subject{bruno, other} {
+		foreign := f.update(stranger, orchestrator.ScheduleRequest{ScheduleID: id, Text: "hijack"})
+		unknown := f.update(stranger, orchestrator.ScheduleRequest{ScheduleID: strings.Repeat("0", 64), Text: "hijack"})
+		if foreign.Error != "not_found" || foreign != unknown {
+			t.Fatal(foreign, unknown)
+		}
+	}
+	f.call(ana, orchestrator.ScheduleRequest{Action: "cancel", ScheduleID: id})
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "revive"}); out.Error != "not_found" {
+		t.Fatal("a canceled schedule was updated", out)
+	}
+}
+
+// Updating at the per-user limit works (the schedule replaces itself), but a
+// larger plan that exceeds the user's storage is refused.
+func TestUpdateQuotas(t *testing.T) {
+	limits := defaultLimits()
+	limits.MaxActivePerUser = 1
+	f := newFixture(t, limits)
+	id := f.create(ana, orchestrator.ScheduleRequest{Kind: "task", Text: "x", TaskPlan: plan(1)})
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, Text: "y"}); !out.OK {
+		t.Fatal(out)
+	}
+	limits.MaxActivePerUser = 100
+	f.service.limits = limits
+	for i := 0; ; i++ {
+		if out := f.call(ana, orchestrator.ScheduleRequest{Action: "create", Kind: "task", Text: "x", At: "2026-12-08T09:00", TaskPlan: bigPlan(i)}); !out.OK {
+			break
+		}
+	}
+	if out := f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, TaskPlan: bigPlan(999)}); out.Error != "limit_reached" {
+		t.Fatal(out)
+	}
+}
+
+// A delivery of the version that was updated away is not sent.
+func TestUpdateStopsInFlightOldVersion(t *testing.T) {
+	f := newFixture(t, defaultLimits())
+	id := f.create(ana, orchestrator.ScheduleRequest{})
+	f.clock.set(at(7, 15, 0))
+	old := f.service.records[id].clone()
+	f.update(ana, orchestrator.ScheduleRequest{ScheduleID: id, At: "2026-12-07T16:00"})
+	f.service.process(context.Background(), old)
+	if f.hub.count() != 0 {
+		t.Fatal("the old version was delivered")
+	}
+	f.clock.set(at(7, 16, 0))
+	f.service.Tick(context.Background())
+	if event, header := f.hub.last(); event.Occurrence != 1 || header.Get("Idempotency-Key") != id+":1:schedule.due" {
+		t.Fatalf("%+v", event)
+	}
+}

@@ -15,7 +15,7 @@ are private trusted integrations, not public model endpoints.
 | `GET /v1/groups` | Runtime bearer | Optional groups filtered to individual authorized bindings |
 | `POST /v1/search` | `query`, optional `limit` 1–5 | Selected entries with `input_schema` |
 | `POST /v1/execute` | `tool_id`, `version`, `arguments`, optional `secret_handles` (when `secrets` is configured) | `result`: bounded redacted JSON |
-| `POST /v1/get-schedule` | `action` (`create`, `list`, `cancel`, `explain`) and its fields (when `schedules` is configured) | `{"ok":true,…}` or `{"ok":false,"error","message"}`; only the caller's own schedules. See [GetSchedule](../features/get-schedule.md) |
+| `POST /v1/get-schedule` | `action` (`create`, `update`, `list`, `cancel`, `explain`) and its fields (when `schedules` is configured) | `{"ok":true,…}` or `{"ok":false,"error","message"}`; only the caller's own schedules. See [GetSchedule](../features/get-schedule.md) |
 | `POST /v1/get-vault` | `alias`, `tool_id`, optional `version` and `purpose` (when `secrets` is configured) | `{"state":"granted","handle",…}` or `{"state":"unavailable"}`; never a value. See [GetVault](../features/get-vault.md) |
 | `POST /v1/execute-batch/events` | Optional, same bounded correlated `calls` | [NDJSON start/results/end](../features/batch-events.md), in completion order; incomplete delivery requires reconciliation |
 | `POST /v1/execute-batch` | Up to 16 correlated `calls` | Independent ordered results/errors |
